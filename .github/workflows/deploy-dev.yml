@@ -62,7 +62,10 @@ jobs:
       # 3) Índice Vectorize de dev (base de conocimiento): igual, solo la primera vez
       - name: Preparar Vectorize de desarrollo
         run: |
-          if ! npx wrangler vectorize list --json | jq -e --arg n "$VECTORIZE_DEV" '.[] | select(.name==$n)' >/dev/null; then
+          # "vectorize get" sale con error si el índice no existe (no depende del formato de salida de wrangler)
+          if npx wrangler vectorize get "$VECTORIZE_DEV" >/dev/null 2>&1; then
+            echo "Vectorize $VECTORIZE_DEV ya existe"
+          else
             echo "Creando Vectorize $VECTORIZE_DEV…"
             npx wrangler vectorize create "$VECTORIZE_DEV" --dimensions=1024 --metric=cosine
             npx wrangler vectorize create-metadata-index "$VECTORIZE_DEV" --property-name=agent_id --type=string
