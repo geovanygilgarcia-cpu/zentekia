@@ -11,6 +11,9 @@
     POST  v1/auth/totp/disable   { password }
     GET   v1/auth/invite?t=                                      → datos de la invitación
     POST  v1/auth/accept         { token, name, password }
+    POST  v1/auth/forgot         { email }                       → { ok, email_enabled }  (solo admin)
+    GET   v1/auth/reset?t=                                       → { email }              (solo admin)
+    POST  v1/auth/reset          { token, password }                                      (solo admin)
 */
 import { z } from 'zod'
 import type { Env } from '../env'
@@ -29,9 +32,12 @@ import {
   totpRequired,
   type AuthContext,
 } from '../auth/session'
-import { clientIp, fail, json, readJson, safeEqual, sha256Hex } from '../lib/http'
+import { clientIp, fail, json, randomToken, readJson, safeEqual, sha256Hex } from '../lib/http'
+import { adminUrl } from '../lib/hosts'
+import { sendEmail } from '../lib/email'
 
 const emailSchema = z.string().trim().toLowerCase().min(3).max(200)
+const RESET_TTL_MS = 30 * 60_000
 
 export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'portal', tenant: TenantRow | null, sub: string): Promise<Response> {
   const repo = new PlatformRepo(env.DB)
@@ -92,6 +98,63 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
     const { raw, csrf } = await createSession(env, request, { user: fresh, kind, tenantId: tenant?.id ?? null, mfaOk: !needsTotp })
     await repo.audit({ actor_id: fresh.id, actor_email: fresh.email, tenant_id: tenant?.id ?? null, action: 'auth.invite_accepted', ip })
     return json({ state: needsTotp ? 'enroll_totp' : 'ok', csrf }, 200, { 'Set-Cookie': setCookie(cookieName, raw, sessionCookieMaxAge) })
+  }
+
+  /*
+    Recuperar contraseña (solo panel de superadmin):
+      forgot → si el correo es de un superadmin activo, se manda por correo una liga de un solo uso (30 min).
+               La respuesta es la misma exista o no el correo, para no revelar qué cuentas hay.
+      reset  → valida la liga, guarda la contraseña nueva y cierra todas las sesiones de esa cuenta.
+               No inicia sesión: hay que entrar con la contraseña nueva (y el 2FA, si está activo).
+  */
+  if (sub === 'forgot' && m === 'POST') {
+    if (kind !== 'admin') fail(404, 'not_found', 'Ruta no encontrada.')
+    const { email } = await readJson(request, z.object({ email: emailSchema }))
+    if (tooManyAttempts(`forgot:${email}`, 3) || tooManyAttempts(`forgot-ip:${ip}`, 10)) {
+      fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+    }
+    const emailEnabled = Boolean(env.RESEND_API_KEY)
+    const user = await repo.superadminByEmail(email)
+    if (user && user.status === 'active' && emailEnabled) {
+      const token = randomToken(32)
+      await repo.insertOneTime({ token_hash: await sha256Hex(token), kind: 'reset', user_id: user.id, tenant_id: null, data: null, expires_at: Date.now() + RESET_TTL_MS })
+      const link = `${adminUrl(env, new URL(request.url))}#/recuperar/${token}`
+      await sendEmail(
+        env,
+        [user.email],
+        'Recupera tu contraseña · Zentekia Admin',
+        `Hola,\n\nAlguien pidió cambiar la contraseña del panel de Zentekia para ${user.email}.\n\nEntra aquí para crear una nueva (la liga sirve una sola vez y vence en 30 minutos):\n${link}\n\nSi no fuiste tú, ignora este correo: tu contraseña no cambia.`,
+      )
+      await repo.audit({ actor_id: user.id, actor_email: user.email, tenant_id: null, action: 'auth.reset_requested', ip })
+    }
+    return json({ ok: true, email_enabled: emailEnabled })
+  }
+
+  if (sub === 'reset' && m === 'GET') {
+    if (kind !== 'admin') fail(404, 'not_found', 'Ruta no encontrada.')
+    const t = new URL(request.url).searchParams.get('t') || ''
+    const tok = await repo.peekOneTime(await sha256Hex(t), 'reset')
+    const u = tok?.user_id ? await repo.userById(tok.user_id) : null
+    if (!tok || !u || u.role !== 'superadmin') fail(404, 'invalid_reset', 'La liga no es válida o ya venció. Pide una nueva.')
+    return json({ email: u!.email })
+  }
+
+  if (sub === 'reset' && m === 'POST') {
+    if (kind !== 'admin') fail(404, 'not_found', 'Ruta no encontrada.')
+    const body = await readJson(request, z.object({ token: z.string().min(20).max(200), password: z.string().max(200) }))
+    if (tooManyAttempts(`reset-ip:${ip}`, 10)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+    const pol = passwordPolicy(body.password)
+    if (pol) fail(400, 'weak_password', pol)
+    const hash = await sha256Hex(body.token)
+    const tok = await repo.peekOneTime(hash, 'reset')
+    const u = tok?.user_id ? await repo.userById(tok.user_id) : null
+    if (!tok || !u || u.role !== 'superadmin' || !(await repo.consumeOneTime(hash))) {
+      fail(404, 'invalid_reset', 'La liga no es válida o ya venció. Pide una nueva.')
+    }
+    await repo.setPassword(u!.id, await hashPassword(body.password))
+    await repo.deleteUserSessions(u!.id)
+    await repo.audit({ actor_id: u!.id, actor_email: u!.email, tenant_id: null, action: 'auth.password_reset', ip })
+    return json({ ok: true })
   }
 
   // A partir de aquí se necesita sesión (aunque falte el segundo paso)

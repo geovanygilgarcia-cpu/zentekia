@@ -101,4 +101,4 @@ class_name = "ConversationDO"
 
 [env.dev.vars]
 BASE_DOMAIN = ""     # vacío = todo por rutas: dev.zentekia.com/admin/, /p/<slug>/, /widget.js
-TOTP_OBLIGATORIO = "true"
+TOTP_OBLIGATORIO = "false"   # en dev el 2FA del superadmin es opcional (Mi cuenta → Desactivar). Producción sigue en "true".
