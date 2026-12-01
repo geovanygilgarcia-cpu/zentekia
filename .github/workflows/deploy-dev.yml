@@ -8,6 +8,8 @@
 #   ADMIN_EMAIL            correo del superadmin
 #   ADMIN_PASSWORD         contraseña inicial del superadmin
 #   RESEND_API_KEY         (opcional) correos de invitación/alertas
+#   DEV_ADMIN_EMAIL        (opcional) superadmin SOLO de dev, p. ej. admin-dev@zentekia.com
+#   DEV_ADMIN_PASSWORD     (opcional) su contraseña (mínimo 8 caracteres)
 name: Publicar a desarrollo
 
 on:
@@ -84,8 +86,10 @@ jobs:
       - name: Cargar secretos
         env:
           MASTER_KEY: ${{ secrets.MASTER_KEY }}
-          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
-          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          # Dev puede tener su propio superadmin: si existen DEV_ADMIN_EMAIL / DEV_ADMIN_PASSWORD se usan esos,
+          # si no, los mismos de producción.
+          ADMIN_EMAIL: ${{ secrets.DEV_ADMIN_EMAIL || secrets.ADMIN_EMAIL }}
+          ADMIN_PASSWORD: ${{ secrets.DEV_ADMIN_PASSWORD || secrets.ADMIN_PASSWORD }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
         run: |
           for v in MASTER_KEY ADMIN_EMAIL ADMIN_PASSWORD; do
