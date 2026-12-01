@@ -62,7 +62,7 @@ TOTP_OBLIGATORIO = "true"
 #   npx wrangler secret put RESEND_API_KEY   (opcional)
 # ─────────────────────────────────────────────────────────────────────────────
 # AMBIENTE DE DESARROLLO  →  npx wrangler deploy --config worker/wrangler.toml --env dev
-# Worker: agente-zentekia-dev  ·  URL: https://agente-zentekia-dev.<tu-cuenta>.workers.dev
+# Worker: agente-zentekia-dev  ·  URL: https://dev.zentekia.com  (respaldo: agente-zentekia-dev.<cuenta>.workers.dev)
 # Lo publica solo .github/workflows/deploy-dev.yml al hacer push a la rama "development".
 #
 # Reglas de Wrangler: "routes", "triggers" y "workers_dev" se HEREDAN de arriba;
@@ -70,7 +70,12 @@ TOTP_OBLIGATORIO = "true"
 # ─────────────────────────────────────────────────────────────────────────────
 [env.dev]
 workers_dev = true
-routes = []          # vacío a propósito: dev NUNCA toma los dominios de zentekia.com
+# Solo dev.zentekia.com. Es una RUTA (no custom domain) a propósito: producción tiene el comodín
+# *.zentekia.com/*, y en Cloudflare la ruta más específica gana; un custom domain perdería contra el comodín.
+# El DNS ya existe gracias al registro comodín "*" de producción.
+routes = [
+  { pattern = "dev.zentekia.com/*", zone_name = "zentekia.com" }
+]
 
 [env.dev.ai]
 binding = "AI"
@@ -95,5 +100,5 @@ name = "CONVERSATION_DO"
 class_name = "ConversationDO"
 
 [env.dev.vars]
-BASE_DOMAIN = ""     # vacío = rutas /admin/, /p/<slug>/, /widget.js sobre workers.dev
+BASE_DOMAIN = ""     # vacío = todo por rutas: dev.zentekia.com/admin/, /p/<slug>/, /widget.js
 TOTP_OBLIGATORIO = "true"

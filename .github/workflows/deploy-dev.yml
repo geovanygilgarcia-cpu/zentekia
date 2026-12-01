@@ -76,7 +76,7 @@ jobs:
         id: publicar
         run: |
           npx wrangler deploy --config "$WRANGLER_CONFIG" --env dev | tee deploy.log
-          url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          url=https://dev.zentekia.com
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "### Dev publicado: $url/admin/" >> "$GITHUB_STEP_SUMMARY"
 
