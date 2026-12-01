@@ -1,0 +1,106 @@
+# Publica el AMBIENTE DE DESARROLLO (Worker agente-zentekia-dev) cada vez que algo entra a la rama "development".
+# Producción no se toca: esa la publica deploy.yml desde "main".
+#
+# Usa los MISMOS secretos que producción. Van en GitHub → Settings → Secrets and variables → Actions
+# (secretos del repositorio, los ven los dos workflows):
+#   CLOUDFLARE_API_TOKEN   ya existe; necesita además permisos D1 Edit y Vectorize Edit
+#   MASTER_KEY             la misma que tiene producción en Cloudflare
+#   ADMIN_EMAIL            correo del superadmin
+#   ADMIN_PASSWORD         contraseña inicial del superadmin
+#   RESEND_API_KEY         (opcional) correos de invitación/alertas
+#   DEV_ADMIN_EMAIL        (opcional) superadmin SOLO de dev, p. ej. admin-dev@zentekia.com
+#   DEV_ADMIN_PASSWORD     (opcional) su contraseña (mínimo 8 caracteres)
+#   DEV_RESEND_API_KEY     (opcional) API key de Resend SOLO para dev (si no, usa RESEND_API_KEY)
+#   DEV_EMAIL_FROM         (opcional) remitente de dev, p. ej. "Zentekia Dev <no-reply@zentekia.com>"
+name: Publicar a desarrollo
+
+on:
+  push:
+    branches: [development]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-desarrollo
+  cancel-in-progress: true   # en dev solo importa la última versión
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: 2dbaf67c6576975767e67cb4d4f844b0
+  WRANGLER_CONFIG: worker/wrangler.toml
+  D1_DEV: agente-db-dev        # deben coincidir con [env.dev] en worker/wrangler.toml
+  VECTORIZE_DEV: zentekia-kb-dev
+
+jobs:
+  deploy-dev:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: desarrollo
+      url: ${{ steps.publicar.outputs.url }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # 1) Compilar y revisar tipos (igual que producción)
+      - run: npm run build:apps
+      - run: npm run typecheck
+
+      # 2) Base de datos D1 de dev: se crea la primera vez, después solo se reutiliza
+      - name: Preparar base D1 de desarrollo
+        run: |
+          id=$(npx wrangler d1 list --json | jq -r --arg n "$D1_DEV" '.[] | select(.name==$n) | .uuid')
+          if [ -z "$id" ]; then
+            echo "Creando D1 $D1_DEV…"
+            npx wrangler d1 create "$D1_DEV"
+            id=$(npx wrangler d1 list --json | jq -r --arg n "$D1_DEV" '.[] | select(.name==$n) | .uuid')
+          fi
+          [ -n "$id" ] || { echo "::error::No pude obtener el id de $D1_DEV"; exit 1; }
+          echo "D1 $D1_DEV = $id"
+          sed -i "s/DEV_D1_ID/$id/" "$WRANGLER_CONFIG"
+
+      # 3) Índice Vectorize de dev (base de conocimiento): igual, solo la primera vez
+      - name: Preparar Vectorize de desarrollo
+        run: |
+          # "vectorize get" sale con error si el índice no existe (no depende del formato de salida de wrangler)
+          if npx wrangler vectorize get "$VECTORIZE_DEV" >/dev/null 2>&1; then
+            echo "Vectorize $VECTORIZE_DEV ya existe"
+          else
+            echo "Creando Vectorize $VECTORIZE_DEV…"
+            npx wrangler vectorize create "$VECTORIZE_DEV" --dimensions=1024 --metric=cosine
+            npx wrangler vectorize create-metadata-index "$VECTORIZE_DEV" --property-name=agent_id --type=string
+          fi
+
+      # 4) Publicar el Worker agente-zentekia-dev
+      - name: Publicar en Cloudflare (dev)
+        id: publicar
+        run: |
+          npx wrangler deploy --config "$WRANGLER_CONFIG" --env dev | tee deploy.log
+          url=https://dev.zentekia.com
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "### Dev publicado: $url/admin/" >> "$GITHUB_STEP_SUMMARY"
+
+      # 5) Secretos del Worker de dev: los mismos que producción (secretos del repositorio)
+      - name: Cargar secretos
+        env:
+          MASTER_KEY: ${{ secrets.MASTER_KEY }}
+          # Dev puede tener su propio superadmin: si existen DEV_ADMIN_EMAIL / DEV_ADMIN_PASSWORD se usan esos,
+          # si no, los mismos de producción.
+          ADMIN_EMAIL: ${{ secrets.DEV_ADMIN_EMAIL || secrets.ADMIN_EMAIL }}
+          ADMIN_PASSWORD: ${{ secrets.DEV_ADMIN_PASSWORD || secrets.ADMIN_PASSWORD }}
+          RESEND_API_KEY: ${{ secrets.DEV_RESEND_API_KEY || secrets.RESEND_API_KEY }}
+          EMAIL_FROM: ${{ secrets.DEV_EMAIL_FROM }}
+        run: |
+          for v in MASTER_KEY ADMIN_EMAIL ADMIN_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::Falta el secreto $v en GitHub (Settings → Secrets and variables → Actions)"; exit 1; }
+          done
+          f=$(mktemp)
+          jq -n '{MASTER_KEY: env.MASTER_KEY, ADMIN_EMAIL: env.ADMIN_EMAIL, ADMIN_PASSWORD: env.ADMIN_PASSWORD}
+                 + (if (env.RESEND_API_KEY // "") != "" then {RESEND_API_KEY: env.RESEND_API_KEY} else {} end)
+                 + (if (env.EMAIL_FROM // "") != "" then {EMAIL_FROM: env.EMAIL_FROM} else {} end)' > "$f"
+          npx wrangler secret bulk "$f" --config "$WRANGLER_CONFIG" --env dev
+          rm -f "$f"
