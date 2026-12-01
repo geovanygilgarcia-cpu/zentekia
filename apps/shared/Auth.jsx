@@ -6,10 +6,13 @@ import { ThemeToggle } from './Theme.jsx'
   Puerta de acceso compartida (admin y portal):
   login → (TOTP obligatorio: configurar o verificar) → app.
   También atiende las invitaciones: #/invitacion/<token>
+  y, con `recover` (solo el panel admin), la recuperación de contraseña: #/recuperar/<token>
 */
-export function AuthGate({ api, title, subtitle, children }) {
+export function AuthGate({ api, title, subtitle, recover = false, children }) {
   const [me, setMe] = useState(undefined)
   const inviteToken = (location.hash.match(/^#\/invitacion\/([A-Za-z0-9_-]{20,})/) || [])[1]
+  const resetToken = recover ? (location.hash.match(/^#\/recuperar\/([A-Za-z0-9_-]{20,})/) || [])[1] : null
+  const clearHash = () => history.replaceState(null, '', location.pathname)
 
   const load = async () => {
     try {
@@ -22,13 +25,14 @@ export function AuthGate({ api, title, subtitle, children }) {
   }
   useEffect(() => {
     api.onUnauthorized(() => setMe(null))
-    if (!inviteToken) load()
+    if (!inviteToken && !resetToken) load()
     else setMe(null)
   }, [])
 
   if (me === undefined) return <div class="loading">Cargando…</div>
-  if (inviteToken && !me) return <Shell title={title} subtitle={subtitle}><Invite api={api} token={inviteToken} onDone={() => { history.replaceState(null, '', location.pathname); load() }} /></Shell>
-  if (!me) return <Shell title={title} subtitle={subtitle}><Login api={api} onDone={load} /></Shell>
+  if (inviteToken && !me) return <Shell title={title} subtitle={subtitle}><Invite api={api} token={inviteToken} onDone={() => { clearHash(); load() }} /></Shell>
+  if (resetToken && !me) return <Shell title={title} subtitle={subtitle}><Reset api={api} token={resetToken} onDone={() => { clearHash(); location.reload() }} /></Shell>
+  if (!me) return <Shell title={title} subtitle={subtitle}><Login api={api} onDone={load} recover={recover} /></Shell>
   if (me.state === 'enroll_totp') return <Shell title={title} subtitle={subtitle}><Enroll api={api} onDone={load} /></Shell>
   if (me.state === 'totp') return <Shell title={title} subtitle={subtitle}><Verify api={api} onDone={load} /></Shell>
   return children({ me, reload: load, logout: async () => { await api.post('auth/logout').catch(() => {}); setMe(null) } })
@@ -83,14 +87,16 @@ function useSubmit(fn) {
   return { busy, err, run }
 }
 
-function Login({ api, onDone }) {
+function Login({ api, onDone, recover }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [forgot, setForgot] = useState(false)
   const s = useSubmit(async () => {
     const r = await api.post('auth/login', { email, password })
     api.setCsrf(r.csrf)
     onDone()
   })
+  if (forgot) return <Forgot api={api} initialEmail={email} onBack={() => setForgot(false)} />
   return (
     <form onSubmit={s.run}>
       <h2>Entrar</h2>
@@ -98,6 +104,91 @@ function Login({ api, onDone }) {
       <label class="l">Contraseña<input type="password" autocomplete="current-password" value={password} onInput={(e) => setPassword(e.target.value)} required /></label>
       {s.err && <div class="alert alert-danger" style="margin-top:14px">{s.err}</div>}
       <button class="b b-primary b-block" style="margin-top:20px" disabled={s.busy}>{s.busy ? <span class="spinner" /> : 'Entrar'}</button>
+      {recover && (
+        <div style="margin-top:14px;text-align:center">
+          <button type="button" class="link" onClick={() => setForgot(true)}>¿Olvidaste tu contraseña?</button>
+        </div>
+      )}
+    </form>
+  )
+}
+
+/* Pide la liga de recuperación. El mensaje es el mismo exista o no la cuenta. */
+function Forgot({ api, initialEmail, onBack }) {
+  const [email, setEmail] = useState(initialEmail || '')
+  const [sent, setSent] = useState(null)
+  const s = useSubmit(async () => {
+    const r = await api.post('auth/forgot', { email })
+    setSent(r)
+  })
+  if (sent) {
+    return (
+      <div>
+        <h2>Revisa tu correo</h2>
+        {sent.email_enabled ? (
+          <p class="sub">Si <b>{email}</b> es una cuenta de superadmin, te mandamos una liga para crear una contraseña nueva. Sirve una sola vez y vence en 30 minutos.</p>
+        ) : (
+          <div class="alert alert-danger" style="margin-top:14px">El envío de correos no está configurado en este ambiente (falta RESEND_API_KEY), así que no se pudo mandar la liga.</div>
+        )}
+        <button type="button" class="b b-block" style="margin-top:20px" onClick={onBack}>Volver a entrar</button>
+      </div>
+    )
+  }
+  return (
+    <form onSubmit={s.run}>
+      <h2>Recuperar contraseña</h2>
+      <p class="sub">Escribe tu correo de superadmin y te mandamos una liga para crear una contraseña nueva.</p>
+      <label class="l">Correo<input type="text" autocomplete="username" value={email} onInput={(e) => setEmail(e.target.value)} required /></label>
+      {s.err && <div class="alert alert-danger" style="margin-top:14px">{s.err}</div>}
+      <button class="b b-primary b-block" style="margin-top:20px" disabled={s.busy}>{s.busy ? <span class="spinner" /> : 'Mandar liga'}</button>
+      <div style="margin-top:14px;text-align:center">
+        <button type="button" class="link" onClick={onBack}>Volver</button>
+      </div>
+    </form>
+  )
+}
+
+/* Página de la liga del correo: crea la contraseña nueva. */
+function Reset({ api, token, onDone }) {
+  const [info, setInfo] = useState(null)
+  const [err0, setErr0] = useState(null)
+  const [pw, setPw] = useState('')
+  const [pw2, setPw2] = useState('')
+  const [done, setDone] = useState(false)
+  useEffect(() => {
+    api.get(`auth/reset?t=${encodeURIComponent(token)}`).then(setInfo).catch((e) => setErr0(e.message))
+  }, [])
+  const s = useSubmit(async () => {
+    if (pw !== pw2) throw new Error('Las contraseñas no coinciden.')
+    await api.post('auth/reset', { token, password: pw })
+    setDone(true)
+  })
+  if (err0) {
+    return (
+      <div>
+        <div class="alert alert-danger">{err0}</div>
+        <button type="button" class="b b-block" style="margin-top:20px" onClick={onDone}>Ir a entrar</button>
+      </div>
+    )
+  }
+  if (!info) return <div class="muted">Revisando la liga…</div>
+  if (done) {
+    return (
+      <div>
+        <h2>Contraseña actualizada</h2>
+        <p class="sub">Ya puedes entrar con tu contraseña nueva. Por seguridad cerramos tus sesiones abiertas.</p>
+        <button type="button" class="b b-primary b-block" style="margin-top:20px" onClick={onDone}>Entrar</button>
+      </div>
+    )
+  }
+  return (
+    <form onSubmit={s.run}>
+      <h2>Crea una contraseña nueva</h2>
+      <p class="sub">Para <b>{info.email}</b>.</p>
+      <label class="l">Contraseña nueva<input type="password" autocomplete="new-password" value={pw} onInput={(e) => setPw(e.target.value)} required /><span class="hint">Mínimo 10 caracteres, con letras y números.</span></label>
+      <label class="l">Repite la contraseña<input type="password" autocomplete="new-password" value={pw2} onInput={(e) => setPw2(e.target.value)} required /></label>
+      {s.err && <div class="alert alert-danger" style="margin-top:14px">{s.err}</div>}
+      <button class="b b-primary b-block" style="margin-top:20px" disabled={s.busy}>{s.busy ? <span class="spinner" /> : 'Guardar contraseña'}</button>
     </form>
   )
 }
