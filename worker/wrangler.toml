@@ -60,3 +60,40 @@ TOTP_OBLIGATORIO = "true"
 #   npx wrangler secret put ADMIN_PASSWORD
 #   npx wrangler secret put MASTER_KEY       (el MISMO valor que en tu cuenta)
 #   npx wrangler secret put RESEND_API_KEY   (opcional)
+# ─────────────────────────────────────────────────────────────────────────────
+# AMBIENTE DE DESARROLLO  →  npx wrangler deploy --config worker/wrangler.toml --env dev
+# Worker: agente-zentekia-dev  ·  URL: https://agente-zentekia-dev.<tu-cuenta>.workers.dev
+# Lo publica solo .github/workflows/deploy-dev.yml al hacer push a la rama "development".
+#
+# Reglas de Wrangler: "routes", "triggers" y "workers_dev" se HEREDAN de arriba;
+# los bindings (ai, d1, vectorize, durable objects) y "vars" NO, por eso se repiten aquí.
+# ─────────────────────────────────────────────────────────────────────────────
+[env.dev]
+workers_dev = true
+routes = []          # vacío a propósito: dev NUNCA toma los dominios de zentekia.com
+
+[env.dev.ai]
+binding = "AI"
+
+# Base de datos SOLO de desarrollo. El workflow la crea si no existe y pone aquí su id
+# (DEV_D1_ID es un marcador que se reemplaza al publicar; no hace falta tocarlo).
+[[env.dev.d1_databases]]
+binding = "DB"
+database_name = "agente-db-dev"
+database_id = "DEV_D1_ID"
+
+[[env.dev.vectorize]]
+binding = "VECTORIZE"
+index_name = "zentekia-kb-dev"
+
+[[env.dev.durable_objects.bindings]]
+name = "INBOX_HUB"
+class_name = "InboxHubDO"
+
+[[env.dev.durable_objects.bindings]]
+name = "CONVERSATION_DO"
+class_name = "ConversationDO"
+
+[env.dev.vars]
+BASE_DOMAIN = ""     # vacío = rutas /admin/, /p/<slug>/, /widget.js sobre workers.dev
+TOTP_OBLIGATORIO = "true"
