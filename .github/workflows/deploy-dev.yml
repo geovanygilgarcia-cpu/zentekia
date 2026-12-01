@@ -10,6 +10,8 @@
 #   RESEND_API_KEY         (opcional) correos de invitación/alertas
 #   DEV_ADMIN_EMAIL        (opcional) superadmin SOLO de dev, p. ej. admin-dev@zentekia.com
 #   DEV_ADMIN_PASSWORD     (opcional) su contraseña (mínimo 8 caracteres)
+#   DEV_RESEND_API_KEY     (opcional) API key de Resend SOLO para dev (si no, usa RESEND_API_KEY)
+#   DEV_EMAIL_FROM         (opcional) remitente de dev, p. ej. "Zentekia Dev <no-reply@zentekia.com>"
 name: Publicar a desarrollo
 
 on:
@@ -90,13 +92,15 @@ jobs:
           # si no, los mismos de producción.
           ADMIN_EMAIL: ${{ secrets.DEV_ADMIN_EMAIL || secrets.ADMIN_EMAIL }}
           ADMIN_PASSWORD: ${{ secrets.DEV_ADMIN_PASSWORD || secrets.ADMIN_PASSWORD }}
-          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.DEV_RESEND_API_KEY || secrets.RESEND_API_KEY }}
+          EMAIL_FROM: ${{ secrets.DEV_EMAIL_FROM }}
         run: |
           for v in MASTER_KEY ADMIN_EMAIL ADMIN_PASSWORD; do
             [ -n "${!v}" ] || { echo "::error::Falta el secreto $v en GitHub (Settings → Secrets and variables → Actions)"; exit 1; }
           done
           f=$(mktemp)
           jq -n '{MASTER_KEY: env.MASTER_KEY, ADMIN_EMAIL: env.ADMIN_EMAIL, ADMIN_PASSWORD: env.ADMIN_PASSWORD}
-                 + (if (env.RESEND_API_KEY // "") != "" then {RESEND_API_KEY: env.RESEND_API_KEY} else {} end)' > "$f"
+                 + (if (env.RESEND_API_KEY // "") != "" then {RESEND_API_KEY: env.RESEND_API_KEY} else {} end)
+                 + (if (env.EMAIL_FROM // "") != "" then {EMAIL_FROM: env.EMAIL_FROM} else {} end)' > "$f"
           npx wrangler secret bulk "$f" --config "$WRANGLER_CONFIG" --env dev
           rm -f "$f"
