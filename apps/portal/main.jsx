@@ -298,7 +298,7 @@ stackTablesOnMobile(root)
 function App() {
   return (
     <>
-      <AuthGate api={api} title="Zentekia" subtitle={root.dataset.tenant}>
+      <AuthGate api={api} title="Zentekia" subtitle={root.dataset.tenant} userLogin={Boolean(root.dataset.cc)}>
         {({ me, logout, reload }) => <Portal me={me} logout={logout} reloadMe={reload} />}
       </AuthGate>
       <Toasts />

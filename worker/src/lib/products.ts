@@ -3,7 +3,8 @@
     - Agentes virtuales (va): asistentes de IA (portal actual).
     - Contact center (cc): agentes humanos que inician sesión en /cc/ y atienden chat web y WhatsApp.
       Se cobra por licencia de agente humano: cada usuario con rol «agente» o «supervisor» ocupa una.
-      Opcional: un nombre propio (se ve en el encabezado de /cc/) y un límite de usuarios simultáneos
+      Opcional: un nombre propio corto (p. ej. «helados»): se ve en el encabezado de /cc/ y es el dominio de los
+      usuarios de agentes y supervisores, que entran como erik@helados sin necesitar correo. También un límite de usuarios simultáneos
       (cuántas personas pueden estar «En línea» a la vez; null = sin límite aparte de las licencias).
   Un cliente puede tener uno, otro o los dos.
 */
@@ -16,13 +17,19 @@ export interface Products {
   cc_seats: number
   /** Precio mensual por licencia (micro-USD); null = el general */
   cc_seat_price_micro: number | null
-  /** Nombre del Contact Center (encabezado de /cc/); null = el nombre del cliente */
+  /** Nombre corto del Contact Center (encabezado de /cc/ y dominio de usuarios: erik@helados); null = sin nombre */
   cc_name: string | null
   /** Máximo de personas «En línea» al mismo tiempo en la bandeja; null = sin límite */
   cc_concurrent: number | null
 }
 
-export const CC_NAME_MAX = 80
+export const CC_NAME_MAX = 40
+/** Nombre del Contact Center: minúsculas, números y guiones (es el dominio de los usuarios: erik@helados) */
+export const CC_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/
+/** Parte del usuario antes de la arroba: erik, ana.lopez, agente-01 */
+export const CC_USER_RE = /^[a-z0-9](?:[a-z0-9._-]{0,30}[a-z0-9])?$/
+/** Login de un agente o supervisor: usuario@nombre-del-contact-center */
+export const ccLogin = (user: string, ccName: string) => `${user}@${ccName}`
 
 /** Precio general por licencia de agente humano (micro-USD al mes) si el cliente no tiene uno especial */
 export const DEFAULT_SEAT_PRICE_MICRO = 25_000_000

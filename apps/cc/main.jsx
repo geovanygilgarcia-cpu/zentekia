@@ -138,7 +138,7 @@ stackTablesOnMobile(root)
 function App() {
   return (
     <>
-      <AuthGate api={api} title="Contact Center" subtitle={root.dataset.tenant}>
+      <AuthGate api={api} title="Contact Center" subtitle={root.dataset.tenant} userLogin>
         {({ me, logout, reload }) => <ContactCenter me={me} logout={logout} reloadMe={reload} />}
       </AuthGate>
       <Toasts />

@@ -4,7 +4,7 @@
 */
 import { z } from 'zod'
 import type { Env } from '../env'
-import { decryptForTenant, encryptForTenant } from '../auth/crypto'
+import { decryptForTenant, encryptForTenant, hashPassword, passwordPolicy } from '../auth/crypto'
 import { guard, loadSession } from '../auth/session'
 import { PlatformRepo } from '../db/platform-repo'
 import { TenantRepo } from '../db/tenant-repo'
@@ -32,7 +32,7 @@ import type { ToolsConfig } from '../db/types'
 import { InboxRepo } from '../db/inbox-repo'
 import { ChannelRepo } from '../db/channel-repo'
 import { contactCenterOn, onAgentGone } from '../inbox/core'
-import { isLicensedRole, productsOf } from '../lib/products'
+import { CC_USER_RE, ccLogin, isLicensedRole, productsOf } from '../lib/products'
 
 const hex = z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'color en formato #RRGGBB')
 
@@ -1013,11 +1013,54 @@ export async function portalRoutes(env: Env, request: Request, url: URL, tenant:
   }
   if (sub === 'team' && m === 'GET') {
     owner()
-    return json({ users: await repo.users(), me: ctx!.user.id, seats: await seatInfo(), products: productsOf(tenant) })
+    // cc_domain: con él, agentes y supervisores entran como usuario@cc_domain (sin correo)
+    return json({ users: await repo.users(), me: ctx!.user.id, seats: await seatInfo(), products: productsOf(tenant), cc_domain: productsOf(tenant).cc ? productsOf(tenant).cc_name : null })
+  }
+  // Contact Center: el owner crea agentes o supervisores con usuario y contraseña (entran como erik@helados, sin correo)
+  if (sub === 'team/agents' && m === 'POST') {
+    owner()
+    const pr = productsOf(tenant)
+    if (!pr.cc) fail(400, 'no_product', 'Tu cuenta no tiene el Contact Center. Pídelo a Zentekia.')
+    if (!pr.cc_name) fail(400, 'no_cc_name', 'Tu Contact Center todavía no tiene nombre. Pídele a Zentekia que se lo ponga para crear usuarios como agente@nombre.')
+    const b = await readJson(
+      request,
+      z.object({
+        username: z.string().trim().toLowerCase().refine((s) => CC_USER_RE.test(s), 'usa minúsculas, números, punto, guion o guion bajo (p. ej. erik o ana.lopez)'),
+        name: z.string().trim().max(120).optional(),
+        password: z.string().max(200),
+        role: z.enum(['agent', 'supervisor']),
+      }),
+    )
+    const pol = passwordPolicy(b.password)
+    if (pol) fail(400, 'weak_password', pol)
+    const login = ccLogin(b.username, pr.cc_name!)
+    if (await repo.userByEmail(login)) fail(400, 'exists', `Ya existe el usuario ${login}.`)
+    await needSeat(b.role)
+    const id = crypto.randomUUID()
+    await repo.createUser({ id, email: login, name: b.name || null, role: b.role })
+    await platform.setPassword(id, await hashPassword(b.password))
+    await audit('team.user_created', { login, role: b.role })
+    return json({ id, login })
+  }
+  // Cambiar la contraseña de un usuario@nombre (no tienen correo para recuperarla) y cerrar sus sesiones
+  if ((p = match('team/:id/password', sub)) && m === 'POST') {
+    owner()
+    const u = await repo.user(p.id!)
+    const cc = productsOf(tenant).cc_name
+    if (!u || !cc || !u.email.endsWith(`@${cc}`)) fail(404, 'not_found', 'Solo puedes cambiar la contraseña de los usuarios del Contact Center (usuario@nombre).')
+    const b = await readJson(request, z.object({ password: z.string().max(200) }))
+    const pol = passwordPolicy(b.password)
+    if (pol) fail(400, 'weak_password', pol)
+    await platform.setPassword(u!.id, await hashPassword(b.password))
+    await platform.deleteUserSessions(u!.id)
+    await audit('team.password_reset', { login: u!.email })
+    return json({ ok: true })
   }
   if (sub === 'team/invite' && m === 'POST') {
     owner()
     const b = await readJson(request, z.object({ email: z.string().trim().toLowerCase().email().max(200), role: z.enum(TEAM_ROLES) }))
+    const ccDomain = productsOf(tenant).cc_name
+    if (ccDomain && b.email.endsWith(`@${ccDomain}`)) fail(400, 'cc_login', `Los usuarios @${ccDomain} se crean con «Crear usuario del Contact Center», no por invitación.`)
     let u = await repo.userByEmail(b.email)
     if (u && u.status === 'active') fail(400, 'exists', 'Esa persona ya tiene acceso.')
     await needSeat(b.role, u?.role)

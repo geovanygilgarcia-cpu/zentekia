@@ -427,8 +427,9 @@ function ProductsFields({ f, setF, defaultPrice, used, online, tenantName }) {
       <label class="check"><input type="checkbox" checked={f.cc} onChange={(e) => setF({ ...f, cc: e.target.checked, cc_seats: e.target.checked && !f.cc_seats ? 1 : f.cc_seats })} /> <span><b>Contact Center</b> · agentes humanos que atienden chat web y WhatsApp, cobro por licencia</span></label>
       {f.cc && (
         <label class="l">Nombre del Contact Center
-          <input value={f.cc_name} maxLength="80" onInput={(e) => setF({ ...f, cc_name: e.target.value })} placeholder={tenantName ? `Vacío = ${tenantName}` : 'Vacío = nombre del cliente'} />
-          <span class="small muted">Se ve en el encabezado del Contact Center (/cc/).</span>
+          <input value={f.cc_name} maxLength="40" autocapitalize="none" spellcheck={false} pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" title="Minúsculas, números y guiones, sin espacios"
+            onInput={(e) => setF({ ...f, cc_name: e.target.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') })} placeholder="helados" />
+          <span class="small muted">Minúsculas, sin espacios. Agentes y supervisores entran como <b>usuario@{f.cc_name || 'helados'}</b>. Se ve en el encabezado de /cc/.</span>
         </label>
       )}
       {f.cc && (
