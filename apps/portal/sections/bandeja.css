@@ -1,6 +1,8 @@
 /* ---------- Bandeja (fase 1 omnicanal) ---------- */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .ib-presence { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px 6px 12px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); }
+.ib-conc { margin-left: auto; font: 600 12px var(--font); color: var(--muted, #8a93a6); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-2); white-space: nowrap; }
+.ib-conc.full { color: var(--danger, #ef4444); border-color: currentColor; }
 .ib-presence select { border: 0; background: transparent; color: var(--ink); font: 600 13px var(--font); padding: 4px 2px; cursor: pointer; }
 .ib-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
 .ib-online { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }

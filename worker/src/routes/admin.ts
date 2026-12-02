@@ -6,6 +6,7 @@ import type { Env } from '../env'
 import { guard, loadSession } from '../auth/session'
 import { PlatformRepo } from '../db/platform-repo'
 import { TenantRepo } from '../db/tenant-repo'
+import { InboxRepo } from '../db/inbox-repo'
 import { PLANS, RESERVED_SLUGS } from '../db/seed'
 import { parseJson, periodOf, periodRange } from '../db/types'
 import { effectivePrice } from '../billing/pricing'
@@ -14,7 +15,7 @@ import { clientIp, fail, json, randomToken, readJson, sha256Hex } from '../lib/h
 import { portalHostLabel, portalUrl } from '../lib/hosts'
 import { createInvite, provisionTenant } from '../lib/provision'
 import { match, toCsv } from '../lib/router'
-import { DEFAULT_SEAT_PRICE_MICRO, isLicensedRole, productsOf, type Products } from '../lib/products'
+import { CC_NAME_MAX, DEFAULT_SEAT_PRICE_MICRO, isLicensedRole, productsOf, type Products } from '../lib/products'
 
 const usd = z.number().min(0).max(1_000_000)
 const toMicro = (n: number) => Math.round(n * 1_000_000)
@@ -33,13 +34,25 @@ const productsSchema = z.object({
   cc_seats: z.number().int().min(0).max(10_000).default(0),
   // null = el precio general por licencia
   cc_seat_price_usd: usd.nullable().optional(),
+  // nombre del Contact Center; vacío = el nombre del cliente
+  cc_name: z.string().trim().max(CC_NAME_MAX).nullable().optional(),
+  // personas «En línea» a la vez; null = sin límite aparte de las licencias
+  cc_concurrent: z.number().int().min(1).max(10_000).nullable().optional(),
 })
 const toProducts = (p: z.infer<typeof productsSchema>): Products => ({
   va: p.va,
   cc: p.cc,
   cc_seats: p.cc ? p.cc_seats : 0,
   cc_seat_price_micro: p.cc_seat_price_usd == null ? null : toMicro(p.cc_seat_price_usd),
+  cc_name: p.cc && p.cc_name ? p.cc_name : null,
+  cc_concurrent: p.cc ? (p.cc_concurrent ?? null) : null,
 })
+/** Reglas de productos que no caben en el esquema */
+function checkProducts(p: z.infer<typeof productsSchema>) {
+  if (!p.va && !p.cc) fail(400, 'products', 'Activa al menos un producto: agentes virtuales o contact center.')
+  if (p.cc && p.cc_concurrent != null && p.cc_concurrent > p.cc_seats)
+    fail(400, 'concurrent', `Los usuarios simultáneos (${p.cc_concurrent}) no pueden ser más que las licencias (${p.cc_seats}).`)
+}
 
 export async function adminRoutes(env: Env, request: Request, url: URL, sub: string): Promise<Response> {
   const ctx = await loadSession(env, request, 'admin', null)
@@ -85,7 +98,7 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
         products: productsSchema.optional(),
       }),
     )
-    if (b.products && !b.products.va && !b.products.cc) fail(400, 'products', 'Activa al menos un producto: agentes virtuales o contact center.')
+    if (b.products) checkProducts(b.products)
     if (await platform.tenantBySlug(b.slug)) fail(400, 'slug_taken', 'Ese slug ya está en uso.')
     const { tenant, invite } = await provisionTenant(env, url, {
       name: b.name,
@@ -112,6 +125,7 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
       return json({
         tenant: { ...safe, enabled_models: parseJson<string[]>(tenant.enabled_models, []), portal: portalHostLabel(env, url, tenant.slug), products: productsOf(tenant) },
         seats_used: (await repo.users()).filter((u) => isLicensedRole(u.role)).length,
+        cc_online: await new InboxRepo(env.DB, tenant.id).onlineCount(),
         default_seat_price_micro: DEFAULT_SEAT_PRICE_MICRO,
         users: await repo.users(),
         agents: (await repo.listAgents()).map((a) => ({ id: a.id, name: a.name, model_id: a.model_id })),
@@ -143,8 +157,8 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
           products: productsSchema.optional(),
         }),
       )
-      if (b.products && !b.products.va && !b.products.cc) fail(400, 'products', 'Activa al menos un producto: agentes virtuales o contact center.')
       if (b.products) {
+        checkProducts(b.products)
         const used = (await new TenantRepo(env.DB, tenant.id).users()).filter((u) => isLicensedRole(u.role)).length
         if (b.products.cc && b.products.cc_seats < used) fail(400, 'seats', `El cliente ya tiene ${used} agentes o supervisores; pon al menos ${used} licencias o quita accesos primero.`)
       }

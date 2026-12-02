@@ -368,6 +368,35 @@ export class InboxRepo {
     ).run()
   }
 
+  /** Personas activas del cliente que están «En línea» (sin contar a exceptUserId) */
+  async onlineCount(exceptUserId = ''): Promise<number> {
+    const r = await this.q(
+      `SELECT COUNT(*) AS n FROM agent_presence p JOIN users u ON u.tenant_id = p.tenant_id AND u.id = p.user_id AND u.status = 'active'
+       WHERE p.tenant_id = ? AND p.status = 'online' AND p.user_id != ?`,
+      this.tenantId, exceptUserId,
+    ).first<{ n: number }>()
+    return r?.n ?? 0
+  }
+
+  /**
+   * Pone a la persona «En línea» solo si hay lugar (límite de usuarios simultáneos del Contact Center).
+   * Es una sola sentencia: D1 la ejecuta completa, así que dos personas que se conectan al mismo tiempo
+   * no pueden pasar el límite. Devuelve false si no había lugar.
+   */
+  async goOnlineIfRoom(userId: string, limit: number): Promise<boolean> {
+    const t = Date.now()
+    const r = await this.q(
+      `INSERT INTO agent_presence (tenant_id, user_id, status, max_chats, updated_at)
+       SELECT ?, id, 'online', 4, ? FROM users
+       WHERE tenant_id = ? AND id = ?
+         AND (SELECT COUNT(*) FROM agent_presence p JOIN users u ON u.tenant_id = p.tenant_id AND u.id = p.user_id AND u.status = 'active'
+              WHERE p.tenant_id = ? AND p.status = 'online' AND p.user_id != ?) < ?
+       ON CONFLICT(tenant_id, user_id) DO UPDATE SET status = 'online', updated_at = excluded.updated_at`,
+      this.tenantId, t, this.tenantId, userId, this.tenantId, userId, limit,
+    ).run()
+    return (r.meta?.changes ?? 0) > 0
+  }
+
   /** Personas que pueden atender la bandeja (todos los roles del cliente) */
   team() {
     return this.q("SELECT id, email, name, role FROM users WHERE tenant_id = ? AND status = 'active' ORDER BY COALESCE(name, email)", this.tenantId)

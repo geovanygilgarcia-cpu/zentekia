@@ -34,7 +34,7 @@ import { ChannelRepo } from '../db/channel-repo'
 import { parseJson } from '../db/types'
 import { contactNumber, isWhatsApp, windowOpen, type WaConvRef } from '../channels/outbound'
 import { WaError } from '../channels/whatsapp'
-import { productsOf } from '../lib/products'
+import { ccConcurrentLimit, ccDisplayName, productsOf } from '../lib/products'
 
 const INBOX_ROLES = ['owner', 'editor', 'supervisor', 'agent'] as const
 const VIEWS: InboxView[] = ['mine', 'unassigned', 'waiting', 'ai', 'all', 'closed']
@@ -97,8 +97,11 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     const [presence, queues, members, team, quick, loads] = await Promise.all([inbox.presence(), inbox.queues(), inbox.members(), inbox.team(), inbox.quickReplies(), inbox.loads()])
     const mine = presence.find((x) => x.user_id === c.user.id)
     const agents = (await new TenantRepo(env.DB, tenant.id).listAgents()).map((a) => ({ id: a.id, name: a.name }))
+    const pr = productsOf(tenant)
     return json({
       ready: inboxReady(env),
+      // Contact Center: nombre y usuarios simultáneos (limit null = sin límite)
+      cc: { name: ccDisplayName(tenant), concurrent: { limit: ccConcurrentLimit(tenant), online: presence.filter((x) => x.status === 'online' && team.some((u) => u.id === x.user_id)).length }, enabled: pr.cc },
       me: { id: c.user.id, name: c.user.name, email: c.user.email, role: role(c), lead: isLead(c), read_only: Boolean(c.session.read_only) },
       presence: { status: mine?.status ?? 'offline', max_chats: mine?.max_chats ?? 4 },
       queues: queues.map((q) => ({ id: q.id, name: q.name, members: members.filter((x) => x.queue_id === q.id).map((x) => x.user_id) })),
@@ -297,7 +300,15 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
   if (sub === 'presence' && m === 'PUT') {
     const c = any()
     const b = await readJson(request, z.object({ status: z.enum(['online', 'away', 'offline']).optional(), max_chats: z.number().int().min(1).max(20).optional() }))
-    await inbox.setPresence(c.user.id, b)
+    // Límite de usuarios simultáneos del Contact Center: solo cuenta a quien se pone «En línea»
+    const limit = ccConcurrentLimit(tenant)
+    if (b.status === 'online' && limit != null) {
+      if (!(await inbox.goOnlineIfRoom(c.user.id, limit)))
+        fail(409, 'concurrent_limit', `Ya hay ${limit} de ${limit} personas en línea, el máximo de usuarios simultáneos. Espera a que alguien se desconecte o pide a tu administrador que amplíe el límite.`)
+      if (b.max_chats) await inbox.setPresence(c.user.id, { max_chats: b.max_chats })
+    } else {
+      await inbox.setPresence(c.user.id, b)
+    }
     await inboxEvent(env, tenant.id, 'presence.changed', { user_id: c.user.id, status: b.status ?? null })
     // Al conectarse (o tener más capacidad) se reparten las que esperan
     if (b.status === 'online' || b.max_chats) ctx.waitUntil(requestDispatch(env, tenant.id).catch(() => null))
