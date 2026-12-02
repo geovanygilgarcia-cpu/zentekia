@@ -60,7 +60,7 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
     const ok = await verifyPassword(body.password, user?.password_hash)
     if (!user || !ok || user.status !== 'active') {
       await repo.audit({ actor_id: user?.id ?? null, actor_email: body.email, tenant_id: tenant?.id ?? null, action: 'auth.login_failed', ip })
-      fail(401, 'bad_credentials', 'Correo o contraseña incorrectos.')
+      fail(401, 'bad_credentials', kind === 'portal' ? 'Usuario o contraseña incorrectos.' : 'Correo o contraseña incorrectos.')
     }
     const u = user!
     if (kind === 'portal' && tenant!.status === 'suspended') fail(403, 'suspended', 'Esta cuenta está suspendida. Contacta a Zentekia.')

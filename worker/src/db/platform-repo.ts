@@ -43,6 +43,18 @@ export class PlatformRepo {
       t.id, t.slug, t.name, t.plan_id, t.monthly_limit_micro, t.currency, t.limit_behavior, t.enabled_models, t.data_key_enc, Date.now(), t.products_json ?? null,
     ).run()
   }
+  /** Cliente que ya usa ese nombre de Contact Center (los nombres son únicos: son el dominio de los usuarios) */
+  tenantByCcName(name: string, exceptId = '') {
+    return this.q('SELECT id, name FROM tenants WHERE products_json LIKE ? AND id != ?', `%"cc_name":"${name}"%`, exceptId).first<{ id: string; name: string }>()
+  }
+  /** Usuarios del cliente que entran con usuario@nombre-del-contact-center */
+  ccLoginCount(tenantId: string, ccName: string) {
+    return this.q('SELECT COUNT(*) AS n FROM users WHERE tenant_id = ? AND email LIKE ?', tenantId, `%@${ccName}`).first<{ n: number }>().then((r) => r?.n ?? 0)
+  }
+  /** Al renombrar el Contact Center, erik@viejo pasa a erik@nuevo */
+  async renameCcLogins(tenantId: string, from: string, to: string) {
+    await this.q('UPDATE users SET email = substr(email, 1, length(email) - ?) || ? WHERE tenant_id = ? AND email LIKE ?', from.length, to, tenantId, `%@${from}`).run()
+  }
   /** Clientes con contact center (para cobrar licencias aunque no tengan consumo de IA) */
   async contactCenterTenants() {
     const r = await this.q("SELECT * FROM tenants WHERE products_json LIKE '%\"cc\":true%'").all<TenantRow>()

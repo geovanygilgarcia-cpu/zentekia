@@ -8,7 +8,7 @@ import { ThemeToggle } from './Theme.jsx'
   También atiende las invitaciones: #/invitacion/<token>
   y, con `recover` (solo el panel admin), la recuperación de contraseña: #/recuperar/<token>
 */
-export function AuthGate({ api, title, subtitle, recover = false, children }) {
+export function AuthGate({ api, title, subtitle, recover = false, userLogin = false, children }) {
   const [me, setMe] = useState(undefined)
   const inviteToken = (location.hash.match(/^#\/invitacion\/([A-Za-z0-9_-]{20,})/) || [])[1]
   const resetToken = recover ? (location.hash.match(/^#\/recuperar\/([A-Za-z0-9_-]{20,})/) || [])[1] : null
@@ -32,7 +32,7 @@ export function AuthGate({ api, title, subtitle, recover = false, children }) {
   if (me === undefined) return <div class="loading">Cargando…</div>
   if (inviteToken && !me) return <Shell title={title} subtitle={subtitle}><Invite api={api} token={inviteToken} onDone={() => { clearHash(); load() }} /></Shell>
   if (resetToken && !me) return <Shell title={title} subtitle={subtitle}><Reset api={api} token={resetToken} onDone={() => { clearHash(); location.reload() }} /></Shell>
-  if (!me) return <Shell title={title} subtitle={subtitle}><Login api={api} onDone={load} recover={recover} /></Shell>
+  if (!me) return <Shell title={title} subtitle={subtitle}><Login api={api} onDone={load} recover={recover} userLogin={userLogin} /></Shell>
   if (me.state === 'enroll_totp') return <Shell title={title} subtitle={subtitle}><Enroll api={api} onDone={load} /></Shell>
   if (me.state === 'totp') return <Shell title={title} subtitle={subtitle}><Verify api={api} onDone={load} /></Shell>
   return children({ me, reload: load, logout: async () => { await api.post('auth/logout').catch(() => {}); setMe(null) } })
@@ -87,7 +87,7 @@ function useSubmit(fn) {
   return { busy, err, run }
 }
 
-function Login({ api, onDone, recover }) {
+function Login({ api, onDone, recover, userLogin }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [forgot, setForgot] = useState(false)
@@ -100,7 +100,7 @@ function Login({ api, onDone, recover }) {
   return (
     <form onSubmit={s.run}>
       <h2>Entrar</h2>
-      <label class="l">Correo<input type="text" autocomplete="username" value={email} onInput={(e) => setEmail(e.target.value)} required /></label>
+      <label class="l">{userLogin ? 'Usuario o correo' : 'Correo'}<input type="text" autocomplete="username" autocapitalize="none" spellcheck={false} placeholder={userLogin ? 'erik@contactcenter o tu correo' : undefined} value={email} onInput={(e) => setEmail(e.target.value)} required /></label>
       <label class="l">Contraseña<input type="password" autocomplete="current-password" value={password} onInput={(e) => setPassword(e.target.value)} required /></label>
       {s.err && <div class="alert alert-danger" style="margin-top:14px">{s.err}</div>}
       <button class="b b-primary b-block" style="margin-top:20px" disabled={s.busy}>{s.busy ? <span class="spinner" /> : 'Entrar'}</button>

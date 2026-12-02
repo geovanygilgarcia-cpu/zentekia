@@ -78,7 +78,11 @@ uno, otro o los dos (`tenants.products_json`, migración v11):
   - **Se cobra por licencia de agente humano**: cada usuario con rol «agente» o «supervisor» ocupa una. No se puede invitar
     a más de las contratadas. El cierre de periodo agrega la línea «Licencias de Contact Center» (licencias × precio; precio
     especial por cliente o el general de `DEFAULT_SEAT_PRICE_MICRO`, hoy 25 USD).
-  - **Nombre propio** (`products_json.cc_name`): se ve en el encabezado y el título de `/cc/`. Vacío = el nombre del cliente.
+  - **Nombre del Contact Center** (`products_json.cc_name`, p. ej. `helados`): minúsculas, números y guiones, único entre clientes.
+    Se ve en el encabezado de `/cc/` y es el **dominio de los usuarios**: el owner crea agentes y supervisores con usuario y
+    contraseña (`POST team/agents`) y entran como `erik@helados`, sin correo. Si olvidan la contraseña, el owner la cambia
+    (`POST team/:id/password`, cierra sus sesiones). Renombrar el Contact Center renombra esos accesos; quitarle el nombre
+    no se permite mientras haya usuarios `@nombre`. Owners y editores siguen entrando con su correo.
   - **Usuarios simultáneos** (`products_json.cc_concurrent`): cuántas personas pueden estar «En línea» a la vez en la bandeja
     (no puede pasar las licencias; vacío = sin límite). Se valida en `PUT inbox/presence` con una sola sentencia condicional
     en D1 (`InboxRepo.goOnlineIfRoom`), así que dos personas que se conectan al mismo tiempo no pasan el límite.

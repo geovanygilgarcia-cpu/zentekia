@@ -16,11 +16,28 @@ export default function Equipo({ api, readOnly }) {
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('editor')
   const [link, setLink] = useState(null)
+  const [nu, setNu] = useState({ username: '', name: '', password: '', role: 'agent' })
+  const [created, setCreated] = useState(null)
   const [busy, run] = useAction()
   if (!data) return <Loading error={error} />
   // Solo los roles de los productos contratados; agentes y supervisores ocupan licencia del Contact Center
   const options = ROLE_OPTIONS.filter(([v]) => data.products?.cc || (v !== 'agent' && v !== 'supervisor'))
   const seats = data.seats
+  const dom = data.cc_domain
+  const isCcLogin = (u) => dom && u.email.endsWith(`@${dom}`)
+  const createUser = async (e) => {
+    e.preventDefault()
+    const r = await run(() => api.post('team/agents', nu), 'Usuario creado')
+    if (r) {
+      setCreated(r.login)
+      setNu({ username: '', name: '', password: '', role: nu.role })
+      reload()
+    }
+  }
+  const resetPw = (u) => {
+    const pw = prompt(`Contraseña nueva para ${u.email} (mínimo 10 caracteres, con letras y números):`)
+    if (pw) run(() => api.post(`team/${u.id}/password`, { password: pw }), 'Contraseña cambiada. Se cerraron sus sesiones.')
+  }
   const invite = async (e) => {
     e.preventDefault()
     const r = await run(() => api.post('team/invite', { email, role }))
@@ -62,7 +79,8 @@ export default function Equipo({ api, readOnly }) {
                       <td class="nowrap">
                         {u.id !== data.me && !readOnly && (
                           <>
-                            {u.status !== 'active' && <button class="link" onClick={() => run(() => api.post('team/invite', { email: u.email, role: u.role })).then((r) => r && setLink(r))}>Reenviar</button>}
+                            {isCcLogin(u) && <button class="link" onClick={() => resetPw(u)}>Contraseña</button>}
+                            {u.status !== 'active' && !isCcLogin(u) && <button class="link" onClick={() => run(() => api.post('team/invite', { email: u.email, role: u.role })).then((r) => r && setLink(r))}>Reenviar</button>}
                             <button class="link link-danger" style="margin-left:10px" onClick={() => confirm(`¿Quitar el acceso de ${u.email}?`) && run(() => api.del(`team/${u.id}`), 'Acceso quitado').then(reload)}>Quitar</button>
                           </>
                         )}
@@ -76,8 +94,33 @@ export default function Equipo({ api, readOnly }) {
         </div>
         {!readOnly && (
           <div class="col-side">
+            {data.products?.cc && dom && (
+              <form class="card" onSubmit={createUser} style="margin-bottom:16px">
+                <div class="card-title">Crear usuario del Contact Center</div>
+                <Field label="Usuario">
+                  <div class="row" style="gap:6px;align-items:center;flex-wrap:nowrap">
+                    <input value={nu.username} autocapitalize="none" spellcheck={false} placeholder="erik" style="min-width:0" onInput={(e) => setNu({ ...nu, username: e.target.value.toLowerCase().replace(/\s+/g, '') })} required />
+                    <span class="mono small nowrap">@{dom}</span>
+                  </div>
+                </Field>
+                <Field label="Nombre (opcional)"><input value={nu.name} onInput={(e) => setNu({ ...nu, name: e.target.value })} /></Field>
+                <Field label="Contraseña inicial"><input type="text" autocomplete="off" value={nu.password} onInput={(e) => setNu({ ...nu, password: e.target.value })} required /></Field>
+                <Field label="Rol">
+                  <select value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })}>
+                    <option value="agent">Agente (bandeja)</option>
+                    <option value="supervisor">Supervisor</option>
+                  </select>
+                </Field>
+                <p class="small muted" style="margin:8px 0 0">Entra al Contact Center con <b>{(nu.username || 'usuario') + '@' + dom}</b> y esta contraseña. No necesita correo; si la olvida, cámbiala desde la tabla.</p>
+                <button class="b b-primary" style="margin-top:16px" disabled={busy}>Crear usuario</button>
+                {created && <div class="info" style="margin-top:14px">Listo: <b class="mono">{created}</b> ya puede entrar.</div>}
+              </form>
+            )}
+            {data.products?.cc && !dom && (
+              <div class="info" style="margin-bottom:16px">Para crear usuarios como <b>agente@tucontactcenter</b> sin correo, pídele a Zentekia que le ponga nombre a tu Contact Center.</div>
+            )}
             <form class="card" onSubmit={invite}>
-              <div class="card-title">Invitar</div>
+              <div class="card-title">{dom ? 'Invitar por correo' : 'Invitar'}</div>
               <Field label="Correo"><input type="email" value={email} onInput={(e) => setEmail(e.target.value)} required /></Field>
               <Field label="Rol">
                 <select value={role} onChange={(e) => setRole(e.target.value)}>

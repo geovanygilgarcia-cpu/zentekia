@@ -15,7 +15,7 @@ import { clientIp, fail, json, randomToken, readJson, sha256Hex } from '../lib/h
 import { portalHostLabel, portalUrl } from '../lib/hosts'
 import { createInvite, provisionTenant } from '../lib/provision'
 import { match, toCsv } from '../lib/router'
-import { CC_NAME_MAX, DEFAULT_SEAT_PRICE_MICRO, isLicensedRole, productsOf, type Products } from '../lib/products'
+import { CC_NAME_MAX, CC_NAME_RE, DEFAULT_SEAT_PRICE_MICRO, isLicensedRole, productsOf, type Products } from '../lib/products'
 
 const usd = z.number().min(0).max(1_000_000)
 const toMicro = (n: number) => Math.round(n * 1_000_000)
@@ -34,8 +34,15 @@ const productsSchema = z.object({
   cc_seats: z.number().int().min(0).max(10_000).default(0),
   // null = el precio general por licencia
   cc_seat_price_usd: usd.nullable().optional(),
-  // nombre del Contact Center; vacío = el nombre del cliente
-  cc_name: z.string().trim().max(CC_NAME_MAX).nullable().optional(),
+  // nombre corto del Contact Center (dominio de los usuarios: erik@helados); vacío = sin nombre
+  cc_name: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(CC_NAME_MAX)
+    .refine((s) => s === '' || CC_NAME_RE.test(s), 'minúsculas, números y guiones, sin espacios (p. ej. helados)')
+    .nullable()
+    .optional(),
   // personas «En línea» a la vez; null = sin límite aparte de las licencias
   cc_concurrent: z.number().int().min(1).max(10_000).nullable().optional(),
 })
@@ -52,6 +59,13 @@ function checkProducts(p: z.infer<typeof productsSchema>) {
   if (!p.va && !p.cc) fail(400, 'products', 'Activa al menos un producto: agentes virtuales o contact center.')
   if (p.cc && p.cc_concurrent != null && p.cc_concurrent > p.cc_seats)
     fail(400, 'concurrent', `Los usuarios simultáneos (${p.cc_concurrent}) no pueden ser más que las licencias (${p.cc_seats}).`)
+}
+/** El nombre del Contact Center es el dominio de los usuarios: no se puede repetir entre clientes */
+async function checkCcName(platform: PlatformRepo, p: z.infer<typeof productsSchema>, tenantId = '') {
+  const name = p.cc ? p.cc_name || '' : ''
+  if (!name) return
+  const other = await platform.tenantByCcName(name, tenantId)
+  if (other) fail(400, 'cc_name_taken', `El nombre «${name}» ya lo usa otro Contact Center. Elige otro.`)
 }
 
 export async function adminRoutes(env: Env, request: Request, url: URL, sub: string): Promise<Response> {
@@ -98,7 +112,10 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
         products: productsSchema.optional(),
       }),
     )
-    if (b.products) checkProducts(b.products)
+    if (b.products) {
+      checkProducts(b.products)
+      await checkCcName(platform, b.products)
+    }
     if (await platform.tenantBySlug(b.slug)) fail(400, 'slug_taken', 'Ese slug ya está en uso.')
     const { tenant, invite } = await provisionTenant(env, url, {
       name: b.name,
@@ -157,8 +174,14 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
           products: productsSchema.optional(),
         }),
       )
+      const oldCc = productsOf(tenant).cc_name
+      const newCc = b.products ? (b.products.cc ? b.products.cc_name || null : null) : oldCc
       if (b.products) {
         checkProducts(b.products)
+        await checkCcName(platform, b.products, tenant.id)
+        // quitarle el nombre dejaría sin acceso a quienes entran como usuario@nombre
+        if (oldCc && !newCc && (await platform.ccLoginCount(tenant.id, oldCc)) > 0)
+          fail(400, 'cc_name_in_use', `Hay personas que entran como usuario@${oldCc}. Cambia el nombre en lugar de quitarlo, o quita esos accesos primero.`)
         const used = (await new TenantRepo(env.DB, tenant.id).users()).filter((u) => isLicensedRole(u.role)).length
         if (b.products.cc && b.products.cc_seats < used) fail(400, 'seats', `El cliente ya tiene ${used} agentes o supervisores; pon al menos ${used} licencias o quita accesos primero.`)
       }
@@ -177,6 +200,8 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
         msg_included_out: b.msg_included_out,
         products_json: b.products ? JSON.stringify(toProducts(b.products)) : undefined,
       })
+      // renombrar el Contact Center también renombra los accesos: erik@viejo → erik@nuevo
+      if (oldCc && newCc && oldCc !== newCc) await platform.renameCcLogins(tenant.id, oldCc, newCc)
       await audit('tenant.updated', tenant.id, b)
       return json({ ok: true })
     }
