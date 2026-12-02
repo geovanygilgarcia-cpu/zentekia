@@ -1025,3 +1025,60 @@ test('contact center: cliente solo con agentes humanos, canal sin IA, licencias 
   assert.equal(seats.seats, 1)
   assert.equal(st.total_micro, 30_000_000)
 })
+
+test('contact center: nombre propio y límite de usuarios simultáneos', async () => {
+  const D = { br: new Browser(), slug: `cc-sim-${run}` }
+  const pd = `/p/${D.slug}`
+  const base = { name: 'Cliente Simultáneos', slug: D.slug, owner_email: `owner@${D.slug}.com`, monthly_limit_usd: 10, enabled_models: [] }
+  // los simultáneos no pueden pasar las licencias
+  const bad = await admin.post('/admin/v1/tenants', { ...base, products: { va: false, cc: true, cc_seats: 2, cc_concurrent: 3 } })
+  assert.equal(bad.status, 400, bad.text)
+  assert.equal(bad.json.error.code, 'concurrent')
+  // alta con nombre y 1 usuario simultáneo (3 licencias)
+  const t = await admin.post('/admin/v1/tenants', { ...base, products: { va: false, cc: true, cc_seats: 3, cc_name: 'Soporte Dinco', cc_concurrent: 1 } })
+  assert.equal(t.status, 200, t.text)
+  const det = await admin.get(`/admin/v1/tenants/${t.json.id}`)
+  assert.equal(det.json.tenant.products.cc_name, 'Soporte Dinco')
+  assert.equal(det.json.tenant.products.cc_concurrent, 1)
+  assert.equal(det.json.cc_online, 0)
+  await acceptInvite(D.br, pd, t.json.invite_link, 'ClaveSimult123')
+  // el Contact Center se muestra con su nombre
+  const app = await D.br.get(`${pd}/cc/`)
+  assert.equal(app.status, 200)
+  assert.match(app.text, /data-tenant="Soporte Dinco"/)
+  assert.match(app.text, /<title>Contact Center · Soporte Dinco<\/title>/)
+  // una agente más
+  const ana = new Browser()
+  const inv = await D.br.post(`${pd}/v1/team/invite`, { email: `ana@${D.slug}.com`, role: 'agent' })
+  assert.equal(inv.status, 200, inv.text)
+  await acceptInvite(ana, pd, inv.json.link, 'ClaveAnaSim123')
+  // la owner se conecta y ocupa el único lugar
+  assert.equal((await D.br.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
+  // volver a ponerse en línea no cuenta doble
+  assert.equal((await D.br.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
+  const full = await ana.put(`${pd}/v1/inbox/presence`, { status: 'online' })
+  assert.equal(full.status, 409, full.text)
+  assert.equal(full.json.error.code, 'concurrent_limit')
+  let boot = (await ana.get(`${pd}/v1/inbox/bootstrap`)).json
+  assert.equal(boot.presence.status, 'offline', 'quedó en línea aunque no había lugar')
+  assert.deepEqual(boot.cc.concurrent, { limit: 1, online: 1 })
+  assert.equal(boot.cc.name, 'Soporte Dinco')
+  // ausente sí se permite y no ocupa lugar
+  assert.equal((await ana.put(`${pd}/v1/inbox/presence`, { status: 'away' })).status, 200)
+  // la owner se desconecta: ahora Ana sí entra
+  assert.equal((await D.br.put(`${pd}/v1/inbox/presence`, { status: 'offline' })).status, 200)
+  assert.equal((await ana.put(`${pd}/v1/inbox/presence`, { status: 'online', max_chats: 6 })).status, 200)
+  boot = (await ana.get(`${pd}/v1/inbox/bootstrap`)).json
+  assert.equal(boot.presence.status, 'online')
+  assert.equal(boot.presence.max_chats, 6)
+  assert.equal((await admin.get(`/admin/v1/tenants/${t.json.id}`)).json.cc_online, 1)
+  // sin límite: los dos en línea; sin nombre: se usa el del cliente
+  assert.equal((await admin.put(`/admin/v1/tenants/${t.json.id}`, { products: { va: false, cc: true, cc_seats: 3, cc_name: '', cc_concurrent: null } })).status, 200)
+  assert.equal((await D.br.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
+  boot = (await D.br.get(`${pd}/v1/inbox/bootstrap`)).json
+  assert.deepEqual(boot.cc.concurrent, { limit: null, online: 2 })
+  assert.equal(boot.cc.name, 'Cliente Simultáneos')
+  assert.match((await D.br.get(`${pd}/cc/`)).text, /data-tenant="Cliente Simultáneos"/)
+  await D.br.put(`${pd}/v1/inbox/presence`, { status: 'offline' })
+  await ana.put(`${pd}/v1/inbox/presence`, { status: 'offline' })
+})

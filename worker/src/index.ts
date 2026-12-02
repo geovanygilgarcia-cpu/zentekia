@@ -22,7 +22,7 @@ import { inboxRoutes } from './routes/inbox'
 import { whatsappRoutes } from './routes/whatsapp'
 import { handleWaWebhook } from './channels/process'
 import { ccRoutes } from './routes/cc'
-import { productsOf } from './lib/products'
+import { ccDisplayName, productsOf } from './lib/products'
 import { asset } from './assets'
 import { FAVICON_B64 } from './favicon'
 
@@ -117,7 +117,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     if (request.method === 'GET' && rest === '/cc') return Response.redirect(`${url.origin}${base}/cc/`, 302)
     if (request.method === 'GET' && rest.startsWith('/cc/')) {
       if (!productsOf(tenant).cc) return productMissingPage(tenant.name, 'Contact Center')
-      return spaPage(env, url, 'cc', { base: `${base}/v1`, slug, tenant: tenant.name, portal: `${base}/` , va: productsOf(tenant).va ? '1' : '' })
+      return spaPage(env, url, 'cc', { base: `${base}/v1`, slug, tenant: ccDisplayName(tenant), portal: `${base}/` , va: productsOf(tenant).va ? '1' : '' })
     }
     // Cliente solo con Contact Center: el portal de agentes virtuales lleva directo a /cc/
     if (request.method === 'GET' && (rest === '/' || rest === '') && !productsOf(tenant).va) return Response.redirect(`${url.origin}${base}/cc/`, 302)

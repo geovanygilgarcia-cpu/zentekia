@@ -137,6 +137,11 @@ export function Presence({ api, boot, reload, readOnly }) {
       <select id="ib-presence" value={boot.presence.status} disabled={busy || readOnly} onChange={(e) => set(e.target.value)}>
         {Object.entries(PRESENCE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
       </select>
+      {boot.cc?.concurrent?.limit != null && (
+        <span class={'ib-conc' + (boot.cc.concurrent.online >= boot.cc.concurrent.limit ? ' full' : '')} title="Personas en línea / usuarios simultáneos permitidos">
+          {boot.cc.concurrent.online}/{boot.cc.concurrent.limit}
+        </span>
+      )}
     </div>
   )
 }
