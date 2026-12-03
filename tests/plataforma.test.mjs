@@ -104,6 +104,13 @@ async function widgetChat(key, origin, message, conversation_id) {
 
 /* ---------- escenario ---------- */
 const admin = new Browser()
+/** Zentekia le da de alta un Contact Center al cliente (v12) */
+async function addCc(tenantId, body) {
+  const r = await admin.post(`/admin/v1/tenants/${tenantId}/contact-centers`, body)
+  assert.equal(r.status, 200, r.text)
+  return r.json
+}
+const ccsOf = async (tenantId) => (await admin.get(`/admin/v1/tenants/${tenantId}`)).json.contact_centers
 const adminTotp = {}
 const A = { br: new Browser(), slug: `cliente-a-${run}` }
 const B = { br: new Browser(), slug: `cliente-b-${run}` }
@@ -511,8 +518,8 @@ test('bandeja: escala, la IA deja de responder, una sola persona toma y el visit
   assert.equal((await A.br.post(`${pa()}/v1/team/invite`, { email: `x@${A.slug}.com`, role: 'agent' })).json.error.code, 'no_product')
   assert.equal((await A.br.get(`${pa()}/v1/inbox/bootstrap`)).status, 403)
   // Zentekia le activa el Contact Center con 3 licencias (y a B con 1)
-  assert.equal((await admin.put(`/admin/v1/tenants/${A.id}`, { products: { va: true, cc: true, cc_seats: 3 } })).status, 200)
-  assert.equal((await admin.put(`/admin/v1/tenants/${B.id}`, { products: { va: true, cc: true, cc_seats: 1 } })).status, 200)
+  A.cc = await addCc(A.id, { name: `cca-${run}`, seats: 3 })
+  B.cc = await addCc(B.id, { name: `ccb-${run}`, seats: 1 })
 
   // el owner activa la bandeja en «Pasar a una persona» (sin agentes: se queda en la cola)
   const on = await A.br.put(`${pa()}/v1/agents/${agent.id}`, { tools: { handoff: { enabled: true, mode: 'inbox', no_agents: 'wait', max_wait_min: 0 } } })
@@ -535,11 +542,12 @@ test('bandeja: escala, la IA deja de responder, una sola persona toma y el visit
   const team = await A.br.get(`${pa()}/v1/team`)
   assert.deepEqual(team.json.seats, { enabled: true, total: 3, used: 3 })
   // Zentekia no puede bajar las licencias por debajo de las que ya se usan
-  assert.equal((await admin.put(`/admin/v1/tenants/${A.id}`, { products: { va: true, cc: true, cc_seats: 2 } })).status, 400)
+  assert.equal((await admin.put(`/admin/v1/tenants/${A.id}/contact-centers/${A.cc.id}`, { seats: 2 })).status, 400)
   // un agente no entra a la configuración de asistentes ni al equipo
-  assert.equal((await IB.ag1.get(`${pa()}/v1/agents/${agent.id}`)).status, 403)
+  assert.ok([403, 404].includes((await IB.ag1.get(`${pa()}/v1/agents/${agent.id}`)).status))
   assert.equal((await IB.ag1.get(`${pa()}/v1/team`)).status, 403)
-  assert.equal((await IB.ag1.get(`${pa()}/v1/overview`)).status, 200)
+  // los asesores son del Contact Center: el portal de agentes virtuales no es suyo
+  assert.equal((await IB.ag1.get(`${pa()}/v1/overview`)).json.error.code, 'cc_only')
   const boot = await IB.ag1.get(`${pa()}/v1/inbox/bootstrap`)
   assert.equal(boot.status, 200, boot.text)
   assert.equal(boot.json.ready, true)
@@ -952,7 +960,7 @@ test('contact center: cliente solo con agentes humanos, canal sin IA, licencias 
   const pc = `/p/${C.slug}`
   // Zentekia da de alta un cliente solo con Contact Center y 1 licencia a $30
   assert.equal((await admin.post('/admin/v1/tenants', { name: 'Solo CC', slug: C.slug, owner_email: `owner@${C.slug}.com`, monthly_limit_usd: 10, enabled_models: [], products: { va: false, cc: false } })).status, 400, 'sin productos no se crea')
-  const t = await admin.post('/admin/v1/tenants', { name: 'Solo CC', slug: C.slug, owner_email: `owner@${C.slug}.com`, monthly_limit_usd: 10, enabled_models: [], products: { va: false, cc: true, cc_seats: 1, cc_seat_price_usd: 30 } })
+  const t = await admin.post('/admin/v1/tenants', { name: 'Solo CC', slug: C.slug, owner_email: `owner@${C.slug}.com`, monthly_limit_usd: 10, enabled_models: [], products: { va: false, cc: true, cc_seats: 1, cc_seat_price_usd: 30, cc_name: `solo-${run}` } })
   assert.equal(t.status, 200, t.text)
   assert.match(t.json.invite_link, /\/cc\/#\/invitacion\//, 'el owner entra directo al Contact Center')
   await acceptInvite(C.br, pc, t.json.invite_link, 'ClaveSoloCC123')
@@ -1012,7 +1020,7 @@ test('contact center: cliente solo con agentes humanos, canal sin IA, licencias 
   await ag.put(`${pc}/v1/inbox/presence`, { status: 'offline' })
 
   // un cliente sin Contact Center no tiene bandeja
-  assert.equal((await admin.put(`/admin/v1/tenants/${B.id}`, { products: { va: true, cc: false } })).status, 200)
+  assert.equal((await admin.put(`/admin/v1/tenants/${B.id}/contact-centers/${B.cc.id}`, { status: 'disabled' })).status, 200)
   assert.equal((await B.br.get(`${pb()}/v1/inbox/bootstrap`)).status, 403)
   assert.equal((await B.br.get(`${pb()}/cc/`)).status, 403)
 
@@ -1026,104 +1034,218 @@ test('contact center: cliente solo con agentes humanos, canal sin IA, licencias 
   assert.equal(st.total_micro, 30_000_000)
 })
 
-test('contact center: nombre corto, usuarios usuario@nombre y límite de simultáneos', async () => {
-  const D = { br: new Browser(), slug: `cc-sim-${run}` }
-  const pd = `/p/${D.slug}`
+test('contact center: alta desde el admin, usuarios usuario@contactcenter, simultáneos y renombrar', async () => {
+  const slug = `cc-sim-${run}`
+  const pd = `/p/${slug}`
   const cc = `helados-${run}`
-  const base = { name: 'Helados La Michoacana', slug: D.slug, owner_email: `owner@${D.slug}.com`, monthly_limit_usd: 10, enabled_models: [] }
-  // el nombre es el dominio de los usuarios: sin espacios ni mayúsculas raras
-  const badName = await admin.post('/admin/v1/tenants', { ...base, products: { va: false, cc: true, cc_seats: 3, cc_name: 'Soporte Dinco' } })
-  assert.equal(badName.status, 400, badName.text)
-  // los simultáneos no pueden pasar las licencias
-  const bad = await admin.post('/admin/v1/tenants', { ...base, products: { va: false, cc: true, cc_seats: 2, cc_concurrent: 3 } })
-  assert.equal(bad.status, 400, bad.text)
-  assert.equal(bad.json.error.code, 'concurrent')
-  // alta con nombre (en mayúsculas se guarda en minúsculas) y 1 usuario simultáneo (3 licencias)
+  const base = { name: 'Helados La Michoacana', slug, monthly_limit_usd: 10, enabled_models: [], owner_username: 'admin', owner_password: 'ClaveAdminSim1' }
+  // el nombre es el dominio de los usuarios: sin espacios; los simultáneos no pasan las licencias
+  assert.equal((await admin.post('/admin/v1/tenants', { ...base, products: { va: false, cc: true, cc_seats: 3, cc_name: 'Soporte Dinco' } })).status, 400)
+  assert.equal((await admin.post('/admin/v1/tenants', { ...base, products: { va: false, cc: true, cc_seats: 2, cc_name: cc, cc_concurrent: 3 } })).json.error.code, 'concurrent')
+  assert.equal((await admin.post('/admin/v1/tenants', { ...base, products: { va: false, cc: true, cc_seats: 2 } })).json.error.code, 'no_cc_name')
   const t = await admin.post('/admin/v1/tenants', { ...base, products: { va: false, cc: true, cc_seats: 3, cc_name: cc.toUpperCase(), cc_concurrent: 1 } })
   assert.equal(t.status, 200, t.text)
+  assert.equal(t.json.owner_login, `admin@${cc}`)
   // otro cliente no puede usar el mismo nombre
-  const dup = await admin.post('/admin/v1/tenants', { ...base, slug: `cc-dup-${run}`, owner_email: `owner@cc-dup-${run}.com`, products: { va: false, cc: true, cc_seats: 1, cc_name: cc } })
-  assert.equal(dup.status, 400, dup.text)
+  const dup = await admin.post('/admin/v1/tenants', { ...base, slug: `cc-dup-${run}`, products: { va: false, cc: true, cc_seats: 1, cc_name: cc } })
   assert.equal(dup.json.error.code, 'cc_name_taken')
-  const det = await admin.get(`/admin/v1/tenants/${t.json.id}`)
-  assert.equal(det.json.tenant.products.cc_name, cc)
-  assert.equal(det.json.tenant.products.cc_concurrent, 1)
-  assert.equal(det.json.cc_online, 0)
-  await acceptInvite(D.br, pd, t.json.invite_link, 'ClaveSimult123')
-  // el Contact Center se muestra con su nombre
-  const app = await D.br.get(`${pd}/cc/`)
-  assert.equal(app.status, 200)
-  assert.match(app.text, new RegExp(`data-tenant="${cc}"`))
-  assert.match(app.text, new RegExp(`<title>Contact Center · ${cc}</title>`))
-  assert.equal((await D.br.get(`${pd}/v1/team`)).json.cc_domain, cc)
+  const [ccRow] = await ccsOf(t.json.id)
+  assert.deepEqual([ccRow.name, ccRow.seats, ccRow.concurrent, ccRow.ai], [cc, 3, 1, false])
 
-  // la owner crea a Ana como agente con usuario y contraseña, sin correo
-  assert.equal((await D.br.post(`${pd}/v1/team/agents`, { username: 'Ana Lopez', password: 'ClaveAnaSim123', role: 'agent' })).status, 400, 'usuario con espacio')
-  assert.equal((await D.br.post(`${pd}/v1/team/agents`, { username: 'ana', password: 'corta', role: 'agent' })).json.error.code, 'weak_password')
-  const mk = await D.br.post(`${pd}/v1/team/agents`, { username: 'Ana', name: 'Ana López', password: 'ClaveAnaSim123', role: 'agent' })
+  // el dueño entra con admin@helados y crea a sus asesores (sin correo)
+  const own = new Browser()
+  const li = await own.post(`${pd}/v1/auth/login`, { email: `admin@${cc}`, password: 'ClaveAdminSim1' })
+  assert.equal(li.status, 200, li.text)
+  own.csrf = li.json.csrf
+  assert.equal((await own.get(`${pd}/cc/`)).status, 200)
+  assert.equal((await own.get(`${pd}/v1/team`)).json.seats.total, 3)
+  assert.equal((await own.post(`${pd}/v1/team/agents`, { username: 'Ana Lopez', password: 'ClaveAnaSim123', role: 'agent' })).status, 400, 'usuario con espacio')
+  assert.equal((await own.post(`${pd}/v1/team/agents`, { username: 'ana', password: 'corta', role: 'agent' })).json.error.code, 'weak_password')
+  const mk = await own.post(`${pd}/v1/team/agents`, { username: 'Ana', name: 'Ana López', password: 'ClaveAnaSim123', role: 'agent' })
   assert.equal(mk.status, 200, mk.text)
   assert.equal(mk.json.login, `ana@${cc}`)
-  assert.equal((await D.br.post(`${pd}/v1/team/agents`, { username: 'ana', password: 'ClaveAnaSim123', role: 'agent' })).json.error.code, 'exists')
-  assert.equal((await D.br.post(`${pd}/v1/team/invite`, { email: `beto@${cc}.com`, role: 'agent' })).status, 200, 'invitar por correo sigue funcionando')
-  // Ana entra con ana@helados, sin 2FA
-  const ana = new Browser()
-  const wrong = await ana.post(`${pd}/v1/auth/login`, { email: `ana@otro-${run}`, password: 'ClaveAnaSim123' })
-  assert.equal(wrong.status, 401)
-  const li = await ana.post(`${pd}/v1/auth/login`, { email: `ANA@${cc}`, password: 'ClaveAnaSim123' })
-  assert.equal(li.status, 200, li.text)
-  assert.equal(li.json.state, 'ok')
-  ana.csrf = li.json.csrf
+  assert.equal((await own.post(`${pd}/v1/team/agents`, { username: 'ana', password: 'ClaveAnaSim123', role: 'agent' })).json.error.code, 'exists')
+  assert.equal((await own.post(`${pd}/v1/team/agents`, { username: 'beto', password: 'ClaveBetoSim123', role: 'agent' })).status, 200)
+  const login = async (u, pw) => {
+    const br = new Browser()
+    const r = await br.post(`${pd}/v1/auth/login`, { email: u, password: pw })
+    assert.equal(r.status, 200, `${u}: ${r.text}`)
+    br.csrf = r.json.csrf
+    return br
+  }
+  assert.equal((await new Browser().post(`${pd}/v1/auth/login`, { email: `ana@otro-${run}`, password: 'ClaveAnaSim123' })).status, 401)
+  const ana = await login(`ANA@${cc}`, 'ClaveAnaSim123')
+  const beto = await login(`beto@${cc}`, 'ClaveBetoSim123')
   assert.equal((await ana.get(`${pd}/v1/auth/me`)).json.user.email, `ana@${cc}`)
 
-  // la owner se conecta y ocupa el único lugar
-  assert.equal((await D.br.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
-  // volver a ponerse en línea no cuenta doble
-  assert.equal((await D.br.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
-  const full = await ana.put(`${pd}/v1/inbox/presence`, { status: 'online' })
+  // 1 usuario simultáneo: Ana ocupa el lugar, Beto no entra; el dueño (de todo el cliente) no cuenta
+  assert.equal((await ana.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
+  assert.equal((await ana.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200, 'volver a ponerse en línea no cuenta doble')
+  const full = await beto.put(`${pd}/v1/inbox/presence`, { status: 'online' })
   assert.equal(full.status, 409, full.text)
   assert.equal(full.json.error.code, 'concurrent_limit')
-  let boot = (await ana.get(`${pd}/v1/inbox/bootstrap`)).json
-  assert.equal(boot.presence.status, 'offline', 'quedó en línea aunque no había lugar')
+  let boot = (await beto.get(`${pd}/v1/inbox/bootstrap`)).json
+  assert.equal(boot.presence.status, 'offline')
   assert.deepEqual(boot.cc.concurrent, { limit: 1, online: 1 })
-  assert.equal(boot.cc.name, cc)
-  // ausente sí se permite y no ocupa lugar
-  assert.equal((await ana.put(`${pd}/v1/inbox/presence`, { status: 'away' })).status, 200)
-  // la owner se desconecta: ahora Ana sí entra
-  assert.equal((await D.br.put(`${pd}/v1/inbox/presence`, { status: 'offline' })).status, 200)
-  assert.equal((await ana.put(`${pd}/v1/inbox/presence`, { status: 'online', max_chats: 6 })).status, 200)
-  boot = (await ana.get(`${pd}/v1/inbox/bootstrap`)).json
-  assert.equal(boot.presence.status, 'online')
+  assert.equal(boot.cc.domain, cc)
+  assert.equal(boot.can_switch_cc, false)
+  assert.equal((await beto.put(`${pd}/v1/inbox/presence`, { status: 'away' })).status, 200, 'ausente no ocupa lugar')
+  assert.equal((await own.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
+  await own.put(`${pd}/v1/inbox/presence`, { status: 'offline' })
+  assert.equal((await ana.put(`${pd}/v1/inbox/presence`, { status: 'offline' })).status, 200)
+  assert.equal((await beto.put(`${pd}/v1/inbox/presence`, { status: 'online', max_chats: 6 })).status, 200)
+  boot = (await beto.get(`${pd}/v1/inbox/bootstrap`)).json
   assert.equal(boot.presence.max_chats, 6)
-  assert.equal((await admin.get(`/admin/v1/tenants/${t.json.id}`)).json.cc_online, 1)
+  assert.equal((await ccsOf(t.json.id))[0].online, 1)
 
-  // la owner le cambia la contraseña: se cierran sus sesiones y solo sirve la nueva
-  const anaId = mk.json.id
-  assert.equal((await D.br.post(`${pd}/v1/team/${anaId}/password`, { password: 'NuevaAnaSim456' })).status, 200)
-  assert.equal((await ana.get(`${pd}/v1/auth/me`)).status, 401, 'la sesión vieja siguió abierta')
-  assert.equal((await new Browser().post(`${pd}/v1/auth/login`, { email: `ana@${cc}`, password: 'ClaveAnaSim123' })).status, 401)
+  // el dueño le cambia la contraseña a Ana: se cierran sus sesiones
+  assert.equal((await own.post(`${pd}/v1/team/${mk.json.id}/password`, { password: 'NuevaAnaSim456' })).status, 200)
+  assert.equal((await ana.get(`${pd}/v1/auth/me`)).status, 401)
   assert.equal((await new Browser().post(`${pd}/v1/auth/login`, { email: `ana@${cc}`, password: 'NuevaAnaSim456' })).status, 200)
-  // a un usuario con correo no se le cambia la contraseña así
-  const ownerId = (await D.br.get(`${pd}/v1/auth/me`)).json.user.id
-  const users = (await D.br.get(`${pd}/v1/team`)).json.users
-  const beto = users.find((u) => u.email === `beto@${cc}.com`)
-  assert.equal((await D.br.post(`${pd}/v1/team/${beto.id}/password`, { password: 'OtraClave1234' })).status, 404)
-  assert.ok(ownerId)
 
-  // renombrar el Contact Center renombra los accesos; quitarle el nombre no se permite si hay usuarios
+  // renombrar el Contact Center renombra los accesos; sin límite de simultáneos los dos entran
   const cc2 = `nieves-${run}`
-  assert.equal((await admin.put(`/admin/v1/tenants/${t.json.id}`, { products: { va: false, cc: true, cc_seats: 3, cc_name: '', cc_concurrent: 1 } })).json.error.code, 'cc_name_in_use')
-  assert.equal((await admin.put(`/admin/v1/tenants/${t.json.id}`, { products: { va: false, cc: true, cc_seats: 3, cc_name: cc2, cc_concurrent: null } })).status, 200)
+  assert.equal((await admin.put(`/admin/v1/tenants/${t.json.id}/contact-centers/${ccRow.id}`, { name: cc2, concurrent: null })).status, 200)
   assert.equal((await new Browser().post(`${pd}/v1/auth/login`, { email: `ana@${cc}`, password: 'NuevaAnaSim456' })).status, 401)
-  const ana2 = new Browser()
-  const li2 = await ana2.post(`${pd}/v1/auth/login`, { email: `ana@${cc2}`, password: 'NuevaAnaSim456' })
-  assert.equal(li2.status, 200, li2.text)
-  ana2.csrf = li2.json.csrf
-  // sin límite: las dos en línea
+  const ana2 = await login(`ana@${cc2}`, 'NuevaAnaSim456')
+  await login(`admin@${cc2}`, 'ClaveAdminSim1')
   assert.equal((await ana2.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
-  assert.equal((await D.br.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
-  boot = (await D.br.get(`${pd}/v1/inbox/bootstrap`)).json
+  boot = (await ana2.get(`${pd}/v1/inbox/bootstrap`)).json
   assert.deepEqual(boot.cc.concurrent, { limit: null, online: 2 })
-  assert.equal(boot.cc.name, cc2)
-  await D.br.put(`${pd}/v1/inbox/presence`, { status: 'offline' })
   await ana2.put(`${pd}/v1/inbox/presence`, { status: 'offline' })
+  await beto.put(`${pd}/v1/inbox/presence`, { status: 'offline' })
+})
+
+test('contact center: varios por cliente, aislados, entrada única y canal con IA que pasa a un asesor', async () => {
+  const slug = `multi-cc-${run}`
+  const pd = `/p/${slug}`
+  const c1 = `nv-ventas-${run}`
+  const c2 = `nv-soporte-${run}`
+  // alta: el cliente nace con un Contact Center sin IA y su dueño entra como dueno@nv-ventas (ve todos)
+  const t = await admin.post('/admin/v1/tenants', { name: 'Nieves', slug, monthly_limit_usd: 5, enabled_models: [], owner_username: 'dueno', owner_password: 'ClaveDueno1234', products: { va: false, cc: true, cc_seats: 2, cc_name: c1 } })
+  assert.equal(t.status, 200, t.text)
+  // Zentekia le agrega otro Contact Center, con IA y con su propio administrador
+  assert.equal((await admin.post(`/admin/v1/tenants/${t.json.id}/contact-centers`, { name: c1, seats: 1 })).json.error.code, 'cc_name_taken')
+  const second = await addCc(t.json.id, { name: c2, label: 'Nieves · Soporte', ai: true, seats: 1, seat_price_usd: 40, admin_username: 'admin', admin_password: 'ClaveAdminSop1' })
+  assert.equal(second.login, `admin@${c2}`)
+  const ccs = await ccsOf(t.json.id)
+  const cc1 = ccs.find((x) => x.name === c1)
+  const cc2 = ccs.find((x) => x.name === c2)
+  assert.equal(cc2.ai, true)
+
+  // entrada única: usuario@contactcenter + contraseña, sin saber la liga del cliente
+  const gl = async (loginName, pw) => {
+    const br = new Browser()
+    const r = await br.post('/cc/v1/login', { login: loginName, password: pw })
+    if (r.status !== 200) return { br, r }
+    const path = r.json.redirect.replace(/^https?:\/\/[^/]+/, '')
+    const ex = await br.get(path)
+    assert.equal(ex.status, 302)
+    assert.equal(ex.headers.get('location'), `${pd}/cc/`)
+    br.csrf = (await br.get(`${pd}/v1/auth/me`)).json.csrf
+    return { br, r, path }
+  }
+  assert.equal((await new Browser().get('/cc/')).status, 200)
+  assert.equal((await gl(`dueno@${c1}`, 'mala-clave-1')).r.status, 401)
+  assert.equal((await gl(`dueno@no-existe-${run}`, 'ClaveDueno1234')).r.status, 401)
+  const own = await gl(`dueno@${c1}`, 'ClaveDueno1234')
+  assert.equal(own.r.status, 200, own.r.text)
+  assert.match(own.r.json.redirect, new RegExp(`${pd}/cc/entrar\\?t=`))
+  // el token es de un solo uso
+  const reuse = await new Browser().get(own.path)
+  assert.equal(reuse.headers.get('set-cookie'), null)
+  const meOwn = await own.br.get(`${pd}/v1/auth/me`)
+  assert.equal(meOwn.json.user.email, `dueno@${c1}`)
+  own.br.csrf = meOwn.json.csrf || own.br.csrf
+  const adm2 = (await gl(`admin@${c2}`, 'ClaveAdminSop1')).br
+
+  // el dueño ve y cambia entre sus dos Contact Centers; el admin de Soporte solo el suyo
+  const bootOwn = (await own.br.get(`${pd}/v1/inbox/bootstrap`)).json
+  assert.equal(bootOwn.can_switch_cc, true)
+  assert.deepEqual(bootOwn.ccs.map((x) => x.name).sort(), [c1, c2].sort())
+  const boot2 = (await adm2.get(`${pd}/v1/inbox/bootstrap`, { 'X-CC': cc1.id })).json
+  assert.equal(boot2.can_switch_cc, false)
+  assert.equal(boot2.cc.domain, c2, 'el admin de un Contact Center no puede pedir otro')
+  assert.equal(boot2.cc.ai, true)
+  // el admin de Soporte no entra al resto del portal (agentes virtuales, consumo…)
+  assert.equal((await adm2.get(`${pd}/v1/overview`)).json.error.code, 'cc_only')
+  assert.equal((await adm2.get(`${pd}/v1/usage`)).status, 403)
+
+  // cada uno crea a sus asesores: asesor1@nv-ventas y asesor1@nv-soporte
+  const X1 = { 'X-CC': cc1.id }
+  const a1 = await own.br.post(`${pd}/v1/team/agents`, { username: 'asesor1', password: 'ClaveAsesorV11', role: 'agent' }, X1)
+  assert.equal(a1.json.login, `asesor1@${c1}`)
+  const a2 = await adm2.post(`${pd}/v1/team/agents`, { username: 'asesor1', password: 'ClaveAsesorS11', role: 'agent' })
+  assert.equal(a2.json.login, `asesor1@${c2}`)
+  assert.equal((await adm2.post(`${pd}/v1/team/agents`, { username: 'asesor2', password: 'ClaveAsesorS22', role: 'agent' })).json.error.code, 'no_seats', 'Soporte tiene 1 licencia')
+  const team2 = (await adm2.get(`${pd}/v1/team`)).json
+  assert.ok(team2.users.every((u) => u.cc_id === cc2.id), 'el admin de Soporte ve gente de otro Contact Center')
+  assert.equal((await adm2.post(`${pd}/v1/team/${a1.json.id}/password`, { password: 'Intruso123456' })).status, 404)
+  const as1 = (await gl(`asesor1@${c1}`, 'ClaveAsesorV11')).br
+  const as2 = (await gl(`asesor1@${c2}`, 'ClaveAsesorS11')).br
+
+  // canales: cada Contact Center ve los suyos
+  const ch1 = (await own.br.get(`${pd}/v1/cc/channels`, X1)).json.items
+  const ch2 = (await adm2.get(`${pd}/v1/cc/channels`)).json.items
+  assert.equal(ch1.length, 1)
+  assert.equal(ch1[0].ai, false)
+  assert.equal(ch2.length, 1)
+  assert.equal(ch2[0].ai, true)
+  assert.equal((await own.br.post(`${pd}/v1/cc/channels`, { name: 'IA', ai: true }, X1)).json.error.code, 'no_ai', 'Ventas es sin IA')
+  // el admin de Soporte no toca el widget de Ventas
+  assert.equal((await adm2.get(`${pd}/v1/widget?agent=${ch1[0].id}`)).status, 404)
+
+  // los dos asesores en línea
+  assert.equal((await as1.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
+  assert.equal((await as2.put(`${pd}/v1/inbox/presence`, { status: 'online' })).status, 200)
+  const origin = new URL(BASE).origin
+  const mineOf = async (br) => {
+    let items = []
+    for (let i = 0; i < 30; i++) {
+      items = (await br.get(`${pd}/v1/inbox/conversations?view=mine`)).json.items
+      if (items.length) break
+      await new Promise((r) => setTimeout(r, 150))
+    }
+    return items
+  }
+  // Ventas (sin IA): el chat le llega al asesor de Ventas, nunca al de Soporte
+  const v1 = await visitorChat(ch1[0].widget_key, origin, 'Hola, ¿tienen nieve de mango?')
+  assert.equal(v1.text, '')
+  const m1 = await mineOf(as1)
+  assert.equal(m1.length, 1, 'no le llegó al asesor de Ventas')
+  assert.equal(m1[0].id, v1.conv)
+  for (const view of ['mine', 'unassigned', 'waiting', 'all']) assert.ok((await as2.get(`${pd}/v1/inbox/conversations?view=${view}`)).json.items.every((x) => x.id !== v1.conv), `Soporte ve el chat de Ventas en ${view}`)
+  assert.equal((await as2.get(`${pd}/v1/inbox/conversations/${v1.conv}`)).status, 404)
+  assert.equal((await as2.post(`${pd}/v1/inbox/conversations/${v1.conv}/take`)).status, 404)
+
+  // Soporte (con IA): la IA contesta primero y pasa a un asesor cuando el cliente lo pide
+  const v2 = await visitorChat(ch2[0].widget_key, origin, 'Hola, ¿a qué hora abren?')
+  assert.match(v2.text, /Respuesta simulada/, 'la IA del Contact Center con IA no contestó')
+  const esc = await chatOn(v2.token, v2.conv, 'quiero hablar con una persona')
+  assert.equal(esc.text, '')
+  const m2 = await mineOf(as2)
+  assert.equal(m2.length, 1, 'el traspaso no le llegó al asesor de Soporte')
+  assert.equal(m2[0].id, v2.conv)
+  assert.ok((await as1.get(`${pd}/v1/inbox/conversations?view=all`)).json.items.every((x) => x.id !== v2.conv))
+  // el dueño ve los dos chats eligiendo cada Contact Center
+  assert.ok((await own.br.get(`${pd}/v1/inbox/conversations?view=all`, X1)).json.items.some((x) => x.id === v1.conv))
+  assert.ok((await own.br.get(`${pd}/v1/inbox/conversations?view=all`, { 'X-CC': cc2.id })).json.items.some((x) => x.id === v2.conv))
+  // no se puede asignar un chat de Ventas a alguien de Soporte
+  assert.equal((await own.br.post(`${pd}/v1/inbox/conversations/${v1.conv}/assign`, { user_id: a2.json.id }, X1)).json.error.code, 'user')
+  await as1.put(`${pd}/v1/inbox/presence`, { status: 'offline' })
+  await as2.put(`${pd}/v1/inbox/presence`, { status: 'offline' })
+
+  // página de prueba del canal de Soporte
+  const page = await new Browser().get(`${pd}/prueba/${ch2[0].widget_key}`)
+  assert.equal(page.status, 200)
+  assert.equal((await new Browser().get(`${pd}/prueba/pk_live_noexiste123`)).status, 404)
+
+  // cobro: cada Contact Center por separado (2 × general + 1 × $40)
+  const period = new Date().toISOString().slice(0, 7)
+  assert.equal((await admin.post('/admin/v1/statements/close', { period })).status, 200)
+  const st = (await admin.get(`/admin/v1/usage?period=${period}`)).json.statements.find((s) => s.slug === slug)
+  const seatLines = JSON.parse(st.lines_json).filter((l) => l.type === 'seats')
+  assert.equal(seatLines.length, 2)
+  assert.equal(seatLines.find((l) => l.cc === c2).cost_micro, 40_000_000)
+  assert.equal(seatLines.find((l) => l.cc === c1).seats, 2)
 })

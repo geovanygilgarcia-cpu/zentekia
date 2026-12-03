@@ -113,4 +113,4 @@ export const PLANS: Record<string, { name: string; maxSources: number; maxKbChar
   enterprise: { name: 'Enterprise', maxSources: 300, maxKbChars: 30_000_000, recrawlsPerMonth: 500, canHidePoweredBy: true, maxMessagesPerConversation: 150, tenantPerMinute: 1500 },
 }
 
-export const RESERVED_SLUGS = new Set(['chat', 'admin', 'api', 'app', 'dev', 'www', 'mail', 'status', 'docs', 'cdn', 'assets', 'billing', 'support'])
+export const RESERVED_SLUGS = new Set(['cc', 'chat', 'admin', 'api', 'app', 'dev', 'www', 'mail', 'status', 'docs', 'cdn', 'assets', 'billing', 'support'])

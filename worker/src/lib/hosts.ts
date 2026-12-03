@@ -11,11 +11,13 @@
 */
 import type { Env } from '../env'
 
-export type Area = { kind: 'combined' } | { kind: 'chat' } | { kind: 'admin' } | { kind: 'api' } | { kind: 'portal'; slug: string } | { kind: 'unknown' }
+export type Area = { kind: 'combined' } | { kind: 'chat' } | { kind: 'admin' } | { kind: 'api' } | { kind: 'cclogin' } | { kind: 'portal'; slug: string } | { kind: 'unknown' }
 
 // Subdominios de la plataforma. No se pueden usar como slug de cliente.
-const PLATFORM_SUBS: Record<string, 'chat' | 'admin' | 'api'> = {
+const PLATFORM_SUBS: Record<string, 'chat' | 'admin' | 'api' | 'cclogin'> = {
   chat: 'chat',
+  // entrada única del Contact Center: cc.zentekia.com (asesor1@nieves)
+  cc: 'cclogin',
   app: 'admin',
   admin: 'admin',
   api: 'api',

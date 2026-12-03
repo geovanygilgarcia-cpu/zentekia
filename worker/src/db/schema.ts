@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '11'
+const SCHEMA_VERSION = '12'
 
 let ready: Promise<void> | null = null
 
@@ -293,6 +293,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       // v11: productos por cliente (agentes virtuales y contact center con licencias)
       const tc = await db.prepare('PRAGMA table_info(tenants)').all<{ name: string }>()
       if (!tc.results.some((c) => c.name === 'products_json')) await db.prepare('ALTER TABLE tenants ADD COLUMN products_json TEXT').run()
+      await migrateV12(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -560,6 +561,62 @@ async function migrateV10(db: D1Database) {
       'CREATE UNIQUE INDEX IF NOT EXISTS ux_msg_channel ON messages(tenant_id, channel_message_id) WHERE channel_message_id IS NOT NULL',
     ].map((s) => db.prepare(s)),
   )
+}
+
+/**
+ * v12: varios Contact Centers por cliente.
+ *  - contact_centers: cada uno con nombre único en la plataforma (dominio de sus usuarios: asesor1@nieves),
+ *    modo con o sin IA, licencias, precio por licencia y usuarios simultáneos. Se cobra por cada uno.
+ *  - cc_id en users (null = dueño o administrador del cliente: ve todos), agents (canales), queues y quick_replies.
+ *  - El Contact Center que vivía en tenants.products_json pasa a ser el primero de su cliente.
+ */
+async function migrateV12(db: D1Database) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS contact_centers (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        label TEXT,
+        ai INTEGER NOT NULL DEFAULT 0,
+        seats INTEGER NOT NULL DEFAULT 0,
+        seat_price_micro INTEGER,
+        concurrent INTEGER,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at INTEGER NOT NULL
+      )`,
+    )
+    .run()
+  await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS ux_cc_name ON contact_centers(name)').run()
+  await db.prepare('CREATE INDEX IF NOT EXISTS ix_cc_tenant ON contact_centers(tenant_id, created_at)').run()
+  for (const t of ['users', 'agents', 'queues', 'quick_replies']) {
+    const cols = await db.prepare(`PRAGMA table_info(${t})`).all<{ name: string }>()
+    if (!cols.results.some((c) => c.name === 'cc_id')) await db.prepare(`ALTER TABLE ${t} ADD COLUMN cc_id TEXT`).run()
+  }
+  // Pasar el Contact Center de cada cliente (products_json) a la tabla nueva
+  const tenants = await db.prepare("SELECT id, slug, products_json FROM tenants WHERE products_json LIKE '%\"cc\":true%'").all<{ id: string; slug: string; products_json: string }>()
+  for (const t of tenants.results) {
+    if (await db.prepare('SELECT 1 FROM contact_centers WHERE tenant_id = ?').bind(t.id).first()) continue
+    let p: Record<string, unknown> = {}
+    try {
+      p = JSON.parse(t.products_json) as Record<string, unknown>
+    } catch {}
+    const wanted = typeof p.cc_name === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(p.cc_name) ? p.cc_name : t.slug
+    let name = wanted
+    for (let i = 2; await db.prepare('SELECT 1 FROM contact_centers WHERE name = ?').bind(name).first(); i++) name = `${wanted}-${i}`
+    const id = crypto.randomUUID()
+    const num = (v: unknown) => (v == null || v === '' ? null : Math.floor(Number(v)) || 0)
+    await db.batch([
+      db.prepare('INSERT INTO contact_centers (id, tenant_id, name, label, ai, seats, seat_price_micro, concurrent, status, created_at) VALUES (?, ?, ?, NULL, 0, ?, ?, ?, \'active\', ?)')
+        .bind(id, t.id, name, num(p.cc_seats) ?? 0, num(p.cc_seat_price_micro), num(p.cc_concurrent), Date.now()),
+      // canales «solo personas», asesores y supervisores, y quienes ya entraban como usuario@nombre
+      db.prepare(`UPDATE agents SET cc_id = ? WHERE tenant_id = ? AND cc_id IS NULL AND config_json LIKE '%"mode":"human"%'`).bind(id, t.id),
+      db.prepare(`UPDATE users SET cc_id = ? WHERE tenant_id = ? AND cc_id IS NULL AND (role IN ('agent', 'supervisor') OR email LIKE ?)`).bind(id, t.id, `%@${wanted}`),
+      db.prepare('UPDATE queues SET cc_id = ? WHERE tenant_id = ? AND cc_id IS NULL').bind(id, t.id),
+      db.prepare('UPDATE quick_replies SET cc_id = ? WHERE tenant_id = ? AND cc_id IS NULL').bind(id, t.id),
+    ])
+    if (name !== wanted) await db.prepare('UPDATE users SET email = substr(email, 1, length(email) - ?) || ? WHERE tenant_id = ? AND email LIKE ?').bind(wanted.length, name, t.id, `%@${wanted}`).run()
+  }
 }
 
 async function seedModels(db: D1Database) {

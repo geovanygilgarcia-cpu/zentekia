@@ -55,12 +55,43 @@ export interface QuickReplyRow {
 
 const OPEN = "status IN ('waiting_human','human_active')"
 
+/**
+ * Contact Center de una conversación (SQL): el de su canal (agents.cc_id) o, si el canal es un asistente de IA del
+ * cliente (Agentes virtuales, sin Contact Center), el Contact Center principal del cliente (el primero dado de alta).
+ */
+export const convCcSql = (alias: string) =>
+  `COALESCE((SELECT ag.cc_id FROM agents ag WHERE ag.tenant_id = ${alias}.tenant_id AND ag.id = ${alias}.agent_id), (SELECT x.id FROM contact_centers x WHERE x.tenant_id = ${alias}.tenant_id ORDER BY x.created_at LIMIT 1))`
+
 export class InboxRepo {
+  /**
+   * Contact Center que limita lo que se ve (v12). null = todo el cliente (dueño o administrador sin filtro).
+   * Una conversación es del Contact Center de su canal (agents.cc_id).
+   */
+  cc: string | null = null
+
   constructor(
     private db: D1Database,
     readonly tenantId: string,
+    cc: string | null = null,
   ) {
     if (!tenantId) throw new Error('InboxRepo requiere tenantId')
+    this.cc = cc
+  }
+
+  /** Condición SQL «la conversación (alias) es del Contact Center del filtro», con sus valores */
+  private ccConv(alias: string): [string, unknown[]] {
+    if (!this.cc) return ['1', []]
+    return [`${convCcSql(alias)} = ?`, [this.cc]]
+  }
+  /** ¿La conversación es del Contact Center del filtro? (para abrir una sola) */
+  async inScope(conv: { id: string }): Promise<boolean> {
+    if (!this.cc) return true
+    const r = await this.q(`SELECT ${convCcSql('c')} AS cc FROM conversations c WHERE c.tenant_id = ? AND c.id = ?`, this.tenantId, conv.id).first<{ cc: string | null }>()
+    return r?.cc === this.cc
+  }
+  /** Contact Center de una conversación (el de su canal o, si es un asistente de IA del cliente, el principal) */
+  ccOfConversation(convId: string) {
+    return this.q(`SELECT ${convCcSql('c')} AS cc FROM conversations c WHERE c.tenant_id = ? AND c.id = ?`, this.tenantId, convId).first<{ cc: string | null }>().then((r) => r?.cc ?? null)
   }
 
   private q(sql: string, ...params: unknown[]) {
@@ -114,6 +145,9 @@ export class InboxRepo {
       where.push('c.agent_id = ?')
       vals.push(o.agentId)
     }
+    const [ccw, ccv] = this.ccConv('c')
+    where.push(ccw)
+    vals.push(...ccv)
     const order = o.view === 'waiting' || o.view === 'unassigned' ? 'COALESCE(c.escalated_at, c.last_message_at) ASC' : 'c.last_message_at DESC'
     const r = await this.q(
       `SELECT c.*, a.name AS agent_name, u.name AS assignee_name, u.email AS assignee_email, qq.name AS queue_name,
@@ -131,13 +165,16 @@ export class InboxRepo {
 
   /** Contadores para las pestañas */
   async counts(userId: string, queues: string[] | null) {
-    const where = ['tenant_id = ?']
+    const where = ['c.tenant_id = ?']
     const vals: unknown[] = [this.tenantId]
     if (queues) {
-      const qs = queues.length ? `queue_id IN (${queues.map(() => '?').join(',')})` : '0'
-      where.push(`(assignee_user_id = ? OR queue_id IS NULL OR ${qs})`)
+      const qs = queues.length ? `c.queue_id IN (${queues.map(() => '?').join(',')})` : '0'
+      where.push(`(c.assignee_user_id = ? OR c.queue_id IS NULL OR ${qs})`)
       vals.push(userId, ...queues)
     }
+    const [ccw, ccv] = this.ccConv('c')
+    where.push(ccw)
+    vals.push(...ccv)
     const r = await this.q(
       `SELECT
          SUM(CASE WHEN status = 'human_active' AND assignee_user_id = ? THEN 1 ELSE 0 END) AS mine,
@@ -145,7 +182,7 @@ export class InboxRepo {
          SUM(CASE WHEN status = 'waiting_human' THEN 1 ELSE 0 END) AS waiting,
          SUM(CASE WHEN status = 'ai_active' AND ended_at IS NULL AND last_message_at > ? THEN 1 ELSE 0 END) AS ai,
          SUM(CASE WHEN ${OPEN} THEN 1 ELSE 0 END) AS all_open
-       FROM conversations WHERE ${where.join(' AND ')}`,
+       FROM conversations c WHERE ${where.join(' AND ')}`,
       userId,
       Date.now() - 86_400_000,
       ...vals,
@@ -248,10 +285,12 @@ export class InboxRepo {
   /** En espera y sin asignar, la más antigua primero (para repartir cuando alguien se conecta) */
   waiting(limit: number) {
     return this.q(
-      "SELECT id, queue_id FROM conversations WHERE tenant_id = ? AND status = 'waiting_human' AND assignee_user_id IS NULL AND ended_at IS NULL ORDER BY COALESCE(escalated_at, last_message_at) LIMIT ?",
+      `SELECT c.id, c.queue_id, ${convCcSql('c')} AS cc_id
+       FROM conversations c WHERE c.tenant_id = ? AND c.status = 'waiting_human' AND c.assignee_user_id IS NULL AND c.ended_at IS NULL
+       ORDER BY COALESCE(c.escalated_at, c.last_message_at) LIMIT ?`,
       this.tenantId, limit,
     )
-      .all<{ id: string; queue_id: string | null }>()
+      .all<{ id: string; queue_id: string | null; cc_id: string | null }>()
       .then((r) => r.results)
   }
 
@@ -299,15 +338,22 @@ export class InboxRepo {
   }
 
   /* ---------- colas ---------- */
+  // Colas y respuestas rápidas: las del Contact Center del filtro y las compartidas (cc_id NULL)
+  private get ccOwn() {
+    return this.cc ? ' AND (cc_id = ? OR cc_id IS NULL)' : ''
+  }
+  private get ccOwnVals() {
+    return this.cc ? [this.cc] : []
+  }
   queues() {
-    return this.q('SELECT * FROM queues WHERE tenant_id = ? ORDER BY name', this.tenantId).all<QueueRow>().then((r) => r.results)
+    return this.q(`SELECT * FROM queues WHERE tenant_id = ?${this.ccOwn} ORDER BY name`, this.tenantId, ...this.ccOwnVals).all<QueueRow>().then((r) => r.results)
   }
   queue(queueId: string) {
-    return this.q('SELECT * FROM queues WHERE tenant_id = ? AND id = ?', this.tenantId, queueId).first<QueueRow>()
+    return this.q(`SELECT * FROM queues WHERE tenant_id = ? AND id = ?${this.ccOwn}`, this.tenantId, queueId, ...this.ccOwnVals).first<QueueRow>()
   }
   async createQueue(name: string): Promise<string> {
     const id = crypto.randomUUID()
-    await this.q('INSERT INTO queues (id, tenant_id, name, created_at) VALUES (?, ?, ?, ?)', id, this.tenantId, name, Date.now()).run()
+    await this.q('INSERT INTO queues (id, tenant_id, name, created_at, cc_id) VALUES (?, ?, ?, ?, ?)', id, this.tenantId, name, Date.now(), this.cc).run()
     return id
   }
   async renameQueue(queueId: string, name: string) {
@@ -351,6 +397,10 @@ export class InboxRepo {
 
   /* ---------- presencia (instantánea; el estado en vivo está en el InboxHub) ---------- */
   presence() {
+    if (this.cc)
+      return this.q('SELECT p.user_id, p.status, p.max_chats, p.last_assigned_at, p.updated_at FROM agent_presence p JOIN users u ON u.tenant_id = p.tenant_id AND u.id = p.user_id WHERE p.tenant_id = ? AND u.cc_id = ?', this.tenantId, this.cc)
+        .all<PresenceRow>()
+        .then((r) => r.results)
     return this.q('SELECT user_id, status, max_chats, last_assigned_at, updated_at FROM agent_presence WHERE tenant_id = ?', this.tenantId)
       .all<PresenceRow>()
       .then((r) => r.results)
@@ -379,7 +429,8 @@ export class InboxRepo {
   }
 
   /**
-   * Pone a la persona «En línea» solo si hay lugar (límite de usuarios simultáneos del Contact Center).
+   * Pone a la persona «En línea» solo si hay lugar (límite de usuarios simultáneos de SU Contact Center).
+   * Cuenta solo a las personas del mismo Contact Center (u.cc_id IS el de la persona).
    * Es una sola sentencia: D1 la ejecuta completa, así que dos personas que se conectan al mismo tiempo
    * no pueden pasar el límite. Devuelve false si no había lugar.
    */
@@ -390,40 +441,43 @@ export class InboxRepo {
        SELECT ?, id, 'online', 4, ? FROM users
        WHERE tenant_id = ? AND id = ?
          AND (SELECT COUNT(*) FROM agent_presence p JOIN users u ON u.tenant_id = p.tenant_id AND u.id = p.user_id AND u.status = 'active'
-              WHERE p.tenant_id = ? AND p.status = 'online' AND p.user_id != ?) < ?
+              WHERE p.tenant_id = ? AND p.status = 'online' AND p.user_id != ?
+                AND u.cc_id IS (SELECT me.cc_id FROM users me WHERE me.tenant_id = ? AND me.id = ?)) < ?
        ON CONFLICT(tenant_id, user_id) DO UPDATE SET status = 'online', updated_at = excluded.updated_at`,
-      this.tenantId, t, this.tenantId, userId, this.tenantId, userId, limit,
+      this.tenantId, t, this.tenantId, userId, this.tenantId, userId, this.tenantId, userId, limit,
     ).run()
     return (r.meta?.changes ?? 0) > 0
   }
 
   /** Personas que pueden atender la bandeja (todos los roles del cliente) */
   team() {
-    return this.q("SELECT id, email, name, role FROM users WHERE tenant_id = ? AND status = 'active' ORDER BY COALESCE(name, email)", this.tenantId)
-      .all<{ id: string; email: string; name: string | null; role: string }>()
+    const cc = this.cc ? ' AND cc_id = ?' : ''
+    return this.q(`SELECT id, email, name, role, cc_id FROM users WHERE tenant_id = ? AND status = 'active'${cc} ORDER BY COALESCE(name, email)`, this.tenantId, ...(this.cc ? [this.cc] : []))
+      .all<{ id: string; email: string; name: string | null; role: string; cc_id: string | null }>()
       .then((r) => r.results)
   }
 
   /* ---------- respuestas rápidas ---------- */
   quickReplies() {
-    return this.q('SELECT id, shortcut, text, created_at FROM quick_replies WHERE tenant_id = ? ORDER BY shortcut', this.tenantId).all<QuickReplyRow>().then((r) => r.results)
+    return this.q(`SELECT id, shortcut, text, created_at FROM quick_replies WHERE tenant_id = ?${this.ccOwn} ORDER BY shortcut`, this.tenantId, ...this.ccOwnVals).all<QuickReplyRow>().then((r) => r.results)
   }
   async createQuickReply(shortcut: string, text: string): Promise<string> {
     const id = crypto.randomUUID()
-    await this.q('INSERT INTO quick_replies (id, tenant_id, shortcut, text, created_at) VALUES (?, ?, ?, ?, ?)', id, this.tenantId, shortcut, text, Date.now()).run()
+    await this.q('INSERT INTO quick_replies (id, tenant_id, shortcut, text, created_at, cc_id) VALUES (?, ?, ?, ?, ?, ?)', id, this.tenantId, shortcut, text, Date.now(), this.cc).run()
     return id
   }
   async updateQuickReply(qrId: string, shortcut: string, text: string): Promise<boolean> {
-    const r = await this.q('UPDATE quick_replies SET shortcut = ?, text = ? WHERE tenant_id = ? AND id = ?', shortcut, text, this.tenantId, qrId).run()
+    const r = await this.q(`UPDATE quick_replies SET shortcut = ?, text = ? WHERE tenant_id = ? AND id = ?${this.ccOwn}`, shortcut, text, this.tenantId, qrId, ...this.ccOwnVals).run()
     return r.meta.changes > 0
   }
   async deleteQuickReply(qrId: string): Promise<boolean> {
-    const r = await this.q('DELETE FROM quick_replies WHERE tenant_id = ? AND id = ?', this.tenantId, qrId).run()
+    const r = await this.q(`DELETE FROM quick_replies WHERE tenant_id = ? AND id = ?${this.ccOwn}`, this.tenantId, qrId, ...this.ccOwnVals).run()
     return r.meta.changes > 0
   }
 
   /* ---------- métricas (de los tiempos precalculados en conversations) ---------- */
   async metrics(from: number) {
+    const [ccw, ccv] = this.ccConv('conversations')
     const r = await this.q(
       `SELECT
          COUNT(*) AS escalated,
@@ -431,10 +485,10 @@ export class InboxRepo {
          AVG(CASE WHEN assigned_at IS NOT NULL THEN assigned_at - escalated_at END) AS avg_assign_ms,
          AVG(CASE WHEN first_human_response_at IS NOT NULL THEN first_human_response_at - escalated_at END) AS avg_first_response_ms,
          SUM(CASE WHEN status = 'closed' AND assigned_at IS NULL THEN 1 ELSE 0 END) AS abandoned
-       FROM conversations WHERE tenant_id = ? AND escalated_at >= ?`,
-      this.tenantId, from,
+       FROM conversations WHERE tenant_id = ? AND escalated_at >= ? AND ${ccw}`,
+      this.tenantId, from, ...ccv,
     ).first<Record<string, number | null>>()
-    const total = await this.q("SELECT COUNT(*) AS n, SUM(CASE WHEN escalated_at IS NULL THEN 1 ELSE 0 END) AS ai_only FROM conversations WHERE tenant_id = ? AND started_at >= ? AND (channel IS NULL OR channel <> 'voice')", this.tenantId, from).first<{ n: number; ai_only: number | null }>()
+    const total = await this.q(`SELECT COUNT(*) AS n, SUM(CASE WHEN escalated_at IS NULL THEN 1 ELSE 0 END) AS ai_only FROM conversations WHERE tenant_id = ? AND started_at >= ? AND (channel IS NULL OR channel <> 'voice') AND ${ccw}`, this.tenantId, from, ...ccv).first<{ n: number; ai_only: number | null }>()
     return {
       conversations: total?.n ?? 0,
       ai_only: Number(total?.ai_only ?? 0),

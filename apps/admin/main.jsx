@@ -251,7 +251,7 @@ function RatesModal({ id, name, models, onClose }) {
 function Clientes({ health }) {
   const tenants = useLoad(() => api.get('tenants'))
   const models = useLoad(() => api.get('models'))
-  const [f, setF] = useState({ name: '', slug: '', owner_email: '', monthly_limit_usd: '', plan_id: 'basico', limit_behavior: 'block', enabled: null, import_prakticall: false, va: true, cc: false, cc_seats: '', cc_seat_price: '', cc_name: '', cc_concurrent: '' })
+  const [f, setF] = useState({ name: '', slug: '', owner_email: '', owner_mode: 'cc', owner_username: 'admin', owner_password: '', monthly_limit_usd: '', plan_id: 'basico', limit_behavior: 'block', enabled: null, import_prakticall: false, va: true, cc: false, cc_seats: '', cc_seat_price: '', cc_name: '', cc_concurrent: '' })
   const [slugTouched, setSlugTouched] = useState(false)
   const [created, setCreated] = useState(null)
   const [detail, setDetail] = useState(null)
@@ -260,6 +260,8 @@ function Clientes({ health }) {
   const [busy, run] = useAction()
   const activeModels = models.data?.models.filter((m) => m.active) || []
   const enabled = f.enabled ?? activeModels.map((m) => m.id)
+  // el administrador entra como admin@helados cuando hay Contact Center con nombre y así se elige
+  const ccLoginMode = f.cc && f.cc_name && f.owner_mode === 'cc'
   const portalHost = health?.base_domain ? `${f.slug || 'slug'}.${health.base_domain}` : `${location.host}/p/${f.slug || 'slug'}`
 
   const create = async (e) => {
@@ -269,7 +271,7 @@ function Clientes({ health }) {
         api.post('tenants', {
           name: f.name,
           slug: f.slug,
-          owner_email: f.owner_email,
+          ...(ccLoginMode ? { owner_username: f.owner_username, owner_password: f.owner_password } : { owner_email: f.owner_email }),
           monthly_limit_usd: Number(f.monthly_limit_usd || 0),
           plan_id: f.plan_id,
           limit_behavior: f.limit_behavior,
@@ -280,8 +282,8 @@ function Clientes({ health }) {
       'Cliente creado',
     )
     if (r) {
-      setCreated(r)
-      setF({ ...f, name: '', slug: '', owner_email: '', monthly_limit_usd: '', import_prakticall: false, va: true, cc: false, cc_seats: '', cc_seat_price: '', cc_name: '', cc_concurrent: '' })
+      setCreated({ ...r, owner_password: ccLoginMode ? f.owner_password : null })
+      setF({ ...f, name: '', slug: '', owner_email: '', owner_password: '', owner_mode: 'cc', monthly_limit_usd: '', import_prakticall: false, va: true, cc: false, cc_seats: '', cc_seat_price: '', cc_name: '', cc_concurrent: '' })
       setSlugTouched(false)
       tenants.reload()
     }
@@ -314,8 +316,8 @@ function Clientes({ health }) {
         <label class="l">Nombre del cliente<input value={f.name} onInput={(e) => setF({ ...f, name: e.target.value, slug: slugTouched ? f.slug : slugify(e.target.value) })} required /></label>
         <label class="l">Slug<input value={f.slug} onInput={(e) => { setSlugTouched(true); setF({ ...f, slug: e.target.value.toLowerCase() }) }} pattern="[a-z][a-z0-9\-]{1,30}[a-z0-9]" required /></label>
         <div class="small muted" style="margin-top:6px">Portal: {portalHost}</div>
-        <label class="l">Correo del owner<input type="email" value={f.owner_email} onInput={(e) => setF({ ...f, owner_email: e.target.value })} placeholder="correo@cliente.com" required /></label>
         <ProductsFields f={f} setF={setF} defaultPrice={health?.default_seat_price_micro} tenantName={f.name} />
+        <OwnerAccess f={f} setF={setF} />
         <div class="row" style="align-items:flex-start">
           <label class="l grow">Límite mensual (USD)<input type="number" min="0" step="1" value={f.monthly_limit_usd} onInput={(e) => setF({ ...f, monthly_limit_usd: e.target.value })} placeholder="50" required /></label>
           <label class="l grow">Plan
@@ -341,8 +343,8 @@ function Clientes({ health }) {
           </select>
         </label>
         <p class="small muted" style="margin-top:14px">La cuenta nace con un solo asistente: la Guía Zentekia, que explica el portal y ayuda al cliente a crear sus demás asistentes.</p>
-        <button class="b b-primary b-block" style="margin-top:22px" disabled={busy}>Crear cliente e invitar</button>
-        <InviteBox r={created} />
+        <button class="b b-primary b-block" style="margin-top:22px" disabled={busy}>{ccLoginMode ? 'Crear cliente' : 'Crear cliente e invitar'}</button>
+        {created?.owner_login ? <CcAccessBox r={created} /> : <InviteBox r={created} />}
       </form>
 
       <div class="card col-main">
@@ -415,11 +417,219 @@ function productsBody(f) {
     cc_seat_price_usd: cc && f.cc_seat_price !== '' ? Number(f.cc_seat_price) : null,
     cc_name: cc && String(f.cc_name || '').trim() ? String(f.cc_name).trim() : null,
     cc_concurrent: cc && f.cc_concurrent !== '' && f.cc_concurrent != null ? Number(f.cc_concurrent) : null,
+    cc_ai: cc ? Boolean(f.cc_ai) : false,
   }
 }
 
+/** Cómo entra el administrador del cliente: por correo (invitación) o como admin@helados con contraseña */
+function OwnerAccess({ f, setF }) {
+  const canCc = f.cc && f.cc_name
+  const mode = canCc ? f.owner_mode : 'email'
+  return (
+    <fieldset class="prod">
+      <legend class="l" style="margin:0">Administrador del cliente</legend>
+      {canCc && (
+        <div class="row" style="gap:16px;margin-top:4px">
+          <label class="check"><input type="radio" name="owner_mode" checked={mode === 'cc'} onChange={() => setF({ ...f, owner_mode: 'cc' })} /> <span>Usuario del Contact Center <b class="mono">{(f.owner_username || 'admin') + '@' + f.cc_name}</b></span></label>
+          <label class="check"><input type="radio" name="owner_mode" checked={mode === 'email'} onChange={() => setF({ ...f, owner_mode: 'email' })} /> <span>Correo (invitación)</span></label>
+        </div>
+      )}
+      {mode === 'cc' ? (
+        <div class="row" style="align-items:flex-start">
+          <label class="l grow">Usuario
+            <div class="row" style="gap:6px;align-items:center;flex-wrap:nowrap">
+              <input value={f.owner_username} autocapitalize="none" spellcheck={false} style="min-width:0" required pattern="[a-z0-9]([a-z0-9._\-]*[a-z0-9])?"
+                onInput={(e) => setF({ ...f, owner_username: e.target.value.toLowerCase().replace(/\s+/g, '') })} />
+              <span class="mono small nowrap">@{f.cc_name}</span>
+            </div>
+          </label>
+          <label class="l grow">Contraseña inicial
+            <input type="text" autocomplete="off" value={f.owner_password} minLength="10" required onInput={(e) => setF({ ...f, owner_password: e.target.value })} placeholder="Mínimo 10, letras y números" />
+          </label>
+        </div>
+      ) : (
+        <label class="l">Correo del owner<input type="email" value={f.owner_email} onInput={(e) => setF({ ...f, owner_email: e.target.value })} placeholder="correo@cliente.com" required /></label>
+      )}
+      <span class="small muted">
+        {mode === 'cc'
+          ? <>Entra directo a /cc/ con este usuario y contraseña, sin correo. Desde «Equipo y licencias» crea a sus asesores: <b class="mono">asesor1@{f.cc_name}</b>.</>
+          : canCc ? 'Le llega una liga para crear su contraseña.' : 'Con Contact Center y nombre también puede entrar como admin@nombre, sin correo.'}
+      </span>
+    </fieldset>
+  )
+}
+
+/** Datos de acceso del administrador del Contact Center recién creado */
+function CcAccessBox({ r }) {
+  const text = `Contact Center: ${r.cc_url}\nUsuario: ${r.owner_login}${r.owner_password ? `\nContraseña: ${r.owner_password}` : ''}`
+  return (
+    <div class="info" style="margin-top:14px">
+      Listo. Comparte estos datos con el administrador del cliente:
+      <div class="mono" style="white-space:pre-wrap;word-break:break-all;margin-top:6px;user-select:all">{text}</div>
+      <button class="link" style="margin-top:6px;color:inherit" onClick={() => navigator.clipboard?.writeText(text).then(() => toast('Datos copiados'))}>Copiar datos</button>
+    </div>
+  )
+}
+
+/** Detalle del cliente: crear el acceso admin@helados o ponerle contraseña nueva */
+function CcAdminForm({ id, ccs, onDone }) {
+  const [ccId, setCcId] = useState(ccs[0]?.id || '')
+  const [scope, setScope] = useState('cc')
+  const ccName = ccs.find((x) => x.id === ccId)?.name || ''
+  const [u, setU] = useState('admin')
+  const [pw, setPw] = useState('')
+  const [res, setRes] = useState(null)
+  const [busy, run] = useAction()
+  const submit = async (e) => {
+    e.preventDefault()
+    const r = await run(() => api.post(`tenants/${id}/cc-admin`, { cc_id: ccId, username: u, password: pw, scope }), 'Acceso guardado')
+    if (r) {
+      setRes({ owner_login: r.login, owner_password: pw, cc_url: r.cc_url })
+      setPw('')
+      onDone?.()
+    }
+  }
+  return (
+    <form onSubmit={submit} style="margin-top:14px">
+      <div class="card-title" style="margin-bottom:4px">Acceso de administrador</div>
+      <div class="small muted">Usuario y contraseña, sin correo. Si el usuario ya existe, le pone esta contraseña y cierra sus sesiones.</div>
+      <div class="row" style="gap:10px;margin-top:8px;align-items:flex-end">
+        <label class="l grow">Contact Center
+          <select value={ccId} onChange={(e) => setCcId(e.target.value)}>{ccs.map((x) => <option key={x.id} value={x.id}>{x.display_name} (@{x.name})</option>)}</select>
+        </label>
+        <label class="l grow">Ve
+          <select value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="cc">Solo este Contact Center</option>
+            <option value="tenant">Todos los Contact Centers del cliente (dueño)</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="align-items:flex-end;gap:10px">
+        <label class="l grow">Usuario
+          <div class="row" style="gap:6px;align-items:center;flex-wrap:nowrap">
+            <input value={u} autocapitalize="none" spellcheck={false} style="min-width:0" required onInput={(e) => setU(e.target.value.toLowerCase().replace(/\s+/g, ''))} />
+            <span class="mono small nowrap">@{ccName}</span>
+          </div>
+        </label>
+        <label class="l grow">Contraseña<input type="text" autocomplete="off" value={pw} minLength="10" required onInput={(e) => setPw(e.target.value)} /></label>
+        <button class="b b-outline b-sm" disabled={busy}>Guardar acceso</button>
+      </div>
+      {res && <CcAccessBox r={res} />}
+    </form>
+  )
+}
+
+/** Contact Centers del cliente: alta (solo Zentekia), edición, cobro por cada uno y accesos */
+function ContactCenters({ id, data, reload }) {
+  const ccs = data.contact_centers || []
+  const blank = { name: '', label: '', ai: false, seats: 2, seat_price: '', concurrent: '', admin_username: 'admin', admin_password: '' }
+  const [nf, setNf] = useState(null)
+  const [edit, setEdit] = useState(null)
+  const [made, setMade] = useState(null)
+  const [busy, run] = useAction()
+  const def = data.default_seat_price_micro
+  const body = (x) => ({
+    name: x.name,
+    label: x.label || null,
+    ai: Boolean(x.ai),
+    seats: Number(x.seats || 0),
+    seat_price_usd: x.seat_price === '' || x.seat_price == null ? null : Number(x.seat_price),
+    concurrent: x.concurrent === '' || x.concurrent == null ? null : Number(x.concurrent),
+  })
+  const create = async (e) => {
+    e.preventDefault()
+    const r = await run(() => api.post(`tenants/${id}/contact-centers`, { ...body(nf), ...(nf.admin_username && nf.admin_password ? { admin_username: nf.admin_username, admin_password: nf.admin_password } : {}) }), 'Contact Center creado')
+    if (r) {
+      setMade(r.login ? { owner_login: r.login, owner_password: nf.admin_password, cc_url: r.cc_url } : null)
+      setNf(null)
+      reload()
+    }
+  }
+  const save = async (e) => {
+    e.preventDefault()
+    if (await run(() => api.put(`tenants/${id}/contact-centers/${edit.id}`, { ...body(edit), status: edit.status }), 'Contact Center actualizado')) {
+      setEdit(null)
+      reload()
+    }
+  }
+  const nameInput = (x, set) => (
+    <input value={x.name} required maxLength="40" autocapitalize="none" spellcheck={false} pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+      onInput={(e) => set({ ...x, name: e.target.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') })} placeholder="nieves" />
+  )
+  const fields = (x, set) => (
+    <>
+      <div class="row" style="align-items:flex-start">
+        <label class="l grow">Nombre (dominio de usuarios){nameInput(x, set)}<span class="small muted">Usuarios: asesor1@{x.name || 'nieves'}</span></label>
+        <label class="l grow">Nombre visible (opcional)<input value={x.label || ''} maxLength="80" onInput={(e) => set({ ...x, label: e.target.value })} placeholder="Nieves · Ventas" /></label>
+      </div>
+      <div style="margin-top:8px">
+        <label class="check"><input type="radio" checked={!x.ai} onChange={() => set({ ...x, ai: false })} /> <span><b>Sin IA</b> · directo a asesores</span></label>
+        <label class="check"><input type="radio" checked={Boolean(x.ai)} onChange={() => set({ ...x, ai: true })} /> <span><b>Con IA</b> · la IA contesta y pasa a un asesor si el cliente lo pide</span></label>
+      </div>
+      <div class="row" style="align-items:flex-start">
+        <label class="l grow">Licencias<input type="number" min="0" max="10000" value={x.seats} required onInput={(e) => set({ ...x, seats: e.target.value })} /></label>
+        <label class="l grow">Precio por licencia (USD/mes)<input type="number" min="0" step="0.01" value={x.seat_price} onInput={(e) => set({ ...x, seat_price: e.target.value })} placeholder={def != null ? `General: ${(def / 1e6).toFixed(2)}` : 'General'} /></label>
+        <label class="l grow">Usuarios simultáneos<input type="number" min="1" value={x.concurrent} onInput={(e) => set({ ...x, concurrent: e.target.value })} placeholder="Sin límite" /></label>
+      </div>
+    </>
+  )
+  return (
+    <>
+      <div class="row" style="margin-top:24px;align-items:center"><h3 class="grow" style="margin:0">Contact Centers</h3>{!nf && <button class="b b-outline b-sm" onClick={() => { setMade(null); setNf(blank) }}>+ Nuevo Contact Center</button>}</div>
+      {ccs.length === 0 && !nf && <div class="small muted" style="margin-top:8px">Este cliente todavía no tiene Contact Center.</div>}
+      {ccs.length > 0 && (
+        <table class="tbl" style="margin-top:8px"><thead><tr><th>Contact Center</th><th>Modo</th><th class="num">Licencias</th><th class="num">Precio</th><th class="num">En línea</th><th></th></tr></thead><tbody>
+          {ccs.map((x) => (
+            <tr key={x.id}>
+              <td><b>{x.display_name}</b><div class="small muted mono">@{x.name}{x.status !== 'active' ? ' · desactivado' : ''}</div></td>
+              <td>{x.ai ? 'Con IA' : 'Sin IA'}</td>
+              <td class="num">{x.seats_used}/{x.seats}</td>
+              <td class="num">{usd(x.effective_seat_price_micro, 2)}<div class="small muted">{usd(x.seats * x.effective_seat_price_micro, 2)}/mes</div></td>
+              <td class="num">{x.online}{x.concurrent ? ` / ${x.concurrent}` : ''}</td>
+              <td class="nowrap"><button class="link" onClick={() => setEdit({ ...x, seat_price: x.seat_price_micro == null ? '' : x.seat_price_micro / 1e6, concurrent: x.concurrent ?? '', label: x.label || '' })}>Editar</button></td>
+            </tr>
+          ))}
+        </tbody></table>
+      )}
+      {edit && (
+        <form class="card" style="margin-top:12px" onSubmit={save}>
+          <div class="card-title">Editar {edit.name}</div>
+          {fields(edit, setEdit)}
+          <label class="check" style="margin-top:8px"><input type="checkbox" checked={edit.status === 'active'} onChange={(e) => setEdit({ ...edit, status: e.target.checked ? 'active' : 'disabled' })} /> Activo (desactivado: sus usuarios no pueden entrar y no se cobra)</label>
+          <div class="small muted" style="margin-top:6px">Si cambias el nombre, sus usuarios pasan a usuario@nuevo-nombre.</div>
+          <div class="row" style="gap:8px;margin-top:12px"><button class="b b-primary b-sm" disabled={busy}>Guardar</button><button type="button" class="b b-ghost b-sm" onClick={() => setEdit(null)}>Cancelar</button></div>
+        </form>
+      )}
+      {nf && (
+        <form class="card" style="margin-top:12px" onSubmit={create}>
+          <div class="card-title">Nuevo Contact Center</div>
+          {fields(nf, setNf)}
+          <div class="row" style="align-items:flex-start">
+            <label class="l grow">Administrador (opcional)
+              <div class="row" style="gap:6px;align-items:center;flex-wrap:nowrap"><input value={nf.admin_username} autocapitalize="none" style="min-width:0" onInput={(e) => setNf({ ...nf, admin_username: e.target.value.toLowerCase().replace(/\s+/g, '') })} /><span class="mono small nowrap">@{nf.name || 'nombre'}</span></div>
+            </label>
+            <label class="l grow">Contraseña inicial<input type="text" autocomplete="off" value={nf.admin_password} onInput={(e) => setNf({ ...nf, admin_password: e.target.value })} placeholder="Vacío = sin administrador propio" /></label>
+          </div>
+          <div class="small muted" style="margin-top:6px">Nace con un canal de chat web. El dueño del cliente lo ve junto con sus demás Contact Centers; su administrador solo ve este.</div>
+          <div class="row" style="gap:8px;margin-top:12px"><button class="b b-primary b-sm" disabled={busy}>Crear Contact Center</button><button type="button" class="b b-ghost b-sm" onClick={() => setNf(null)}>Cancelar</button></div>
+        </form>
+      )}
+      {made && <CcAccessBox r={made} />}
+      {ccs.length > 0 && <CcAdminForm id={id} ccs={ccs} onDone={reload} />}
+    </>
+  )
+}
+
 /** Productos del cliente: agentes virtuales y/o contact center con licencias de agente humano */
-function ProductsFields({ f, setF, defaultPrice, used, online, tenantName }) {
+function ProductsFields({ f, setF, defaultPrice, used, online, tenantName, edit }) {
+  if (edit)
+    return (
+      <fieldset class="prod">
+        <legend class="l" style="margin:0">Productos</legend>
+        <label class="check"><input type="checkbox" checked={f.va} onChange={(e) => setF({ ...f, va: e.target.checked })} /> <span><b>Agentes virtuales</b> · asistentes de IA (chat, voz, WhatsApp), cobro por uso</span></label>
+        <div class="small muted" style="margin-top:6px">Los Contact Centers del cliente se administran abajo, en «Contact Centers».</div>
+      </fieldset>
+    )
   return (
     <fieldset class="prod">
       <legend class="l" style="margin:0">Productos</legend>
@@ -427,10 +637,16 @@ function ProductsFields({ f, setF, defaultPrice, used, online, tenantName }) {
       <label class="check"><input type="checkbox" checked={f.cc} onChange={(e) => setF({ ...f, cc: e.target.checked, cc_seats: e.target.checked && !f.cc_seats ? 1 : f.cc_seats })} /> <span><b>Contact Center</b> · agentes humanos que atienden chat web y WhatsApp, cobro por licencia</span></label>
       {f.cc && (
         <label class="l">Nombre del Contact Center
-          <input value={f.cc_name} maxLength="40" autocapitalize="none" spellcheck={false} pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" title="Minúsculas, números y guiones, sin espacios"
+          <input value={f.cc_name} required maxLength="40" autocapitalize="none" spellcheck={false} pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" title="Minúsculas, números y guiones, sin espacios"
             onInput={(e) => setF({ ...f, cc_name: e.target.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') })} placeholder="helados" />
-          <span class="small muted">Minúsculas, sin espacios. Agentes y supervisores entran como <b>usuario@{f.cc_name || 'helados'}</b>. Se ve en el encabezado de /cc/.</span>
+          <span class="small muted">Minúsculas, sin espacios, único en Zentekia. Sus usuarios entran como <b>asesor1@{f.cc_name || 'nieves'}</b>.</span>
         </label>
+      )}
+      {f.cc && (
+        <div style="margin-top:8px">
+          <label class="check"><input type="radio" name="cc_ai_new" checked={!f.cc_ai} onChange={() => setF({ ...f, cc_ai: false })} /> <span><b>Sin IA</b> · los chats llegan directo a los asesores</span></label>
+          <label class="check"><input type="radio" name="cc_ai_new" checked={Boolean(f.cc_ai)} onChange={() => setF({ ...f, cc_ai: true })} /> <span><b>Con IA</b> · la IA contesta y pasa a un asesor cuando el cliente lo pide</span></label>
+        </div>
       )}
       {f.cc && (
         <div class="row" style="align-items:flex-start">
@@ -482,7 +698,7 @@ function TenantModal({ id, health, models, onClose, onRates }) {
             <div class="row"><h2 class="grow">{data.tenant.name}</h2><button class="b b-ghost b-sm" onClick={onClose} aria-label="Cerrar">✕</button></div>
             <div class="small muted">{data.tenant.portal} · creado {date(data.tenant.created_at)} · gasto del mes {usd(data.spend?.cost ?? 0)}</div>
             <form onSubmit={async (e) => { e.preventDefault(); await run(() => api.put(`tenants/${id}`, body()), 'Cliente actualizado'); reload() }}>
-              <ProductsFields f={f} setF={setF} defaultPrice={data.default_seat_price_micro} used={data.seats_used} online={data.cc_online} tenantName={data.tenant.name} />
+              <ProductsFields f={f} setF={setF} edit />
               <div class="row" style="align-items:flex-start">
                 <label class="l grow">Nombre<input value={f.name} onInput={(e) => setF({ ...f, name: e.target.value })} /></label>
                 <label class="l grow">Plan<select value={f.plan_id} onChange={(e) => setF({ ...f, plan_id: e.target.value })}>{(health?.plans || []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
@@ -511,6 +727,7 @@ function TenantModal({ id, health, models, onClose, onRates }) {
             </tbody></table>
             <button class="b b-outline b-sm" style="margin-top:10px" onClick={async () => setInv(await run(() => api.post(`tenants/${id}/invite`, {})))}>Generar nueva invitación al owner</button>
             <InviteBox r={inv} />
+            <ContactCenters id={id} data={data} reload={reload} />
             {data.alerts.length > 0 && (<><h3 style="margin-top:24px">Alertas</h3>{data.alerts.map((a) => <div key={a.id} class="small" style="margin-top:6px">{date(a.created_at)} · {a.message}</div>)}</>)}
             <h3 style="margin-top:24px">Auditoría reciente</h3>
             <table class="tbl"><tbody>{data.audit.map((a, i) => <tr key={i}><td class="small nowrap">{date(a.created_at)}</td><td class="small">{a.action}</td><td class="small muted">{a.actor_email}</td></tr>)}</tbody></table>
