@@ -40,7 +40,8 @@ export const contactCenterOn = (env: Env, tenant: Pick<TenantRow, 'products_json
  * En ese caso la conversación entra directo a la cola (si hay contact center).
  */
 export function aiAllowed(tenant: Pick<TenantRow, 'products_json'>, agent: Pick<AgentRow, 'config_json'>): boolean {
-  return productsOf(tenant).va && parseJson<AgentConfig>(agent.config_json, {}).mode !== 'human'
+  const cfg = parseJson<AgentConfig>(agent.config_json, {})
+  return (productsOf(tenant).va || cfg.cc_ai === true) && cfg.mode !== 'human'
 }
 
 /** Texto de espera de un canal sin IA */
@@ -226,19 +227,25 @@ export const requestDispatch = (env: Env, tenantId: string) => dispatchVia(env, 
  */
 export async function runDispatch(env: Env, tenantId: string, onlyConv: string | null): Promise<{ assigned: string | null; online: number }> {
   const inbox = new InboxRepo(env.DB, tenantId)
-  const team = new Set((await inbox.team()).map((u) => u.id))
-  const online = (await inbox.presence()).filter((p) => p.status === 'online' && team.has(p.user_id))
+  // Contact Center de cada persona (null = dueño o administrador del cliente: puede atender cualquiera)
+  const ccOf = new Map((await inbox.team()).map((u) => [u.id, u.cc_id ?? null]))
+  const online = (await inbox.presence()).filter((p) => p.status === 'online' && ccOf.has(p.user_id))
   if (!online.length) return { assigned: null, online: 0 }
   const load = new Map((await inbox.loads()).map((l) => [l.user_id, l.n]))
   const members = await inbox.members()
-  let list: Array<{ id: string; queue_id: string | null }>
+  let list: Array<{ id: string; queue_id: string | null; cc_id: string | null }>
   if (onlyConv) {
     const c = await inbox.conversation(onlyConv)
-    list = c && c.status === 'waiting_human' && !c.assignee_user_id ? [{ id: c.id, queue_id: c.queue_id }] : []
+    list = c && c.status === 'waiting_human' && !c.assignee_user_id ? [{ id: c.id, queue_id: c.queue_id, cc_id: await inbox.ccOfConversation(c.id) }] : []
   } else list = await inbox.waiting(50)
   let assigned: string | null = null
+  // «En línea» que cuentan para la conversación: solo los de su Contact Center (y los del cliente sin Contact Center)
+  const eligible = (cc: string | null) => online.filter((p) => !cc || (ccOf.get(p.user_id) ?? null) === null || ccOf.get(p.user_id) === cc)
+  let onlineForOnly = onlyConv ? 0 : online.length
   for (const conv of list) {
-    const cands = online
+    const pool = eligible(conv.cc_id)
+    if (conv.id === onlyConv) onlineForOnly = pool.length
+    const cands = pool
       .filter((p) => (load.get(p.user_id) ?? 0) < p.max_chats)
       .filter((p) => !conv.queue_id || members.some((m) => m.queue_id === conv.queue_id && m.user_id === p.user_id))
       .sort((a, b) => (load.get(a.user_id) ?? 0) - (load.get(b.user_id) ?? 0) || (a.last_assigned_at ?? 0) - (b.last_assigned_at ?? 0))
@@ -251,7 +258,7 @@ export async function runDispatch(env: Env, tenantId: string, onlyConv: string |
       if (conv.id === onlyConv) assigned = pick.user_id
     }
   }
-  return { assigned, online: online.length }
+  return { assigned, online: onlineForOnly }
 }
 
 /** Avisos después de asignar (tomar, autoasignar, reasignar) */

@@ -75,18 +75,25 @@ uno, otro o los dos (`tenants.products_json`, migración v11):
   inicio de sesión. Ahí entran los agentes humanos: se ponen en línea, reciben chats de la web y de WhatsApp, los atienden,
   transfieren y cierran. Secciones: Bandeja (pantalla completa), Supervisión (equipo en línea, colas, respuestas rápidas,
   métricas), Canales, Equipo y licencias, Seguridad y Mi cuenta.
-  - **Se cobra por licencia de agente humano**: cada usuario con rol «agente» o «supervisor» ocupa una. No se puede invitar
-    a más de las contratadas. El cierre de periodo agrega la línea «Licencias de Contact Center» (licencias × precio; precio
-    especial por cliente o el general de `DEFAULT_SEAT_PRICE_MICRO`, hoy 25 USD).
-  - **Nombre del Contact Center** (`products_json.cc_name`, p. ej. `helados`): minúsculas, números y guiones, único entre clientes.
-    Se ve en el encabezado de `/cc/` y es el **dominio de los usuarios**: el owner crea agentes y supervisores con usuario y
-    contraseña (`POST team/agents`) y entran como `erik@helados`, sin correo. Si olvidan la contraseña, el owner la cambia
-    (`POST team/:id/password`, cierra sus sesiones). Renombrar el Contact Center renombra esos accesos; quitarle el nombre
-    no se permite mientras haya usuarios `@nombre`. Owners y editores siguen entrando con su correo.
-  - **Usuarios simultáneos** (`products_json.cc_concurrent`): cuántas personas pueden estar «En línea» a la vez en la bandeja
-    (no puede pasar las licencias; vacío = sin límite). Se valida en `PUT inbox/presence` con una sola sentencia condicional
-    en D1 (`InboxRepo.goOnlineIfRoom`), así que dos personas que se conectan al mismo tiempo no pasan el límite.
-    «Ausente» no ocupa lugar. Si no hay lugar responde `409 concurrent_limit`.
+  - **Varios Contact Centers por cliente** (tabla `contact_centers`, migración v12). Solo el superadmin los da de alta
+    (Clientes → detalle → Contact Centers, o al crear el cliente). Cada uno tiene:
+    - **nombre único en Zentekia** (`nieves`), que es el dominio de sus usuarios: `asesor1@nieves`, `admin@nieves`;
+    - **modo sin IA** (los chats entran directo a la cola) o **con IA** (sus canales pueden tener un asistente que contesta
+      primero y pasa a un asesor cuando el cliente lo pide, con la marca `[HUMANO]` o por frases);
+    - **licencias, precio por licencia y usuarios simultáneos propios**. El cierre de periodo agrega una línea por cada
+      Contact Center (licencias × precio especial o el general `DEFAULT_SEAT_PRICE_MICRO`, hoy 25 USD).
+  - **Quién ve qué** (`users.cc_id`): el **dueño del cliente** (cc_id NULL) ve todos sus Contact Centers y cambia entre ellos en
+    `/cc/` (encabezado `X-CC`). El **administrador de un Contact Center** y sus **asesores y supervisores** solo ven el suyo:
+    conversaciones (por el canal: `agents.cc_id`), equipo, canales, colas, respuestas rápidas y métricas. El reparto solo
+    asigna a personas del Contact Center de la conversación. Los asistentes de IA del cliente (Agentes virtuales) pasan al
+    Contact Center principal (el primero dado de alta). Los usuarios de un Contact Center no entran al portal de agentes virtuales.
+  - **Entrada única**: `dev.zentekia.com/cc/` (con dominio: `cc.zentekia.com`). Se escribe `asesor1@nieves` y la contraseña;
+    por «nieves» se encuentra el cliente y, con un token de un solo uso, se abre su `/cc/` ya con sesión.
+  - El administrador crea usuarios con usuario y contraseña (`POST team/agents`), les cambia la contraseña
+    (`POST team/:id/password`, cierra sus sesiones). Renombrar un Contact Center renombra esos accesos.
+  - **Usuarios simultáneos**: cuántas personas de ESE Contact Center pueden estar «En línea» a la vez (no pasa las licencias;
+    vacío = sin límite). Se valida en `PUT inbox/presence` con una sola sentencia condicional (`InboxRepo.goOnlineIfRoom`).
+  - **Página de prueba** `<portal>/prueba/<widget_key>`: sitio de ejemplo con la burbuja del canal (liga y QR en Canales).
   - **Canales sin IA**: chat web y WhatsApp que entran directo a la cola (por dentro son asistentes con `mode: 'human'`, así
     reutilizan widget, instalación, WhatsApp y bandeja). Un cliente solo con Contact Center nace con el canal «Chat web».
   - Sin agentes virtuales la IA nunca contesta ni se cobra (tampoco el resumen automático: se usa el análisis básico).

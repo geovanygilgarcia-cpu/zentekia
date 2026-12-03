@@ -99,7 +99,7 @@ export default function Equipo({ api, readOnly }) {
                 <div class="card-title">Crear usuario del Contact Center</div>
                 <Field label="Usuario">
                   <div class="row" style="gap:6px;align-items:center;flex-wrap:nowrap">
-                    <input value={nu.username} autocapitalize="none" spellcheck={false} placeholder="erik" style="min-width:0" onInput={(e) => setNu({ ...nu, username: e.target.value.toLowerCase().replace(/\s+/g, '') })} required />
+                    <input value={nu.username} autocapitalize="none" spellcheck={false} placeholder="asesor1" style="min-width:0" onInput={(e) => setNu({ ...nu, username: e.target.value.toLowerCase().replace(/\s+/g, '') })} required />
                     <span class="mono small nowrap">@{dom}</span>
                   </div>
                 </Field>
@@ -107,8 +107,9 @@ export default function Equipo({ api, readOnly }) {
                 <Field label="Contraseña inicial"><input type="text" autocomplete="off" value={nu.password} onInput={(e) => setNu({ ...nu, password: e.target.value })} required /></Field>
                 <Field label="Rol">
                   <select value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })}>
-                    <option value="agent">Agente (bandeja)</option>
+                    <option value="agent">Asesor (bandeja)</option>
                     <option value="supervisor">Supervisor</option>
+                    <option value="editor">Administrador (no ocupa licencia)</option>
                   </select>
                 </Field>
                 <p class="small muted" style="margin:8px 0 0">Entra al Contact Center con <b>{(nu.username || 'usuario') + '@' + dom}</b> y esta contraseña. No necesita correo; si la olvida, cámbiala desde la tabla.</p>
@@ -117,7 +118,7 @@ export default function Equipo({ api, readOnly }) {
               </form>
             )}
             {data.products?.cc && !dom && (
-              <div class="info" style="margin-bottom:16px">Para crear usuarios como <b>agente@tucontactcenter</b> sin correo, pídele a Zentekia que le ponga nombre a tu Contact Center.</div>
+              <div class="info" style="margin-bottom:16px">Los usuarios de cada Contact Center (<b>asesor1@nombre</b>) se crean dentro del Contact Center, en «Equipo y licencias».</div>
             )}
             <form class="card" onSubmit={invite}>
               <div class="card-title">{dom ? 'Invitar por correo' : 'Invitar'}</div>

@@ -34,7 +34,9 @@ import { ChannelRepo } from '../db/channel-repo'
 import { parseJson } from '../db/types'
 import { contactNumber, isWhatsApp, windowOpen, type WaConvRef } from '../channels/outbound'
 import { WaError } from '../channels/whatsapp'
-import { ccConcurrentLimit, ccDisplayName, productsOf } from '../lib/products'
+import { productsOf } from '../lib/products'
+import { ContactCenterRepo, publicCc } from '../db/cc-repo'
+import { currentCc } from '../lib/cc'
 
 const INBOX_ROLES = ['owner', 'editor', 'supervisor', 'agent'] as const
 const VIEWS: InboxView[] = ['mine', 'unassigned', 'waiting', 'ai', 'all', 'closed']
@@ -45,7 +47,10 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
   // La bandeja es el producto Contact Center: sin él no hay nada aquí
   if (!auth) fail(401, 'unauthenticated', 'Tu sesión terminó. Vuelve a entrar.')
   if (!productsOf(tenant).cc) fail(403, 'no_product', 'Tu cuenta no tiene el Contact Center. Pídelo a Zentekia.')
-  const inbox = new InboxRepo(env.DB, tenant.id)
+  // Contact Center: el del usuario (asesor1@nieves solo ve el suyo) o el que eligió el dueño del cliente (X-CC)
+  const cc = await currentCc(env.DB, tenant, auth!.session.impersonator_id ? { cc_id: null } : auth!.user, request, url)
+  const ccRepo = new ContactCenterRepo(env.DB)
+  const inbox = new InboxRepo(env.DB, tenant.id, cc?.id ?? null)
   const platform = new PlatformRepo(env.DB)
   const any = () => guard(request, env, auth, { roles: [...INBOX_ROLES] })
   const admin = () => guard(request, env, auth, { roles: ['owner', 'editor'] })
@@ -56,6 +61,7 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
   /** Colas que limitan lo que ve la persona (null = ve todo) */
   const scope = async (c: AuthContext) => (isLead(c) ? null : await inbox.queuesOf(c.user.id))
   const canView = async (c: AuthContext, conv: InboxConversation) => {
+    if (!(await inbox.inScope(conv))) return false
     const q = await scope(c)
     return !q || conv.assignee_user_id === c.user.id || !conv.queue_id || q.includes(conv.queue_id)
   }
@@ -74,6 +80,11 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
       if (e instanceof InboxError) fail(e.status, e.code, e.message)
       throw e
     }
+  }
+  /** Una conversación solo se asigna a alguien de su Contact Center (o al dueño del cliente) */
+  const sameCcUser = async (conv: InboxConversation, userId: string) => {
+    const [convCc, u] = await Promise.all([inbox.ccOfConversation(conv.id), new TenantRepo(env.DB, tenant.id).user(userId)])
+    if (!u || (u.cc_id && u.cc_id !== convCc)) fail(400, 'user', 'Esa persona no pertenece al Contact Center de esta conversación.')
   }
   let p: Record<string, string> | null
 
@@ -96,12 +107,19 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     const c = any()
     const [presence, queues, members, team, quick, loads] = await Promise.all([inbox.presence(), inbox.queues(), inbox.members(), inbox.team(), inbox.quickReplies(), inbox.loads()])
     const mine = presence.find((x) => x.user_id === c.user.id)
-    const agents = (await new TenantRepo(env.DB, tenant.id).listAgents()).map((a) => ({ id: a.id, name: a.name }))
+    const agents = (await new TenantRepo(env.DB, tenant.id).listAgents()).filter((a) => !cc || a.cc_id === cc.id).map((a) => ({ id: a.id, name: a.name }))
     const pr = productsOf(tenant)
+    const online = presence.filter((x) => x.status === 'online' && team.some((u) => u.id === x.user_id)).length
+    // El dueño del cliente (sin Contact Center propio) puede cambiar entre todos los suyos
+    const all = auth!.user.cc_id && !auth!.session.impersonator_id ? [] : await ccRepo.list(tenant.id)
     return json({
       ready: inboxReady(env),
       // Contact Center: nombre y usuarios simultáneos (limit null = sin límite)
-      cc: { name: ccDisplayName(tenant), concurrent: { limit: ccConcurrentLimit(tenant), online: presence.filter((x) => x.status === 'online' && team.some((u) => u.id === x.user_id)).length }, enabled: pr.cc },
+      cc: cc
+        ? { id: cc.id, name: cc.label || cc.name, domain: cc.name, ai: Boolean(cc.ai), concurrent: { limit: cc.concurrent, online }, enabled: pr.cc }
+        : { id: null, name: tenant.name, domain: null, ai: false, concurrent: { limit: null, online }, enabled: pr.cc },
+      ccs: all.filter((x) => x.status === 'active').map((x) => publicCc(x)),
+      can_switch_cc: !auth!.user.cc_id || Boolean(auth!.session.impersonator_id),
       me: { id: c.user.id, name: c.user.name, email: c.user.email, role: role(c), lead: isLead(c), read_only: Boolean(c.session.read_only) },
       presence: { status: mine?.status ?? 'offline', max_chats: mine?.max_chats ?? 4 },
       queues: queues.map((q) => ({ id: q.id, name: q.name, members: members.filter((x) => x.queue_id === q.id).map((x) => x.user_id) })),
@@ -260,6 +278,7 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     if (!isLead(c)) fail(403, 'forbidden', 'Solo supervisores y administradores pueden reasignar.')
     const conv = await load(c, p.id!)
     const b = await readJson(request, z.object({ user_id: z.string().max(64) }))
+    await sameCcUser(conv, b.user_id)
     await wrap(() => assignTo(env, tenant.id, conv.id, b.user_id, c.user.id))
     await audit(c, 'inbox.assigned', { conversation_id: conv.id, user_id: b.user_id })
     return json({ ok: true })
@@ -271,8 +290,11 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     const conv = await load(c, p.id!)
     if (!isLead(c) && conv.assignee_user_id !== c.user.id) fail(403, 'forbidden', 'Solo puedes transferir las conversaciones que atiendes.')
     const b = await readJson(request, z.object({ queue_id: z.string().max(64).nullable().optional(), user_id: z.string().max(64).optional() }))
-    if (b.user_id) await wrap(() => assignTo(env, tenant.id, conv.id, b.user_id!, c.user.id))
-    else await wrap(() => transferToQueue(env, tenant.id, conv.id, b.queue_id ?? null, c.user.id))
+    if (b.user_id) {
+      await sameCcUser(conv, b.user_id)
+      await wrap(() => assignTo(env, tenant.id, conv.id, b.user_id!, c.user.id))
+    } else if (b.queue_id && !(await inbox.queue(b.queue_id))) fail(404, 'not_found', 'Cola no encontrada.')
+    if (!b.user_id) await wrap(() => transferToQueue(env, tenant.id, conv.id, b.queue_id ?? null, c.user.id))
     await audit(c, 'inbox.transferred', { conversation_id: conv.id, queue_id: b.queue_id ?? null, user_id: b.user_id ?? null })
     return json({ ok: true })
   }
@@ -301,7 +323,9 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     const c = any()
     const b = await readJson(request, z.object({ status: z.enum(['online', 'away', 'offline']).optional(), max_chats: z.number().int().min(1).max(20).optional() }))
     // Límite de usuarios simultáneos del Contact Center: solo cuenta a quien se pone «En línea»
-    const limit = ccConcurrentLimit(tenant)
+    // cuenta solo a las personas de SU Contact Center (el dueño del cliente no tiene límite)
+    const own = auth!.user.cc_id ? await ccRepo.byId(tenant.id, auth!.user.cc_id) : null
+    const limit = own?.concurrent ?? null
     if (b.status === 'online' && limit != null) {
       if (!(await inbox.goOnlineIfRoom(c.user.id, limit)))
         fail(409, 'concurrent_limit', `Ya hay ${limit} de ${limit} personas en línea, el máximo de usuarios simultáneos. Espera a que alguien se desconecte o pide a tu administrador que amplíe el límite.`)

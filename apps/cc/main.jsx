@@ -55,7 +55,32 @@ function ContactCenter({ me, logout, reloadMe }) {
   const [error, setError] = useState(null)
   const role = me.impersonating ? 'owner' : me.user.role
   const readOnly = Boolean(me.read_only)
-  const loadBoot = () => api.get('inbox/bootstrap').then(setBoot).catch((e) => setError(e.message))
+  const ccKey = `zk_cc_${root.dataset.slug}`
+  const loadBoot = () =>
+    api
+      .get('inbox/bootstrap')
+      .then((b) => {
+        // El dueño del cliente trabaja sobre un Contact Center a la vez (el último que eligió o el primero)
+        if (b.can_switch_cc && b.ccs.length && !b.cc.id) {
+          let want = null
+          try {
+            want = localStorage.getItem(ccKey)
+          } catch {}
+          const pick = b.ccs.find((x) => x.id === want) || b.ccs[0]
+          api.setHeader('X-CC', pick.id)
+          return api.get('inbox/bootstrap').then(setBoot)
+        }
+        setBoot(b)
+      })
+      .catch((e) => setError(e.message))
+  const switchCc = (id) => {
+    try {
+      localStorage.setItem(ccKey, id)
+    } catch {}
+    api.setHeader('X-CC', id)
+    setBoot(null)
+    api.get('inbox/bootstrap').then(setBoot).catch((e) => setError(e.message))
+  }
   useEffect(() => {
     loadBoot()
     const onHash = () => setR(parseHash())
@@ -79,8 +104,8 @@ function ContactCenter({ me, logout, reloadMe }) {
         <InboxConfig api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
       </>
     )
-  else if (s.id === 'canales') view = <Canales {...props} channelId={r.a} tab={r.b} />
-  else if (s.id === 'equipo') view = <Equipo {...props} />
+  else if (s.id === 'canales') view = <Canales key={boot.cc.id} {...props} cc={boot.cc} channelId={r.a} tab={r.b} />
+  else if (s.id === 'equipo') view = <Equipo key={boot.cc.id} {...props} />
   else if (s.id === 'seguridad') view = <Seguridad {...props} />
   else view = <MiCuenta {...props} />
 
@@ -90,7 +115,17 @@ function ContactCenter({ me, logout, reloadMe }) {
       <div class={'app cc-app' + (s.id === 'bandeja' ? ' cc-full' : '')}>
         <aside class="side">
           <div class="brand">zentekia<b>.</b><small>CONTACT CENTER</small></div>
-          <div class="host">{root.dataset.tenant}</div>
+          {boot.can_switch_cc && boot.ccs.length > 1 ? (
+            <label class="cc-switch">
+              <span class="sr-only">Contact Center</span>
+              <select value={boot.cc.id || ''} onChange={(e) => switchCc(e.target.value)} aria-label="Contact Center">
+                {boot.ccs.map((x) => <option key={x.id} value={x.id}>{x.display_name}{x.ai ? ' · con IA' : ''}</option>)}
+              </select>
+            </label>
+          ) : (
+            <div class="host">{boot.cc.name}{boot.cc.ai ? ' · con IA' : ''}</div>
+          )}
+          {boot.cc.domain && <div class="small muted mono" style="padding:0 18px;margin-top:-4px">@{boot.cc.domain}</div>}
           <div class="side-acct">
             <ThemeToggle />
             <UserMenu variant="icon" user={me.user} roleLabel={roleLabel} onLogout={logout} onAccount={() => go('cuenta')} />

@@ -20,3 +20,14 @@
   .cc-full .main { padding: 16px; }
   .cc-full .ib { height: calc(100vh - 150px); }
 }
+
+/* página de prueba del canal */
+.cc-demo-qr{width:150px;max-width:100%;background:#fff;border-radius:12px;padding:6px;border:1px solid var(--line)}
+.cc-demo-qr .qr{display:block;width:100%;height:auto}
+
+/* selector de Contact Center (dueño del cliente) */
+.cc-switch{display:block;padding:0 14px;margin:2px 0 6px}
+.cc-switch select{width:100%;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card,transparent);color:var(--ink);font:inherit;font-weight:600}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.cc-tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.cc-tag.ai{border-color:rgba(47,107,255,.5);color:#5b8cff}

@@ -33,6 +33,8 @@ import { InboxRepo } from '../db/inbox-repo'
 import { ChannelRepo } from '../db/channel-repo'
 import { contactCenterOn, onAgentGone } from '../inbox/core'
 import { CC_USER_RE, ccLogin, isLicensedRole, productsOf } from '../lib/products'
+import { ContactCenterRepo, publicCc } from '../db/cc-repo'
+import { currentCc } from '../lib/cc'
 
 const hex = z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'color en formato #RRGGBB')
 
@@ -195,6 +197,21 @@ export async function portalRoutes(env: Env, request: Request, url: URL, tenant:
     else if ((p = match('widget/:id', sub) || match('widget/:id/logo', sub))) target = (await repo.widgets()).find((x) => x.id === p!.id)?.agent_id ?? null
     else if ((p = match('kb/:id', sub) || match('kb/:id/reprocess', sub))) target = (await repo.source(p.id!))?.agent_id ?? null
     if (target && target !== 'request' && (await isGuide(target))) fail(403, 'guide_locked', GUIDE_LOCKED)
+  }
+
+  // Usuarios de un Contact Center (asesor1@nieves, admin@nieves): solo su equipo, sus canales y su cuenta.
+  // Nada de agentes virtuales, consumo, API keys ni otros Contact Centers del cliente.
+  const myCc = ctx && !ctx.session.impersonator_id ? ctx.user.cc_id ?? null : null
+  if (myCc) {
+    if (!/^(team(\/[^/]+(\/password)?|\/agents|\/invite)?|security|widget(\/[^/]+(\/logo)?)?|agents\/[^/]+|install\/verify)$/.test(sub))
+      fail(403, 'cc_only', 'Tu usuario es de un Contact Center: aquí solo administras tu equipo y tus canales.')
+    let agentId: string | null = null
+    if (sub === 'widget') agentId = url.searchParams.get('agent')
+    else if ((p = match('agents/:id', sub))) agentId = p.id!
+    else if ((p = match('widget/:id', sub) || match('widget/:id/logo', sub))) agentId = (await repo.widgets()).find((x) => x.id === p!.id)?.agent_id ?? '-'
+    if (agentId && (await repo.agent(agentId))?.cc_id !== myCc) fail(404, 'not_found', 'Canal no encontrado.')
+    // Seguridad (dominios del widget) es de todo el cliente: solo la ve; la cambia el dueño
+    if (sub === 'security' && m !== 'GET') fail(403, 'cc_only', 'Los dominios autorizados los cambia el dueño de la cuenta.')
   }
 
   /* ---------- resumen ---------- */
@@ -999,55 +1016,65 @@ export async function portalRoutes(env: Env, request: Request, url: URL, tenant:
   }
 
   /* ---------- equipo ---------- */
-  // Licencias del contact center: cada agente o supervisor (activo o invitado) ocupa una
+  // Contact Center del que se habla (v12): el del usuario, o el elegido en /cc/ por el dueño del cliente (X-CC)
+  const ccRepo = new ContactCenterRepo(env.DB)
+  const chosenCc = ctx ? await currentCc(env.DB, tenant, ctx.session.impersonator_id ? { cc_id: null } : ctx.user, request, url) : null
+  // Sin elegir (p. ej. desde el portal de agentes virtuales): altas de asesores van al Contact Center principal
+  const primaryCc = async () => chosenCc ?? (await ccRepo.list(tenant.id)).find((x) => x.status === 'active') ?? null
+  const cc = chosenCc
+  // Licencias: cada Contact Center tiene las suyas; cada asesor o supervisor (activo o invitado) ocupa una
   const seatInfo = async () => {
     const pr = productsOf(tenant)
+    if (cc) return { enabled: true, total: cc.seats, used: await ccRepo.seatsUsed(tenant.id, cc.id) }
+    const all = await ccRepo.list(tenant.id)
     const used = (await repo.users()).filter((x) => isLicensedRole(x.role)).length
-    return { enabled: pr.cc, total: pr.cc_seats, used }
+    return { enabled: pr.cc, total: all.reduce((a, c) => a + c.seats, 0), used }
   }
   const needSeat = async (role: string, currentRole?: string) => {
     if (!isLicensedRole(role) || (currentRole && isLicensedRole(currentRole))) return
-    const s = await seatInfo()
-    if (!s.enabled) fail(400, 'no_product', 'Los agentes y supervisores son del Contact Center, que no está activo en tu cuenta. Pídelo a Zentekia.')
-    if (s.used >= s.total) fail(400, 'no_seats', `Ya usas tus ${s.total} licencias de agente. Pide más a Zentekia o quita el acceso a alguien.`)
+    const target = await primaryCc()
+    if (!target) fail(400, 'no_product', 'Los asesores y supervisores son del Contact Center, que no está activo en tu cuenta. Pídelo a Zentekia.')
+    const used = await ccRepo.seatsUsed(tenant.id, target!.id)
+    if (used >= target!.seats) fail(400, 'no_seats', `Ya usas las ${target!.seats} licencias de ${target!.name}. Pide más a Zentekia o quita el acceso a alguien.`)
   }
+  /** ¿Puede quien pregunta administrar a esta persona? (un admin de Contact Center solo a los suyos) */
+  const sameCc = (u: { cc_id?: string | null }) => !ctx!.user.cc_id || ctx!.user.cc_id === (u.cc_id ?? null)
   if (sub === 'team' && m === 'GET') {
     owner()
-    // cc_domain: con él, agentes y supervisores entran como usuario@cc_domain (sin correo)
-    return json({ users: await repo.users(), me: ctx!.user.id, seats: await seatInfo(), products: productsOf(tenant), cc_domain: productsOf(tenant).cc ? productsOf(tenant).cc_name : null })
+    const users = (await repo.users()).filter((u) => (cc ? u.cc_id === cc.id : sameCc(u)))
+    // cc_domain: con él, asesores y supervisores entran como usuario@cc_domain (sin correo)
+    return json({ users, me: ctx!.user.id, seats: await seatInfo(), products: productsOf(tenant), cc_domain: cc?.name ?? null, cc: cc ? publicCc(cc) : null })
   }
-  // Contact Center: el owner crea agentes o supervisores con usuario y contraseña (entran como erik@helados, sin correo)
+  // El administrador crea asesores, supervisores o administradores del Contact Center con usuario y contraseña
   if (sub === 'team/agents' && m === 'POST') {
     owner()
-    const pr = productsOf(tenant)
-    if (!pr.cc) fail(400, 'no_product', 'Tu cuenta no tiene el Contact Center. Pídelo a Zentekia.')
-    if (!pr.cc_name) fail(400, 'no_cc_name', 'Tu Contact Center todavía no tiene nombre. Pídele a Zentekia que se lo ponga para crear usuarios como agente@nombre.')
+    const cc = await primaryCc()
+    if (!cc) fail(400, 'no_product', 'Tu cuenta no tiene Contact Center. Pídelo a Zentekia.')
     const b = await readJson(
       request,
       z.object({
-        username: z.string().trim().toLowerCase().refine((s) => CC_USER_RE.test(s), 'usa minúsculas, números, punto, guion o guion bajo (p. ej. erik o ana.lopez)'),
+        username: z.string().trim().toLowerCase().refine((s) => CC_USER_RE.test(s), 'usa minúsculas, números, punto, guion o guion bajo (p. ej. asesor1 o ana.lopez)'),
         name: z.string().trim().max(120).optional(),
         password: z.string().max(200),
-        role: z.enum(['agent', 'supervisor']),
+        role: z.enum(['agent', 'supervisor', 'editor']),
       }),
     )
     const pol = passwordPolicy(b.password)
     if (pol) fail(400, 'weak_password', pol)
-    const login = ccLogin(b.username, pr.cc_name!)
+    const login = ccLogin(b.username, cc!.name)
     if (await repo.userByEmail(login)) fail(400, 'exists', `Ya existe el usuario ${login}.`)
     await needSeat(b.role)
     const id = crypto.randomUUID()
-    await repo.createUser({ id, email: login, name: b.name || null, role: b.role })
+    await repo.createUser({ id, email: login, name: b.name || null, role: b.role, cc_id: cc!.id })
     await platform.setPassword(id, await hashPassword(b.password))
-    await audit('team.user_created', { login, role: b.role })
+    await audit('team.user_created', { login, role: b.role, cc: cc!.name })
     return json({ id, login })
   }
-  // Cambiar la contraseña de un usuario@nombre (no tienen correo para recuperarla) y cerrar sus sesiones
+  // Cambiar la contraseña de un usuario@contactcenter (no tienen correo para recuperarla) y cerrar sus sesiones
   if ((p = match('team/:id/password', sub)) && m === 'POST') {
     owner()
     const u = await repo.user(p.id!)
-    const cc = productsOf(tenant).cc_name
-    if (!u || !cc || !u.email.endsWith(`@${cc}`)) fail(404, 'not_found', 'Solo puedes cambiar la contraseña de los usuarios del Contact Center (usuario@nombre).')
+    if (!u || !u.cc_id || !sameCc(u) || (cc && u.cc_id !== cc.id)) fail(404, 'not_found', 'Solo puedes cambiar la contraseña de los usuarios de tu Contact Center.')
     const b = await readJson(request, z.object({ password: z.string().max(200) }))
     const pol = passwordPolicy(b.password)
     if (pol) fail(400, 'weak_password', pol)
@@ -1059,29 +1086,39 @@ export async function portalRoutes(env: Env, request: Request, url: URL, tenant:
   if (sub === 'team/invite' && m === 'POST') {
     owner()
     const b = await readJson(request, z.object({ email: z.string().trim().toLowerCase().email().max(200), role: z.enum(TEAM_ROLES) }))
-    const ccDomain = productsOf(tenant).cc_name
-    if (ccDomain && b.email.endsWith(`@${ccDomain}`)) fail(400, 'cc_login', `Los usuarios @${ccDomain} se crean con «Crear usuario del Contact Center», no por invitación.`)
+    const domain = b.email.split('@')[1] || ''
+    if (await ccRepo.byName(domain)) fail(400, 'cc_login', `Los usuarios @${domain} se crean con «Crear usuario del Contact Center», no por invitación.`)
+    if (ctx!.user.cc_id && b.role === 'owner') fail(403, 'forbidden', 'Solo el dueño del cliente puede invitar a otro dueño.')
     let u = await repo.userByEmail(b.email)
     if (u && u.status === 'active') fail(400, 'exists', 'Esa persona ya tiene acceso.')
     await needSeat(b.role, u?.role)
     if (!u) {
       const id = crypto.randomUUID()
-      await repo.createUser({ id, email: b.email, name: null, role: b.role })
+      // asesores y supervisores pertenecen a un Contact Center; los administradores del cliente, a todos
+      const ucc = isLicensedRole(b.role) || cc ? (await primaryCc())?.id ?? null : null
+      await repo.createUser({ id, email: b.email, name: null, role: b.role, cc_id: ucc })
       u = await repo.user(id)
     }
-    const inv = await createInvite(env, url, tenant, u!.id, b.email, isLicensedRole(b.role) || !productsOf(tenant).va ? 'cc' : 'portal')
+    const inv = await createInvite(env, url, tenant, u!.id, b.email, isLicensedRole(b.role) || cc || !productsOf(tenant).va ? 'cc' : 'portal')
     await audit('team.invited', { email: b.email, role: b.role })
     return json({ link: inv.link, emailed: inv.emailed })
   }
   if ((p = match('team/:id', sub))) {
     owner()
     const u = await repo.user(p.id!)
-    if (!u) fail(404, 'not_found', 'Usuario no encontrado.')
+    if (!u || !sameCc(u)) fail(404, 'not_found', 'Usuario no encontrado.')
     if (u!.id === ctx!.user.id) fail(400, 'self', 'No puedes cambiar tu propio acceso.')
-    if (u!.role === 'owner' && u!.status === 'active' && (await repo.ownerCount()) <= 1) fail(400, 'last_owner', 'Debe quedar al menos un owner.')
+    if (u!.role === 'owner' && !u!.cc_id && u!.status === 'active' && (await repo.ownerCount()) <= 1) fail(400, 'last_owner', 'Debe quedar al menos un owner.')
     if (m === 'PUT') {
       const b = await readJson(request, z.object({ role: z.enum(TEAM_ROLES) }))
-      await needSeat(b.role, u!.role)
+      if (ctx!.user.cc_id && b.role === 'owner') fail(403, 'forbidden', 'Solo el dueño del cliente puede nombrar dueños.')
+      if (isLicensedRole(b.role) && !isLicensedRole(u!.role)) {
+        // la licencia se cuenta en el Contact Center de la persona
+        const ucc = u!.cc_id ? await ccRepo.byId(tenant.id, u!.cc_id) : await primaryCc()
+        if (!ucc) fail(400, 'no_product', 'Los asesores y supervisores son del Contact Center, que no está activo en tu cuenta.')
+        if ((await ccRepo.seatsUsed(tenant.id, ucc!.id)) >= ucc!.seats) fail(400, 'no_seats', `Ya usas las ${ucc!.seats} licencias de ${ucc!.name}.`)
+        if (!u!.cc_id) await repo.setUserCc(u!.id, ucc!.id)
+      }
       await repo.setUserRole(u!.id, b.role)
       await audit('team.role_changed', { user_id: u!.id, role: b.role })
       return json({ ok: true })

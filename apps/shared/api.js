@@ -2,8 +2,10 @@
 export function createApi(base) {
   let csrf = null
   let onUnauth = null
+  // encabezados fijos (p. ej. X-CC: Contact Center elegido por el dueño del cliente)
+  const extra = {}
   async function req(method, path, body) {
-    const headers = {}
+    const headers = { ...extra }
     const isForm = typeof FormData !== 'undefined' && body instanceof FormData
     if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
     if (method !== 'GET' && csrf) headers['X-CSRF'] = csrf
@@ -28,6 +30,7 @@ export function createApi(base) {
     put: (p, b) => req('PUT', p, b ?? {}),
     del: (p) => req('DELETE', p),
     setCsrf: (c) => (csrf = c),
+    setHeader: (k, v) => (v == null ? delete extra[k] : (extra[k] = v)),
     onUnauthorized: (fn) => (onUnauth = fn),
   }
 }

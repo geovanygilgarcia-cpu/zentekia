@@ -4,6 +4,9 @@
 import { z } from 'zod'
 import type { Env } from '../env'
 import { guard, loadSession } from '../auth/session'
+import { hashPassword, passwordPolicy } from '../auth/crypto'
+import { ContactCenterRepo, publicCc } from '../db/cc-repo'
+import { createCcChannel } from '../lib/provision'
 import { PlatformRepo } from '../db/platform-repo'
 import { TenantRepo } from '../db/tenant-repo'
 import { InboxRepo } from '../db/inbox-repo'
@@ -15,7 +18,7 @@ import { clientIp, fail, json, randomToken, readJson, sha256Hex } from '../lib/h
 import { portalHostLabel, portalUrl } from '../lib/hosts'
 import { createInvite, provisionTenant } from '../lib/provision'
 import { match, toCsv } from '../lib/router'
-import { CC_NAME_MAX, CC_NAME_RE, DEFAULT_SEAT_PRICE_MICRO, isLicensedRole, productsOf, type Products } from '../lib/products'
+import { CC_NAME_MAX, CC_NAME_RE, CC_USER_RE, ccLogin, DEFAULT_SEAT_PRICE_MICRO, isLicensedRole, productsOf, type Products } from '../lib/products'
 
 const usd = z.number().min(0).max(1_000_000)
 const toMicro = (n: number) => Math.round(n * 1_000_000)
@@ -45,6 +48,19 @@ const productsSchema = z.object({
     .optional(),
   // personas «En línea» a la vez; null = sin límite aparte de las licencias
   cc_concurrent: z.number().int().min(1).max(10_000).nullable().optional(),
+  // primer Contact Center con IA (la IA contesta primero y pasa a un asesor)
+  cc_ai: z.boolean().optional(),
+})
+/** Alta o edición de un Contact Center (v12: un cliente puede tener varios; se cobra cada uno) */
+const ccName = z.string().trim().toLowerCase().max(CC_NAME_MAX).refine((s) => CC_NAME_RE.test(s), 'minúsculas, números y guiones, sin espacios (p. ej. nieves)')
+const ccSchema = z.object({
+  name: ccName,
+  label: z.string().trim().max(80).nullable().optional(),
+  ai: z.boolean().default(false),
+  seats: z.number().int().min(0).max(10_000),
+  seat_price_usd: usd.nullable().optional(),
+  concurrent: z.number().int().min(1).max(10_000).nullable().optional(),
+  status: z.enum(['active', 'disabled']).optional(),
 })
 const toProducts = (p: z.infer<typeof productsSchema>): Products => ({
   va: p.va,
@@ -60,12 +76,10 @@ function checkProducts(p: z.infer<typeof productsSchema>) {
   if (p.cc && p.cc_concurrent != null && p.cc_concurrent > p.cc_seats)
     fail(400, 'concurrent', `Los usuarios simultáneos (${p.cc_concurrent}) no pueden ser más que las licencias (${p.cc_seats}).`)
 }
-/** El nombre del Contact Center es el dominio de los usuarios: no se puede repetir entre clientes */
-async function checkCcName(platform: PlatformRepo, p: z.infer<typeof productsSchema>, tenantId = '') {
-  const name = p.cc ? p.cc_name || '' : ''
-  if (!name) return
-  const other = await platform.tenantByCcName(name, tenantId)
-  if (other) fail(400, 'cc_name_taken', `El nombre «${name}» ya lo usa otro Contact Center. Elige otro.`)
+/** El nombre del Contact Center es el dominio de los usuarios: no se puede repetir en toda la plataforma */
+async function checkCcName(db: D1Database, name: string, exceptId = '') {
+  const other = await new ContactCenterRepo(db).byName(name)
+  if (other && other.id !== exceptId) fail(400, 'cc_name_taken', `El nombre «${name}» ya lo usa otro Contact Center. Elige otro.`)
 }
 
 export async function adminRoutes(env: Env, request: Request, url: URL, sub: string): Promise<Response> {
@@ -103,7 +117,10 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
       z.object({
         name: z.string().trim().min(2).max(100),
         slug: slugSchema,
-        owner_email: z.string().trim().toLowerCase().email().max(200),
+        // el owner entra con su correo (invitación) o, con Contact Center con nombre, como admin@helados con contraseña
+        owner_email: z.string().trim().toLowerCase().email().max(200).optional(),
+        owner_username: z.string().trim().toLowerCase().max(32).optional(),
+        owner_password: z.string().max(200).optional(),
         plan_id: z.enum(['basico', 'pro', 'enterprise']).default('basico'),
         monthly_limit_usd: usd,
         limit_behavior: z.enum(['block', 'allow']).default('block'),
@@ -114,27 +131,52 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
     )
     if (b.products) {
       checkProducts(b.products)
-      await checkCcName(platform, b.products)
+      if (b.products.cc && !b.products.cc_name) fail(400, 'no_cc_name', 'Ponle nombre al Contact Center (p. ej. nieves): es el dominio de sus usuarios.')
+      if (b.products.cc) await checkCcName(env.DB, b.products.cc_name!)
     }
     if (await platform.tenantBySlug(b.slug)) fail(400, 'slug_taken', 'Ese slug ya está en uso.')
+    let ownerEmail = b.owner_email || ''
+    let ownerPasswordHash: string | undefined
+    if (b.owner_username) {
+      const cc = b.products?.cc ? b.products.cc_name || '' : ''
+      if (!cc) fail(400, 'no_cc_name', 'Para que el administrador entre como usuario@nombre, activa el Contact Center y ponle nombre.')
+      if (!CC_USER_RE.test(b.owner_username)) fail(400, 'owner_username', 'Usuario: minúsculas, números, punto, guion o guion bajo (p. ej. admin).')
+      const pol = passwordPolicy(b.owner_password || '')
+      if (pol) fail(400, 'weak_password', pol)
+      ownerEmail = ccLogin(b.owner_username, cc)
+      ownerPasswordHash = await hashPassword(b.owner_password!)
+    } else if (!ownerEmail) fail(400, 'owner', 'Escribe el correo del owner o su usuario del Contact Center.')
     const { tenant, invite } = await provisionTenant(env, url, {
       name: b.name,
       slug: b.slug,
-      ownerEmail: b.owner_email,
+      ownerEmail,
+      ownerPasswordHash,
       planId: b.plan_id,
       monthlyLimitMicro: toMicro(b.monthly_limit_usd),
       limitBehavior: b.limit_behavior,
       enabledModels: b.enabled_models,
       importPrakticall: b.import_prakticall,
       products: b.products ? toProducts(b.products) : undefined,
+      firstCc: b.products?.cc
+        ? { name: b.products.cc_name!, label: null, ai: b.products.cc_ai ? 1 : 0, seats: b.products.cc_seats, seat_price_micro: b.products.cc_seat_price_usd == null ? null : toMicro(b.products.cc_seat_price_usd), concurrent: b.products.cc_concurrent ?? null }
+        : undefined,
     })
-    await audit('tenant.created', tenant.id, { slug: b.slug, plan: b.plan_id, limit_usd: b.monthly_limit_usd, owner: b.owner_email })
-    return json({ id: tenant.id, invite_link: invite.link, emailed: invite.emailed, portal_url: portalUrl(env, url, b.slug) })
+    await audit('tenant.created', tenant.id, { slug: b.slug, plan: b.plan_id, limit_usd: b.monthly_limit_usd, owner: ownerEmail })
+    const portal = portalUrl(env, url, b.slug)
+    return json({
+      id: tenant.id,
+      invite_link: invite?.link ?? null,
+      emailed: invite?.emailed ?? false,
+      owner_login: invite ? null : ownerEmail,
+      portal_url: portal,
+      cc_url: b.products?.cc ? `${portal.replace(/\/$/, '')}/cc/` : null,
+    })
   }
   if ((p = match('tenants/:id', sub))) {
     const t = await platform.tenantById(p.id!)
     if (!t) fail(404, 'not_found', 'Cliente no encontrado.')
     const tenant = t!
+    const ccRepo = new ContactCenterRepo(env.DB)
     if (m === 'GET') {
       const repo = new TenantRepo(env.DB, tenant.id)
       const [from, to] = periodRange(periodOf(Date.now()))
@@ -142,6 +184,9 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
       return json({
         tenant: { ...safe, enabled_models: parseJson<string[]>(tenant.enabled_models, []), portal: portalHostLabel(env, url, tenant.slug), products: productsOf(tenant) },
         seats_used: (await repo.users()).filter((u) => isLicensedRole(u.role)).length,
+        contact_centers: await Promise.all(
+          (await ccRepo.list(tenant.id)).map(async (x) => publicCc(x, { seats_used: await ccRepo.seatsUsed(tenant.id, x.id), online: await ccRepo.onlineCount(tenant.id, x.id) })),
+        ),
         cc_online: await new InboxRepo(env.DB, tenant.id).onlineCount(),
         default_seat_price_micro: DEFAULT_SEAT_PRICE_MICRO,
         users: await repo.users(),
@@ -174,16 +219,13 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
           products: productsSchema.optional(),
         }),
       )
-      const oldCc = productsOf(tenant).cc_name
-      const newCc = b.products ? (b.products.cc ? b.products.cc_name || null : null) : oldCc
+      // Productos: aquí solo se prende o apaga «Agentes virtuales». Los Contact Centers se administran aparte
+      // (POST/PUT tenants/:id/contact-centers) y «cc» queda prendido mientras el cliente tenga alguno.
+      let productsJson: string | undefined
       if (b.products) {
-        checkProducts(b.products)
-        await checkCcName(platform, b.products, tenant.id)
-        // quitarle el nombre dejaría sin acceso a quienes entran como usuario@nombre
-        if (oldCc && !newCc && (await platform.ccLoginCount(tenant.id, oldCc)) > 0)
-          fail(400, 'cc_name_in_use', `Hay personas que entran como usuario@${oldCc}. Cambia el nombre en lugar de quitarlo, o quita esos accesos primero.`)
-        const used = (await new TenantRepo(env.DB, tenant.id).users()).filter((u) => isLicensedRole(u.role)).length
-        if (b.products.cc && b.products.cc_seats < used) fail(400, 'seats', `El cliente ya tiene ${used} agentes o supervisores; pon al menos ${used} licencias o quita accesos primero.`)
+        const hasCc = (await ccRepo.list(tenant.id)).some((x) => x.status === 'active')
+        if (!b.products.va && !hasCc) fail(400, 'products', 'Activa al menos un producto: agentes virtuales o da de alta un Contact Center.')
+        productsJson = JSON.stringify({ ...toProducts({ ...b.products, cc: hasCc, cc_seats: 0, cc_name: null, cc_concurrent: null, cc_seat_price_usd: null }) })
       }
       const priceOf = (v: number | null | undefined) => (v === undefined ? undefined : v === null ? null : toMicro(v))
       await platform.updateTenant(tenant.id, {
@@ -198,18 +240,48 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
         price_minute_micro: priceOf(b.price_minute_usd),
         msg_included_in: b.msg_included_in,
         msg_included_out: b.msg_included_out,
-        products_json: b.products ? JSON.stringify(toProducts(b.products)) : undefined,
+        products_json: productsJson,
       })
-      // renombrar el Contact Center también renombra los accesos: erik@viejo → erik@nuevo
-      if (oldCc && newCc && oldCc !== newCc) await platform.renameCcLogins(tenant.id, oldCc, newCc)
       await audit('tenant.updated', tenant.id, b)
       return json({ ok: true })
     }
+  }
+  if ((p = match('tenants/:id/contact-centers/:cc', sub)) && m === 'PUT') {
+    const t = await platform.tenantById(p.id!)
+    if (!t) fail(404, 'not_found', 'Cliente no encontrado.')
+    const ccRepo = new ContactCenterRepo(env.DB)
+    const cc = await ccRepo.byId(t!.id, p.cc!)
+    if (!cc) fail(404, 'not_found', 'Contact Center no encontrado.')
+    const b = await readJson(request, ccSchema.partial())
+    if (b.name && b.name !== cc!.name) await checkCcName(env.DB, b.name, cc!.id)
+    const seats = b.seats ?? cc!.seats
+    const used = await ccRepo.seatsUsed(t!.id, cc!.id)
+    if (seats < used) fail(400, 'seats', `${cc!.name} ya tiene ${used} asesores o supervisores; pon al menos ${used} licencias o quita accesos primero.`)
+    const concurrent = b.concurrent === undefined ? cc!.concurrent : b.concurrent
+    if (concurrent != null && concurrent > seats) fail(400, 'concurrent', `Los usuarios simultáneos (${concurrent}) no pueden ser más que las licencias (${seats}).`)
+    await ccRepo.update(t!.id, cc!.id, {
+      name: b.name,
+      label: b.label === undefined ? undefined : b.label || null,
+      ai: b.ai === undefined ? undefined : b.ai ? 1 : 0,
+      seats: b.seats,
+      seat_price_micro: b.seat_price_usd === undefined ? undefined : b.seat_price_usd == null ? null : toMicro(b.seat_price_usd),
+      concurrent: b.concurrent === undefined ? undefined : (b.concurrent ?? null),
+      status: b.status,
+    })
+    // renombrar el Contact Center renombra los accesos: asesor1@viejo → asesor1@nuevo
+    if (b.name && b.name !== cc!.name) await ccRepo.renameLogins(t!.id, cc!.name, b.name)
+    // el producto Contact Center queda prendido mientras el cliente tenga alguno activo
+    const hasCc = (await ccRepo.list(t!.id)).some((x) => x.status === 'active')
+    const pr = productsOf(t!)
+    if (pr.cc !== hasCc) await platform.updateTenant(t!.id, { products_json: JSON.stringify({ va: pr.va, cc: hasCc }) })
+    await audit('tenant.cc_updated', t!.id, { cc: cc!.name, ...b })
+    return json({ ok: true })
   }
   if ((p = match('tenants/:id/:action', sub)) && m === 'POST') {
     const t = await platform.tenantById(p.id!)
     if (!t) fail(404, 'not_found', 'Cliente no encontrado.')
     const tenant = t!
+    const ccRepo = new ContactCenterRepo(env.DB)
     if (p.action === 'suspend') {
       const b = await readJson(request, z.object({ message: z.string().max(300).optional() }))
       await platform.updateTenant(tenant.id, { status: 'suspended', suspended_message: b.message || tenant.suspended_message || 'El chat no está disponible por el momento.' })
@@ -235,6 +307,58 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
       const inv = await createInvite(env, url, tenant, target!.id, target!.email, productsOf(tenant).va ? 'portal' : 'cc')
       await audit('tenant.invite_sent', tenant.id, { email: target!.email })
       return json({ invite_link: inv.link, emailed: inv.emailed })
+    }
+    // Acceso de administrador con usuario@contactcenter: lo crea (dueño del cliente, que ve todos sus Contact Centers,
+    // o administrador de un solo Contact Center) o, si ya existe, le pone contraseña nueva
+    if (p.action === 'cc-admin') {
+      const b = await readJson(request, z.object({ cc_id: z.string().max(64).optional(), username: z.string().trim().toLowerCase().max(32), password: z.string().max(200), scope: z.enum(['cc', 'tenant']).default('cc') }))
+      const ccs = await ccRepo.list(tenant.id)
+      const cc = b.cc_id ? ccs.find((x) => x.id === b.cc_id) : ccs[0]
+      if (!cc) fail(400, 'no_cc_name', 'Primero da de alta un Contact Center para este cliente.')
+      if (!CC_USER_RE.test(b.username)) fail(400, 'owner_username', 'Usuario: minúsculas, números, punto, guion o guion bajo (p. ej. admin).')
+      const pol = passwordPolicy(b.password)
+      if (pol) fail(400, 'weak_password', pol)
+      const repo = new TenantRepo(env.DB, tenant.id)
+      const login = ccLogin(b.username, cc!.name)
+      let u = await repo.userByEmail(login)
+      if (u && u.role !== 'owner' && u.role !== 'editor') fail(400, 'not_admin', `${login} es ${u.role === 'agent' ? 'asesor' : 'supervisor'}; su contraseña la cambia el administrador del Contact Center.`)
+      const created = !u
+      if (!u) {
+        const id = crypto.randomUUID()
+        await repo.createUser({ id, email: login, name: null, role: 'owner', cc_id: b.scope === 'tenant' ? null : cc!.id })
+        u = await repo.user(id)
+      }
+      await platform.setPassword(u!.id, await hashPassword(b.password))
+      await platform.deleteUserSessions(u!.id)
+      await audit(created ? 'tenant.cc_admin_created' : 'tenant.cc_admin_password', tenant.id, { login })
+      return json({ login, created, cc_url: `${portalUrl(env, url, tenant.slug).replace(/\/$/, '')}/cc/` })
+    }
+    // Nuevo Contact Center para el cliente (solo el superadmin). Nace con un chat web y, opcional, su administrador.
+    if (p.action === 'contact-centers') {
+      const b = await readJson(request, ccSchema.extend({ admin_username: z.string().trim().toLowerCase().max(32).optional(), admin_password: z.string().max(200).optional() }))
+      await checkCcName(env.DB, b.name)
+      if (b.concurrent != null && b.concurrent > b.seats) fail(400, 'concurrent', `Los usuarios simultáneos (${b.concurrent}) no pueden ser más que las licencias (${b.seats}).`)
+      if (b.admin_username) {
+        if (!CC_USER_RE.test(b.admin_username)) fail(400, 'owner_username', 'Usuario: minúsculas, números, punto, guion o guion bajo (p. ej. admin).')
+        const pol = passwordPolicy(b.admin_password || '')
+        if (pol) fail(400, 'weak_password', pol)
+      }
+      const ccId = await ccRepo.create({ tenant_id: tenant.id, name: b.name, label: b.label || null, ai: b.ai ? 1 : 0, seats: b.seats, seat_price_micro: b.seat_price_usd == null ? null : toMicro(b.seat_price_usd), concurrent: b.concurrent ?? null })
+      const cc = (await ccRepo.byId(tenant.id, ccId))!
+      await createCcChannel(env, tenant, cc, 'Chat web', Boolean(b.ai))
+      // el cliente queda con el producto Contact Center prendido
+      const pr = productsOf(tenant)
+      if (!pr.cc) await platform.updateTenant(tenant.id, { products_json: JSON.stringify({ ...pr, cc: true }) })
+      let login: string | null = null
+      if (b.admin_username) {
+        const repo = new TenantRepo(env.DB, tenant.id)
+        login = ccLogin(b.admin_username, cc.name)
+        const id = crypto.randomUUID()
+        await repo.createUser({ id, email: login, name: null, role: 'owner', cc_id: cc.id })
+        await platform.setPassword(id, await hashPassword(b.admin_password!))
+      }
+      await audit('tenant.cc_created', tenant.id, { name: cc.name, ai: b.ai, seats: b.seats, admin: login })
+      return json({ id: ccId, login, cc_url: `${portalUrl(env, url, tenant.slug).replace(/\/$/, '')}/cc/` })
     }
     if (p.action === 'reset-totp') {
       const b = await readJson(request, z.object({ user_id: z.string().max(64) }))
@@ -374,19 +498,19 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
     const [from, to] = periodRange(b.period)
     const rows = await platform.usageReport(from, to)
     // Clientes con contact center: se cobran sus licencias aunque no tengan consumo de IA
-    const ccTenants = (await platform.contactCenterTenants()).filter((t) => productsOf(t).cc)
-    const tenants = [...new Set([...rows.map((r) => r.tenant_id), ...ccTenants.map((t) => t.id)])]
+    const allCcs = await new ContactCenterRepo(env.DB).all()
+    const tenants = [...new Set([...rows.map((r) => r.tenant_id), ...allCcs.map((x) => x.tenant_id)])]
     for (const tid of tenants) {
       const repo = new TenantRepo(env.DB, tid)
       const mine = rows.filter((r) => r.tenant_id === tid)
       const lines: Array<Record<string, unknown>> = []
-      const cct = ccTenants.find((t) => t.id === tid)
       let seatsMicro = 0
-      if (cct) {
-        const pr = productsOf(cct)
-        const price = pr.cc_seat_price_micro ?? DEFAULT_SEAT_PRICE_MICRO
-        seatsMicro = pr.cc_seats * price
-        lines.push({ model: 'Licencias de Contact Center', type: 'seats', seats: pr.cc_seats, unit_price_micro: price, tokens_in: 0, tokens_out: 0, in_per_1m_micro: 0, out_per_1m_micro: 0, cost_micro: seatsMicro })
+      // Cada Contact Center se cobra por separado: licencias × precio (el especial o el general)
+      for (const x of allCcs.filter((y) => y.tenant_id === tid)) {
+        const price = x.seat_price_micro ?? DEFAULT_SEAT_PRICE_MICRO
+        const cost = x.seats * price
+        seatsMicro += cost
+        lines.push({ model: `Contact Center ${x.label || x.name} · licencias`, type: 'seats', cc: x.name, seats: x.seats, unit_price_micro: price, tokens_in: 0, tokens_out: 0, in_per_1m_micro: 0, out_per_1m_micro: 0, cost_micro: cost })
       }
       for (const r of mine) {
         const mo = await platform.model(r.model_id)

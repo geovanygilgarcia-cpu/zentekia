@@ -5,6 +5,7 @@
   Ver lib/hosts.ts para el modo de dominios (rutas en workers.dev o subdominios con BASE_DOMAIN).
 */
 import type { Env } from './env'
+import type { TenantRow } from './db/types'
 import { ensureSchema } from './db/schema'
 import { PlatformRepo } from './db/platform-repo'
 import { TenantRepo } from './db/tenant-repo'
@@ -22,6 +23,7 @@ import { inboxRoutes } from './routes/inbox'
 import { whatsappRoutes } from './routes/whatsapp'
 import { handleWaWebhook } from './channels/process'
 import { ccRoutes } from './routes/cc'
+import { ccLoginApi, ccLoginExchange, ccLoginPage, ccLoginScript } from './routes/cc-login'
 import { ccDisplayName, productsOf } from './lib/products'
 import { asset } from './assets'
 import { FAVICON_B64 } from './favicon'
@@ -81,6 +83,17 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     if (request.method === 'GET') return spaPage(env, url, 'admin', { base: area.kind === 'admin' ? '/v1' : '/admin/v1' })
   }
 
+  // Entrada única del Contact Center (asesor1@nieves): dev.zentekia.com/cc/ o cc.zentekia.com
+  const ccLoginBase = area.kind === 'cclogin' ? '' : area.kind === 'combined' && (path === '/cc' || path.startsWith('/cc/')) ? '/cc' : null
+  if (ccLoginBase !== null) {
+    const r = path.slice(ccLoginBase.length) || '/'
+    if (area.kind === 'combined' && path === '/cc') return Response.redirect(`${url.origin}/cc/`, 302)
+    if (r === '/' && request.method === 'GET') return ccLoginPage(`${ccLoginBase}/v1`)
+    if (r === '/v1/login.js' && request.method === 'GET') return ccLoginScript(`${ccLoginBase}/v1`)
+    if (r === '/v1/login' && request.method === 'POST') return ccLoginApi(env, request, url)
+    return json({ error: { code: 'not_found', message: 'No encontrado.' } }, 404)
+  }
+
   // Portal del cliente
   let slug: string | null = null
   let rest = ''
@@ -108,6 +121,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
         return suspendedPage(tenant.name)
       }
     }
+    // Página de prueba del chat (demos): un «sitio» del cliente con la burbuja ya instalada. El portal siempre es
+    // un dominio permitido del widget, así que funciona sin configurar nada. La llave del widget es pública.
+    if (request.method === 'GET' && rest.startsWith('/prueba/')) return demoPage(env, url, tenant, rest.slice('/prueba/'.length))
     if (rest.startsWith('/v1/auth/')) return authRoutes(env, request, 'portal', tenant, rest.slice('/v1/auth/'.length))
     if (rest.startsWith('/v1/inbox/')) return inboxRoutes(env, request, url, tenant, rest.slice('/v1/inbox/'.length), ctx)
     if (rest.startsWith('/v1/whatsapp/')) return whatsappRoutes(env, request, url, tenant, rest.slice('/v1/whatsapp/'.length))
@@ -115,12 +131,18 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     if (rest.startsWith('/v1/')) return portalRoutes(env, request, url, tenant, rest.slice('/v1/'.length))
     // Contact Center (agentes humanos): otra aplicación, mismo inicio de sesión y misma API
     if (request.method === 'GET' && rest === '/cc') return Response.redirect(`${url.origin}${base}/cc/`, 302)
+    if (request.method === 'GET' && rest === '/cc/entrar') return ccLoginExchange(env, request, url, tenant, base)
     if (request.method === 'GET' && rest.startsWith('/cc/')) {
       if (!productsOf(tenant).cc) return productMissingPage(tenant.name, 'Contact Center')
       return spaPage(env, url, 'cc', { base: `${base}/v1`, slug, tenant: ccDisplayName(tenant), portal: `${base}/` , va: productsOf(tenant).va ? '1' : '' })
     }
     // Cliente solo con Contact Center: el portal de agentes virtuales lleva directo a /cc/
     if (request.method === 'GET' && (rest === '/' || rest === '') && !productsOf(tenant).va) return Response.redirect(`${url.origin}${base}/cc/`, 302)
+    // Usuarios de un Contact Center (asesor1@nieves): su lugar es /cc/, no el portal de agentes virtuales
+    if (request.method === 'GET') {
+      const s = await loadSession(env, request, 'portal', tenant)
+      if (s?.user.cc_id && !s.session.impersonator_id) return Response.redirect(`${url.origin}${base}/cc/`, 302)
+    }
     if (request.method === 'GET') return spaPage(env, url, 'portal', { base: `${base}/v1`, slug, tenant: tenant.name, cc: productsOf(tenant).cc ? `${base}/cc/` : '' })
   }
 
@@ -157,6 +179,50 @@ function spaPage(env: Env, url: URL, app: 'admin' | 'portal' | 'cc', data: Recor
     "frame-ancestors 'none'",
     "base-uri 'none'",
     "form-action 'self'",
+  ].join('; ')
+  return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': csp, 'X-Frame-Options': 'DENY', ...SECURITY_HEADERS } })
+}
+
+/** Página de prueba del chat web de un canal: para enseñar el Contact Center o probarlo desde el celular */
+async function demoPage(env: Env, url: URL, tenant: TenantRow, key: string): Promise<Response> {
+  const w = /^[A-Za-z0-9_-]{8,80}$/.test(key) ? await new PlatformRepo(env.DB).widgetByKey(key) : null
+  if (!w || w.tenant_id !== tenant.id) return new Response('Página de prueba no encontrada', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+  const chat = chatOrigin(env, url)
+  const esc = (s: string) => s.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`)
+  const name = esc(tenant.name)
+  const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${name} · Página de prueba</title><link rel="icon" href="/favicon.ico" sizes="any">
+<style>
+:root{color-scheme:light;--ink:#0f172a;--muted:#5b6578;--line:#e5e8ef;--blue:#2f6bff}
+*{box-sizing:border-box}body{margin:0;font:16px/1.6 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--ink);background:#f6f7fb}
+.bar{background:#0f172a;color:#cbd5e1;font-size:13px;text-align:center;padding:8px 14px}.bar b{color:#fff}
+header{display:flex;align-items:center;justify-content:space-between;max-width:1080px;margin:0 auto;padding:22px 20px}
+.logo{font-weight:800;font-size:20px;letter-spacing:-.02em}.logo span{color:var(--blue)}
+nav a{color:var(--muted);text-decoration:none;margin-left:22px;font-size:15px}
+.hero{max-width:1080px;margin:0 auto;padding:56px 20px 40px;display:grid;grid-template-columns:1.2fr 1fr;gap:40px;align-items:center}
+h1{font-size:clamp(30px,5vw,48px);line-height:1.1;margin:0 0 16px;letter-spacing:-.02em}.lead{color:var(--muted);font-size:18px;margin:0 0 26px}
+.cta{display:inline-block;background:var(--blue);color:#fff;border-radius:999px;padding:12px 22px;font-weight:600;text-decoration:none}
+.card{background:#fff;border:1px solid var(--line);border-radius:20px;padding:26px;box-shadow:0 20px 50px -30px rgba(15,23,42,.35)}
+.card h2{margin:0 0 8px;font-size:18px}.card ol{margin:0;padding-left:20px;color:var(--muted)}.card li{margin:6px 0}
+.grid{max-width:1080px;margin:0 auto;padding:10px 20px 90px;display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.f{background:#fff;border:1px solid var(--line);border-radius:16px;padding:20px}.f b{display:block;margin-bottom:4px}.f p{margin:0;color:var(--muted);font-size:14px}
+@media (max-width:760px){.hero,.grid{grid-template-columns:1fr}nav{display:none}.hero{padding-top:24px}}
+</style></head><body>
+<div class="bar">Página de prueba de <b>${name}</b> · Contact Center por <b>Zentekia</b></div>
+<header><div class="logo">${name}<span>.</span></div><nav><a href="#">Productos</a><a href="#">Sucursales</a><a href="#">Contacto</a></nav></header>
+<section class="hero"><div><h1>Atención en vivo, desde cualquier dispositivo.</h1><p class="lead">Así se ve el chat de ${name} en tu sitio web. Escribe en la burbuja de abajo a la derecha y un asesor te contesta en tiempo real.</p><a class="cta" href="#">Conoce más</a></div>
+<div class="card"><h2>Cómo probarlo</h2><ol><li>Abre la burbuja de chat (abajo a la derecha).</li><li>Escribe tu pregunta.</li><li>Un asesor la recibe en el Contact Center y te contesta aquí mismo.</li></ol></div></section>
+<section class="grid"><div class="f"><b>Respuesta inmediata</b><p>La conversación llega a la bandeja del primer asesor libre.</p></div><div class="f"><b>Sin perder el hilo</b><p>Si cierras la página y vuelves, sigue la misma conversación.</p></div><div class="f"><b>Web y WhatsApp</b><p>Todo llega a la misma bandeja del Contact Center.</p></div></section>
+<script src="${chat}/widget.js" data-key="${esc(key)}" async></script>
+</body></html>`
+  const csp = [
+    "default-src 'none'",
+    `script-src ${chat}`,
+    "style-src 'unsafe-inline'",
+    `img-src 'self' data: ${chat}`,
+    `connect-src ${chat}`,
+    `frame-src ${chat}`,
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
   ].join('; ')
   return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': csp, 'X-Frame-Options': 'DENY', ...SECURITY_HEADERS } })
 }

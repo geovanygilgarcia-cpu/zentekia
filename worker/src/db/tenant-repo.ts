@@ -153,6 +153,11 @@ export class TenantRepo {
     await this.q(`UPDATE agents SET ${sets.join(', ')}, updated_at = ? WHERE tenant_id = ? AND id = ?`, ...vals, Date.now(), this.tenantId, agentId).run()
   }
 
+  /** Canal de un Contact Center (null = asistente del cliente) */
+  async setAgentCc(agentId: string, ccId: string | null) {
+    await this.q('UPDATE agents SET cc_id = ? WHERE tenant_id = ? AND id = ?', ccId, this.tenantId, agentId).run()
+  }
+
   /* ---------- widget ---------- */
   widgets() {
     return this.q('SELECT * FROM widget_configs WHERE tenant_id = ? ORDER BY updated_at', this.tenantId).all<WidgetRow>().then((r) => r.results)
@@ -601,8 +606,8 @@ export class TenantRepo {
 
   /* ---------- equipo ---------- */
   users() {
-    return this.q('SELECT id, email, name, role, status, totp_enabled, created_at, last_login_at FROM users WHERE tenant_id = ? ORDER BY created_at', this.tenantId)
-      .all<Pick<UserRow, 'id' | 'email' | 'name' | 'role' | 'status' | 'totp_enabled' | 'created_at' | 'last_login_at'>>()
+    return this.q('SELECT id, email, name, role, status, totp_enabled, created_at, last_login_at, cc_id FROM users WHERE tenant_id = ? ORDER BY created_at', this.tenantId)
+      .all<Pick<UserRow, 'id' | 'email' | 'name' | 'role' | 'status' | 'totp_enabled' | 'created_at' | 'last_login_at' | 'cc_id'>>()
       .then((r) => r.results)
   }
   user(userId: string) {
@@ -611,8 +616,11 @@ export class TenantRepo {
   userByEmail(email: string) {
     return this.q('SELECT * FROM users WHERE tenant_id = ? AND email = ?', this.tenantId, email).first<UserRow>()
   }
-  async createUser(u: { id: string; email: string; name: string | null; role: TenantRole }) {
-    await this.q("INSERT INTO users (id, tenant_id, email, name, role, status, created_at) VALUES (?, ?, ?, ?, ?, 'invited', ?)", u.id, this.tenantId, u.email, u.name, u.role, Date.now()).run()
+  async createUser(u: { id: string; email: string; name: string | null; role: TenantRole; cc_id?: string | null }) {
+    await this.q("INSERT INTO users (id, tenant_id, email, name, role, status, created_at, cc_id) VALUES (?, ?, ?, ?, ?, 'invited', ?, ?)", u.id, this.tenantId, u.email, u.name, u.role, Date.now(), u.cc_id ?? null).run()
+  }
+  async setUserCc(userId: string, ccId: string | null) {
+    await this.q('UPDATE users SET cc_id = ? WHERE tenant_id = ? AND id = ?', ccId, this.tenantId, userId).run()
   }
   async setUserRole(userId: string, role: TenantRole) {
     await this.q('UPDATE users SET role = ? WHERE tenant_id = ? AND id = ?', role, this.tenantId, userId).run()
