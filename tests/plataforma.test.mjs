@@ -1249,3 +1249,241 @@ test('contact center: varios por cliente, aislados, entrada única y canal con I
   assert.equal(seatLines.find((l) => l.cc === c2).cost_micro, 40_000_000)
   assert.equal(seatLines.find((l) => l.cc === c1).seats, 2)
 })
+
+/* ================= Contact Center v13: operación (mockup de módulos) ================= */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function until(fn, ms = 6000) {
+  const t0 = Date.now()
+  let v
+  while (Date.now() - t0 < ms) {
+    v = await fn()
+    if (v) return v
+    await sleep(150)
+  }
+  return v
+}
+
+test('contact center v13: campañas, tipificación, postllamada, supervisión, reportes, backoffice, calidad, marcador, flujos, roles y acceso', async () => {
+  const slug = `ops-${run}`
+  const pd = `/p/${slug}`
+  const ccName = `ops-${run}`
+  const origin = new URL(BASE).origin
+  const t = await admin.post('/admin/v1/tenants', { name: 'Operación', slug, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: 'ClaveDuenoOps1', products: { va: false, cc: true, cc_seats: 6, cc_name: ccName } })
+  assert.equal(t.status, 200, t.text)
+  const [cc] = await ccsOf(t.json.id)
+  // Zentekia le activa el módulo de IA a este Contact Center (copiloto e IA primero)
+  assert.equal((await admin.put(`/admin/v1/tenants/${t.json.id}/contact-centers/${cc.id}`, { ai: true })).status, 200)
+  const login = async (u, pw) => {
+    const br = new Browser()
+    const r = await br.post(`${pd}/v1/auth/login`, { email: u, password: pw })
+    assert.equal(r.status, 200, `${u}: ${r.text}`)
+    br.csrf = r.json.csrf
+    return { br, state: r.json.state }
+  }
+  const own = (await login(`dueno@${ccName}`, 'ClaveDuenoOps1')).br
+  const me0 = await own.get(`${pd}/v1/cc/me`)
+  assert.equal(me0.status, 200, me0.text)
+  assert.ok(me0.json.perms.includes('campaigns.manage'))
+
+  // ---------- alta masiva ----------
+  const bulk = await own.post(`${pd}/v1/cc/users/bulk`, { rows: [{ username: 'ag1', name: 'Ana', role: 'agent' }, { username: 'ag2', name: 'Luis', role: 'agent' }, { username: 'sup', name: 'Sofía', role: 'supervisor' }, { username: 'bo', name: 'Beto', role: 'backoffice' }, { username: 'Mal Usuario', role: 'agent' }] })
+  assert.equal(bulk.status, 200, bulk.text)
+  assert.equal(bulk.json.created.length, 4)
+  assert.equal(bulk.json.errors.length, 1)
+  const pw = Object.fromEntries(bulk.json.created.map((c) => [c.login.split('@')[0], c.password]))
+  const ag1 = (await login(`ag1@${ccName}`, pw.ag1)).br
+  const ag2 = (await login(`ag2@${ccName}`, pw.ag2)).br
+  const sup = (await login(`sup@${ccName}`, pw.sup)).br
+  const bo = (await login(`bo@${ccName}`, pw.bo)).br
+  const team = (await own.get(`${pd}/v1/cc/access`)).json
+  const uid = (u) => team.users.find((x) => x.email === `${u}@${ccName}`).id
+
+  // ---------- campaña ----------
+  const chs = (await own.get(`${pd}/v1/cc/campaigns`)).json
+  assert.equal(chs.channels.length, 1)
+  const ch = chs.channels[0]
+  const wk = (await own.get(`${pd}/v1/cc/channels`)).json.items[0].widget_key
+  const camp = await own.post(`${pd}/v1/cc/campaigns`, { name: 'Cobranza Q1' })
+  assert.equal(camp.status, 200, camp.text)
+  const base = (await own.get(`${pd}/v1/cc/campaigns/${camp.json.id}`)).json
+  assert.equal(base.status, 'draft')
+  assert.ok(base.config.dispositions.length >= 3, 'la campaña nace con tipificaciones de ejemplo')
+  const cfg = { ...base.config, channel_ids: [ch.id], schedule: { ...base.config.schedule, days: [] }, wrap_sec: 2, form: [{ key: 'monto', label: 'Monto prometido', type: 'number', required: true, options: [] }, { key: 'medio', label: 'Medio de pago', type: 'list', required: false, options: ['Tarjeta', 'Transferencia'] }] }
+  assert.equal((await ag1.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: cfg })).status, 403, 'un agente no configura campañas')
+  const bad = await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: { ...cfg, form: [{ key: 'medio', label: 'Medio', type: 'list', required: false, options: [] }] } })
+  assert.equal(bad.json.error.code, 'config')
+  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: cfg })).status, 200)
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${camp.json.id}/status`, { status: 'active' })).status, 200)
+  // un canal no puede estar en dos campañas activas
+  const c2 = (await own.post(`${pd}/v1/cc/campaigns`, { name: 'Otra' })).json.id
+  await own.put(`${pd}/v1/cc/campaigns/${c2}`, { config: { ...cfg } })
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${c2}/status`, { status: 'active' })).json.error.code, 'config')
+
+  // ---------- agente: estado, atención, tipificación obligatoria y postllamada ----------
+  assert.equal((await ag1.put(`${pd}/v1/cc/state`, { state: 'available' })).status, 200)
+  const v1 = await visitorChat(wk, origin, 'Hola, quiero reprogramar mi pago')
+  assert.equal(v1.done.status, 'human_active', JSON.stringify(v1.done))
+  const work = (await ag1.get(`${pd}/v1/cc/conversations/${v1.conv}/work`)).json
+  assert.equal(work.campaign.name, 'Cobranza Q1')
+  assert.equal(work.campaign.require_disposition, true)
+  assert.equal((await ag1.get(`${pd}/v1/inbox/conversations/${v1.conv}`)).json.campaign.name, 'Cobranza Q1')
+  assert.equal((await ag1.post(`${pd}/v1/inbox/conversations/${v1.conv}/messages`, { type: 'text', text: 'Claro, lo registro.' })).status, 200)
+  const noDisp = await ag1.post(`${pd}/v1/inbox/conversations/${v1.conv}/close`)
+  assert.equal(noDisp.json.error.code, 'disposition_required')
+  assert.equal((await ag1.post(`${pd}/v1/cc/conversations/${v1.conv}/disposition`, { code: 'contacto_efectivo', form: {} })).json.error.code, 'disposition', 'falta el detalle')
+  assert.equal((await ag1.post(`${pd}/v1/cc/conversations/${v1.conv}/disposition`, { code: 'contacto_efectivo/resuelto', form: {} })).json.error.code, 'form', 'falta el monto obligatorio')
+  assert.equal((await ag2.post(`${pd}/v1/cc/conversations/${v1.conv}/disposition`, { code: 'contacto_efectivo/resuelto', form: { monto: '1250' } })).status, 403, 'otro agente no tipifica lo que no atiende')
+  const disp = await ag1.post(`${pd}/v1/cc/conversations/${v1.conv}/disposition`, { code: 'contacto_efectivo/resuelto', form: { monto: '1,250', medio: 'Tarjeta' }, note: 'Promesa al 20', close: true })
+  assert.equal(disp.status, 200, disp.text)
+  assert.equal(disp.json.wrap_sec, 2)
+  assert.equal((await ag1.get(`${pd}/v1/cc/me`)).json.state, 'wrap', 'después de cerrar queda en postllamada')
+  await sleep(2300)
+  // al vencer la postllamada vuelve sola a disponible y recibe la siguiente
+  const v2 = await visitorChat(wk, origin, 'Necesito una aclaración de mi factura')
+  assert.equal(v2.done.status, 'human_active', 'la postllamada no regresó a disponible')
+  assert.equal((await ag1.get(`${pd}/v1/cc/me`)).json.state, 'available')
+
+  // ---------- supervisión en vivo ----------
+  assert.equal((await ag1.get(`${pd}/v1/cc/live`)).status, 403)
+  const live = await sup.get(`${pd}/v1/cc/live?campaign=${camp.json.id}`)
+  assert.equal(live.status, 200, live.text)
+  assert.equal(live.json.kpis.offered, 2)
+  assert.equal(live.json.kpis.answered, 2)
+  const a1 = live.json.agents.find((a) => a.id === uid('ag1'))
+  assert.equal(a1.state, 'available')
+  assert.equal(a1.load, 1)
+  assert.equal((await sup.post(`${pd}/v1/cc/conversations/${v2.conv}/whisper`, { text: 'Ofrécele el plan de pagos' })).status, 200)
+  assert.ok((await ag1.get(`${pd}/v1/inbox/conversations/${v2.conv}`)).json.messages.some((m) => m.kind === 'note' && /plan de pagos/.test(m.content)))
+  assert.equal((await sup.post(`${pd}/v1/cc/agents/${uid('ag2')}/state`, { state: 'break' })).status, 200)
+  assert.equal((await ag2.get(`${pd}/v1/cc/me`)).json.state, 'break')
+  assert.equal((await sup.post(`${pd}/v1/cc/agents/${uid('ag2')}/message`, { text: 'Regresa en 5' })).status, 200)
+
+  // ---------- backoffice ----------
+  const kase = await ag1.post(`${pd}/v1/cc/conversations/${v2.conv}/case`, { subject: 'Aclaración de factura', sla_hours: 6 })
+  assert.equal(kase.status, 200, kase.text)
+  assert.equal(kase.json.number, 1)
+  assert.equal((await ag1.get(`${pd}/v1/cc/cases`)).status, 403, 'un agente no trabaja casos')
+  assert.equal((await bo.get(`${pd}/v1/inbox/conversations?view=all`)).status, 403, 'backoffice no ve la bandeja')
+  assert.equal((await bo.get(`${pd}/v1/inbox/bootstrap`)).status, 200)
+  assert.equal((await bo.put(`${pd}/v1/cc/state`, { state: 'available' })).status, 400)
+  const cases = (await bo.get(`${pd}/v1/cc/cases?status=open`)).json.items
+  assert.equal(cases.length, 1)
+  const kd = (await bo.get(`${pd}/v1/cc/cases/${cases[0].id}`)).json
+  assert.ok(kd.messages.some((m) => /aclaración/i.test(m.content)), 'el caso trae la conversación de origen')
+  assert.equal((await bo.post(`${pd}/v1/cc/cases/${cases[0].id}/comment`, { text: 'Revisando con facturación' })).status, 200)
+  assert.equal((await bo.post(`${pd}/v1/cc/cases/${cases[0].id}/contact`, { via: 'phone', result: 'Sin respuesta' })).status, 200)
+  assert.equal((await bo.put(`${pd}/v1/cc/cases/${cases[0].id}`, { status: 'resolved' })).status, 200)
+  assert.equal((await bo.get(`${pd}/v1/cc/cases?status=open`)).json.items.length, 0)
+
+  // ---------- copiloto (módulo de IA del Contact Center) ----------
+  const sug = await ag1.post(`${pd}/v1/cc/conversations/${v2.conv}/assist`)
+  assert.equal(sug.status, 200, sug.text)
+  assert.ok(sug.json.reply.length > 0)
+  await ag1.post(`${pd}/v1/cc/conversations/${v2.conv}/disposition`, { code: 'volver_a_llamar', form: { monto: '10' }, close: true })
+
+  // ---------- reportes ----------
+  const rep = await sup.get(`${pd}/v1/cc/reports?from=${Date.now() - 3600_000}&campaign=${camp.json.id}&interval=30`)
+  assert.equal(rep.status, 200, rep.text)
+  assert.equal(rep.json.kpis.offered, 2)
+  assert.equal(rep.json.kpis.answered, 2)
+  assert.ok(rep.json.series.length >= 1)
+  const repAg = rep.json.agents.find((a) => a.user_id === uid('ag1'))
+  assert.ok(repAg.states.available > 0 && repAg.states.wrap > 0, `tiempos por estado: ${JSON.stringify(repAg.states)}`)
+  assert.ok(rep.json.dispositions.some((d) => d.code === 'contacto_efectivo/resuelto'))
+  const xl = await sup.get(`${pd}/v1/cc/reports/export?from=${Date.now() - 3600_000}&format=xlsx`)
+  assert.equal(xl.status, 200)
+  assert.match(xl.headers.get('content-type'), /spreadsheetml/)
+  assert.equal((await sup.post(`${pd}/v1/cc/reports/schedules`, { emails: ['jefe@example.com'], frequency: 'daily', campaign_id: camp.json.id })).status, 200)
+
+  // ---------- calidad ----------
+  const form = await sup.post(`${pd}/v1/cc/qa/forms`, { name: 'Cobranza', criteria: [{ key: 'saludo', label: 'Saludo', weight: 20 }, { key: 'solucion', label: 'Resolvió', weight: 80, critical: true }] })
+  assert.equal(form.status, 200, form.text)
+  const sample = (await sup.get(`${pd}/v1/cc/qa/sample?days=1&n=5`)).json.items
+  assert.ok(sample.some((s) => s.id === v1.conv), 'el muestreo no trae la conversación cerrada')
+  const ev = await sup.post(`${pd}/v1/cc/qa/evals`, { form_id: form.json.id, conversation_id: v1.conv, scores: { saludo: 1, solucion: 0.5 }, comment: 'Bien' })
+  assert.equal(ev.json.score, 60)
+  assert.equal((await sup.post(`${pd}/v1/cc/qa/evals`, { form_id: form.json.id, conversation_id: v2.conv, scores: { saludo: 1, solucion: 0 } })).json.score, 0, 'un criterio crítico en 0 deja la evaluación en 0')
+
+  // ---------- marcador: lista, exclusión, siguiente contacto y reintentos ----------
+  assert.equal((await own.post(`${pd}/v1/cc/exclusions`, { phones: ['+52 55 9999 0000'] })).status, 200)
+  const imp = await own.post(`${pd}/v1/cc/campaigns/${camp.json.id}/lists`, { name: 'cartera_enero.csv', rows: [{ name: 'M. Torres', phone: '+52 55 1234 5678', contrato: '8841' }, { name: 'L. Pérez', phone: '5511112222' }, { name: 'Excluido', phone: '5599990000' }, { name: 'Sin datos' }] })
+  assert.equal(imp.status, 200, imp.text)
+  assert.deepEqual([imp.json.total, imp.json.excluded, imp.json.skipped], [3, 1, 1])
+  const n1 = (await ag1.post(`${pd}/v1/cc/dialer/next`, { campaign_id: camp.json.id })).json
+  assert.equal(n1.contact.name, 'M. Torres')
+  assert.equal(n1.contact.data.contrato, '8841')
+  const n1b = (await ag2.post(`${pd}/v1/cc/dialer/next`, { campaign_id: camp.json.id })).json
+  assert.notEqual(n1b.contact.id, n1.contact.id, 'dos agentes no reciben el mismo contacto')
+  const res = await ag1.post(`${pd}/v1/cc/dialer/contacts/${n1.contact.id}/result`, { code: 'no_contacto/no_contesta' })
+  assert.equal(res.json.status, 'pending')
+  assert.ok(res.json.next_at > Date.now() + 60_000, 'el reintento respeta el tiempo mínimo')
+  assert.equal((await ag1.post(`${pd}/v1/cc/dialer/next`, { campaign_id: camp.json.id })).json.contact, null, 'sin contactos disponibles por ahora')
+  assert.equal((await ag2.post(`${pd}/v1/cc/dialer/contacts/${n1b.contact.id}/result`, { code: 'contacto_efectivo/venta', form: {} })).json.error.code, 'form')
+  assert.equal((await ag2.post(`${pd}/v1/cc/dialer/contacts/${n1b.contact.id}/result`, { code: 'contacto_efectivo/venta', form: { monto: 500 } })).json.status, 'done')
+  const stats = (await own.get(`${pd}/v1/cc/campaigns/${camp.json.id}/lists`)).json.stats
+  assert.deepEqual([stats.total, stats.done, stats.excluded, stats.pending], [3, 1, 1, 1])
+
+  // ---------- modo de atención: IA primero ----------
+  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: { ...cfg, modes: { ...cfg.modes, web: 'ai_first' } } })).status, 200)
+  await ag1.put(`${pd}/v1/cc/state`, { state: 'available' })
+  const vAi = await visitorChat(wk, origin, '¿Cuál es mi saldo?')
+  assert.match(vAi.text, /Respuesta simulada/, 'con IA primero contesta la IA')
+  const esc = await chatOn(vAi.token, vAi.conv, 'quiero hablar con una persona')
+  assert.notEqual(esc.done.status, 'ai_active', 'IA primero no pasó a una persona')
+  // regla de seguridad: si la IA falla, la conversación sigue por la cola humana
+  const vFail = await visitorChat(wk, origin, 'SIMULA-FALLA del modelo')
+  assert.ok(['waiting_human', 'human_active'].includes(vFail.done?.status), `la falla de la IA no pasó a la cola: ${JSON.stringify(vFail.events)}`)
+
+  // ---------- flujos ----------
+  const fl = await own.post(`${pd}/v1/cc/flows`, { name: 'Bienvenida ventas' })
+  assert.equal(fl.status, 200, fl.text)
+  const sim = await own.post(`${pd}/v1/cc/flows/${fl.json.id}/test`, { inputs: ['hola', '1', 'no-es-correo', 'ana@example.com'], ai_mode: false })
+  assert.equal(sim.status, 200, sim.text)
+  assert.match(sim.json.steps[0].bot[0], /1\. Ventas/)
+  assert.match(sim.json.steps[2].bot[0], /no parece válido/)
+  assert.equal(sim.json.steps[3].action, 'human', 'sin IA la condición manda a la cola humana')
+  assert.equal(sim.json.steps[3].vars.correo, 'ana@example.com')
+  assert.equal((await own.put(`${pd}/v1/cc/channels/${ch.id}/flow`, { flow_id: fl.json.id })).json.error.code, 'unpublished')
+  assert.equal((await own.post(`${pd}/v1/cc/flows/${fl.json.id}/publish`)).status, 200)
+  assert.equal((await own.put(`${pd}/v1/cc/channels/${ch.id}/flow`, { flow_id: fl.json.id })).status, 200)
+  await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: cfg })
+  const vf = await visitorChat(wk, origin, 'hola')
+  assert.match(vf.text, /1\. Ventas/, `el flujo no mandó el menú: ${vf.text}`)
+  assert.equal(vf.done.status, 'ai_active')
+  const vf2 = await chatOn(vf.token, vf.conv, '2')
+  assert.match(vf2.text, /soporte/i)
+  assert.ok(['waiting_human', 'human_active'].includes(vf2.done.status), 'el flujo no pasó a la cola humana')
+  await own.put(`${pd}/v1/cc/channels/${ch.id}/flow`, { flow_id: null })
+
+  // ---------- regresión: cola de la campaña sin integrantes no deja conversaciones atoradas ----------
+  const emptyQ = (await own.post(`${pd}/v1/inbox/queues`, { name: 'Vacía' })).json.id
+  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: { ...cfg, queue_id: emptyQ } })).status, 200)
+  assert.equal((await ag2.put(`${pd}/v1/cc/state`, { state: 'available' })).status, 200)
+  const vq = await visitorChat(wk, origin, 'Hola, ¿me atienden?')
+  assert.equal(vq.done.status, 'human_active', 'una cola sin integrantes dejó la conversación en espera')
+  await ag2.put(`${pd}/v1/cc/state`, { state: 'offline' })
+
+  // ---------- roles personalizados ----------
+  const role = await own.post(`${pd}/v1/cc/roles`, { name: 'Analista de calidad', base_role: 'agent', perms: ['workspace', 'quality.evaluate'] })
+  assert.equal(role.status, 200, role.text)
+  assert.equal((await ag2.get(`${pd}/v1/cc/qa/forms`)).status, 403)
+  assert.equal((await own.put(`${pd}/v1/cc/users/${uid('ag2')}/role`, { cc_role_id: role.json.id })).status, 200)
+  assert.equal((await ag2.get(`${pd}/v1/cc/qa/forms`)).status, 200)
+  assert.equal((await ag2.get(`${pd}/v1/cc/live`)).status, 403)
+
+  // ---------- acceso: sesión única y MFA obligatorio ----------
+  assert.equal((await own.put(`${pd}/v1/cc/access/settings`, { mfa_required: false, single_session: true, break_alert_min: 10 })).status, 200)
+  assert.equal((await ag1.get(`${pd}/v1/auth/me`)).status, 401, 'al activar sesión única se cierran las sesiones de más')
+  const s1 = (await login(`ag1@${ccName}`, pw.ag1)).br
+  const s2 = (await login(`ag1@${ccName}`, pw.ag1)).br
+  assert.equal((await s1.get(`${pd}/v1/auth/me`)).status, 401, 'la sesión anterior debió cerrarse')
+  assert.equal((await s2.get(`${pd}/v1/auth/me`)).status, 200)
+  assert.equal((await own.put(`${pd}/v1/cc/access/settings`, { mfa_required: true, single_session: false, break_alert_min: 10 })).status, 200)
+  const mfa = await login(`ag2@${ccName}`, pw.ag2)
+  assert.equal(mfa.state, 'enroll_totp')
+  assert.equal((await mfa.br.get(`${pd}/v1/cc/me`)).json?.error?.code, 'mfa_required')
+  const gl = await new Browser().post('/cc/v1/login', { login: `sup@${ccName}`, password: pw.sup })
+  assert.equal(gl.json.totp, true, 'la entrada única también exige el código')
+  await own.put(`${pd}/v1/cc/access/settings`, { mfa_required: false, single_session: false, break_alert_min: 10 })
+  await s2.put(`${pd}/v1/cc/state`, { state: 'offline' })
+})

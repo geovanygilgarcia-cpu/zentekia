@@ -41,7 +41,7 @@ export class ContactCenterRepo {
     return id
   }
 
-  async update(tenantId: string, id: string, f: Partial<Pick<ContactCenterRow, 'name' | 'label' | 'ai' | 'seats' | 'seat_price_micro' | 'concurrent' | 'status'>>) {
+  async update(tenantId: string, id: string, f: Partial<Pick<ContactCenterRow, 'name' | 'label' | 'ai' | 'seats' | 'seat_price_micro' | 'concurrent' | 'status' | 'settings_json'>>) {
     const sets: string[] = []
     const vals: unknown[] = []
     for (const [k, v] of Object.entries(f)) {

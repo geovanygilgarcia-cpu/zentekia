@@ -78,6 +78,23 @@ export class InboxHubDO implements DurableObject {
       return jsonRes({ ok: true })
     }
 
+    // Mensaje para UNA persona (p. ej. el supervisor le escribe a un agente): solo a sus WebSockets
+    if (url.pathname === '/send' && request.method === 'POST') {
+      const b = (await request.json().catch(() => ({}))) as { user_id?: string; payload?: unknown }
+      if (!b.user_id) return jsonRes({ error: 'user' }, 400)
+      const text = JSON.stringify(b.payload ?? {})
+      let n = 0
+      for (const ws of this.sockets(b.user_id)) {
+        try {
+          ws.send(text)
+          n++
+        } catch {
+          /* socket cerrado */
+        }
+      }
+      return jsonRes({ ok: true, delivered: n })
+    }
+
     if (url.pathname === '/dispatch' && request.method === 'POST') {
       const b = (await request.json().catch(() => ({}))) as { conversation_id?: string | null }
       const r = await this.serial(() => runDispatch(this.env, tenantId, b.conversation_id ?? null))

@@ -1,0 +1,264 @@
+/*
+  Campañas del Contact Center (v13).
+
+  Una campaña agrupa canales (chat web y WhatsApp de un Contact Center), equipo, horario, metas, el árbol de
+  tipificaciones, el formulario que llena el agente, el marcador y el MODO DE ATENCIÓN por canal:
+    human     Sin IA: todo entra a la cola de personas
+    ai_first  IA primero: contesta la IA y pasa a una persona cuando el cliente lo pide (o por máximo de turnos)
+    copilot   Copiloto: atiende una persona; la IA sugiere respuesta, resumen y tipificación
+    ai_only   Solo IA: no hay traspaso a personas (salvo que la IA falle)
+  Regla de seguridad: si la IA falla o no está configurada, la conversación sigue por la cola humana.
+
+  Un canal solo puede estar en UNA campaña activa. Las conversaciones toman la campaña de su canal al entrar a la
+  bandeja (conversations.campaign_id) y de ahí salen las colas, el horario, la tipificación y los reportes.
+*/
+import { z } from 'zod'
+import type { Env } from '../env'
+import { parseJson, type AgentConfig, type AgentRow, type ContactCenterRow, type TenantRow } from '../db/types'
+import { CcOpsRepo, type CampaignRow } from '../db/cc-ops-repo'
+import { ContactCenterRepo } from '../db/cc-repo'
+import { productsOf } from './products'
+
+export const MODES = ['human', 'ai_first', 'copilot', 'ai_only'] as const
+export type Mode = (typeof MODES)[number]
+export const AI_MODES: Mode[] = ['ai_first', 'ai_only']
+export type ChannelKind = 'web' | 'whatsapp' | 'voice' | 'email'
+
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'usa HH:MM')
+const code = z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/, 'usa minúsculas, números y guion bajo')
+
+const dispositionLeaf = z.object({ code, label: z.string().trim().min(1).max(80) })
+const disposition = z.object({
+  code,
+  label: z.string().trim().min(1).max(80),
+  outcome: z.enum(['effective', 'no_contact', 'callback', 'other']).default('other'),
+  children: z.array(dispositionLeaf).max(30).default([]),
+})
+const formField = z.object({
+  key: z.string().trim().min(1).max(40).regex(/^[a-z0-9_]+$/, 'usa minúsculas, números y guion bajo'),
+  label: z.string().trim().min(1).max(80),
+  type: z.enum(['text', 'number', 'date', 'list', 'textarea', 'phone', 'email']),
+  required: z.boolean().default(false),
+  options: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
+})
+
+export const campaignConfigSchema = z.object({
+  channel_ids: z.array(z.string().max(64)).max(20).default([]),
+  voice: z.boolean().default(false),
+  email: z.boolean().default(false),
+  queue_id: z.string().max(64).nullable().default(null),
+  user_ids: z.array(z.string().max(64)).max(500).default([]),
+  skills: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+  schedule: z
+    .object({
+      tz: z.string().max(60).default('America/Mexico_City'),
+      days: z.array(z.object({ d: z.number().int().min(0).max(6), from: hhmm, to: hhmm })).max(14).default([]),
+      off_hours: z.enum(['queue', 'message', 'close']).default('message'),
+      off_message: z.string().trim().max(500).default('Estamos fuera de horario. Te responderemos en cuanto abramos.'),
+    })
+    .default({}),
+  goals: z
+    .object({
+      sl_pct: z.number().min(1).max(100).default(80),
+      sl_sec: z.number().int().min(5).max(3600).default(20),
+      contact_rate: z.number().min(0).max(100).default(35),
+      aht_sec: z.number().int().min(0).max(36_000).default(0),
+    })
+    .default({}),
+  dispositions: z.array(disposition).max(40).default([]),
+  require_disposition: z.boolean().default(true),
+  form: z.array(formField).max(40).default([]),
+  wrap_sec: z.number().int().min(0).max(1800).default(0),
+  modes: z
+    .object({
+      web: z.enum(MODES).default('human'),
+      whatsapp: z.enum(MODES).default('human'),
+      voice: z.enum(MODES).default('human'),
+      email: z.enum(MODES).default('human'),
+    })
+    .default({}),
+  ai: z
+    .object({
+      agent_label: z.string().trim().max(80).default(''),
+      max_turns: z.number().int().min(0).max(50).default(6),
+    })
+    .default({}),
+  dialer: z
+    .object({
+      mode: z.enum(['preview', 'progressive', 'predictive', 'auto']).default('progressive'),
+      channel: z.enum(['phone', 'whatsapp']).default('phone'),
+      abandon_target: z.number().min(0).max(100).default(3),
+      retries: z.number().int().min(1).max(20).default(4),
+      retry_gap_min: z.number().int().min(0).max(10_080).default(120),
+      template: z
+        .object({ channel_id: z.string().max(64).default(''), name: z.string().max(512).default(''), language: z.string().max(15).default('es_MX'), params: z.array(z.string().max(60)).max(20).default([]) })
+        .nullable()
+        .default(null),
+    })
+    .default({}),
+})
+export type CampaignConfig = z.infer<typeof campaignConfigSchema>
+
+/** Configuración con valores por defecto (también para campañas guardadas con versiones anteriores) */
+export function campaignConfig(row: Pick<CampaignRow, 'config_json'> | null | undefined): CampaignConfig {
+  const raw = parseJson<unknown>(row?.config_json, {})
+  const r = campaignConfigSchema.safeParse(raw)
+  return r.success ? r.data : campaignConfigSchema.parse({})
+}
+
+/** Plantilla de campaña nueva: horario de oficina y un árbol de tipificaciones de ejemplo */
+export function defaultCampaignConfig(): CampaignConfig {
+  return campaignConfigSchema.parse({
+    schedule: { tz: 'America/Mexico_City', days: [1, 2, 3, 4, 5].map((d) => ({ d, from: '09:00', to: '19:00' })).concat([{ d: 6, from: '09:00', to: '14:00' }]) },
+    dispositions: [
+      { code: 'contacto_efectivo', label: 'Contacto efectivo', outcome: 'effective', children: [{ code: 'resuelto', label: 'Resuelto' }, { code: 'venta', label: 'Venta' }] },
+      { code: 'no_contacto', label: 'No contacto', outcome: 'no_contact', children: [{ code: 'no_contesta', label: 'No contesta' }, { code: 'numero_invalido', label: 'Número inválido' }] },
+      { code: 'volver_a_llamar', label: 'Volver a llamar', outcome: 'callback', children: [] },
+    ],
+  })
+}
+
+/** Errores de una configuración que no tienen que ver con la forma (canales de otro Contact Center, IA no contratada…) */
+export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactCenterRow, cfg: CampaignConfig, selfId: string | null, agents: AgentRow[]): Promise<string | null> {
+  const mine = agents.filter((a) => a.cc_id === cc.id)
+  for (const id of cfg.channel_ids) if (!mine.some((a) => a.id === id)) return 'Uno de los canales no pertenece a este Contact Center.'
+  if (!aiCapable(tenant, cc)) {
+    for (const [k, m] of Object.entries(cfg.modes)) if (m !== 'human') return `El modo «${MODE_LABEL[m as Mode]}» (${k}) necesita el módulo de IA. Pide a Zentekia que active la IA en ${cc.name}.`
+  }
+  const codes = new Set<string>()
+  for (const d of cfg.dispositions) {
+    for (const c of [d.code, ...d.children.map((x) => `${d.code}/${x.code}`)]) {
+      if (codes.has(c)) return `La tipificación «${c}» está repetida.`
+      codes.add(c)
+    }
+  }
+  const keys = new Set<string>()
+  for (const f of cfg.form) {
+    if (keys.has(f.key)) return `El campo «${f.key}» está repetido en el formulario.`
+    keys.add(f.key)
+    if (f.type === 'list' && !f.options.length) return `El campo «${f.label}» es una lista: agrega sus opciones.`
+  }
+  for (const d of cfg.schedule.days) if (d.from >= d.to) return 'En el horario, la hora de inicio debe ser antes de la de fin.'
+  try {
+    new Intl.DateTimeFormat('es-MX', { timeZone: cfg.schedule.tz }).format(0)
+  } catch {
+    return 'La zona horaria no es válida.'
+  }
+  // Un canal solo en una campaña activa
+  const active = await new CcOpsRepo(env.DB, tenant.id).activeCampaigns()
+  for (const c of active) {
+    if (c.id === selfId) continue
+    const used = campaignConfig(c).channel_ids.find((id) => cfg.channel_ids.includes(id))
+    if (used) return `El canal «${agents.find((a) => a.id === used)?.name ?? used}» ya está en la campaña activa «${c.name}».`
+  }
+  return null
+}
+
+export const MODE_LABEL: Record<Mode, string> = { human: 'Sin IA', ai_first: 'IA primero', copilot: 'Copiloto', ai_only: 'Solo IA' }
+
+/** ¿Este Contact Center puede usar IA? (Contact Center «con IA» o cliente con agentes virtuales) */
+export function aiCapable(tenant: Pick<TenantRow, 'products_json'>, cc: Pick<ContactCenterRow, 'ai'> | null): boolean {
+  return Boolean(cc?.ai) || productsOf(tenant).va
+}
+
+/* ---------- horario ---------- */
+const dayIdx: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+/** ¿Está abierta la campaña en este momento? Sin días configurados = siempre abierta. */
+export function inSchedule(cfg: CampaignConfig, at = Date.now()): boolean {
+  if (!cfg.schedule.days.length) return true
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: cfg.schedule.tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date(at))
+      .map((x) => [x.type, x.value]),
+  )
+  const d = dayIdx[p.weekday ?? ''] ?? -1
+  const now = `${p.hour}:${p.minute}`
+  return cfg.schedule.days.some((x) => x.d === d && now >= x.from && now < x.to)
+}
+
+/* ---------- ruta de una conversación ---------- */
+export interface ChannelRoute {
+  campaign: CampaignRow | null
+  cfg: CampaignConfig | null
+  /** Modo de atención para este tipo de canal (null = no hay campaña: se usa la configuración del canal) */
+  mode: Mode | null
+  /** ¿Contesta la IA? */
+  ai: boolean
+  /** ¿Se escala a personas por petición del cliente o máximo de turnos? */
+  handoff: boolean
+  cc: ContactCenterRow | null
+}
+
+/** Campaña activa que tiene este canal */
+export async function campaignOfAgent(env: Env, tenantId: string, agentId: string): Promise<CampaignRow | null> {
+  const list = await new CcOpsRepo(env.DB, tenantId).activeCampaigns()
+  return list.find((c) => campaignConfig(c).channel_ids.includes(agentId)) ?? null
+}
+
+/**
+ * Decide quién atiende en un canal: la campaña activa del canal (si tiene) o la configuración del canal.
+ * legacyAi = lo que diría la configuración del canal sin campaña (aiAllowed).
+ */
+export async function channelRoute(env: Env, tenant: TenantRow, agent: AgentRow, kind: ChannelKind, legacyAi: boolean): Promise<ChannelRoute> {
+  const campaign = agent.cc_id ? await campaignOfAgent(env, tenant.id, agent.id) : null
+  const cc = agent.cc_id ? await new ContactCenterRepo(env.DB).byId(tenant.id, agent.cc_id) : null
+  if (!campaign) return { campaign: null, cfg: null, mode: null, ai: legacyAi, handoff: true, cc }
+  const cfg = campaignConfig(campaign)
+  const mode = cfg.modes[kind === 'voice' || kind === 'email' ? kind : kind] ?? 'human'
+  // Sin el módulo de IA, los modos con IA caen a personas: la regla de seguridad
+  const capable = aiCapable(tenant, cc)
+  const ai = capable && AI_MODES.includes(mode)
+  return { campaign, cfg, mode: ai || !AI_MODES.includes(mode) ? mode : 'human', ai, handoff: mode !== 'ai_only', cc }
+}
+
+/**
+ * Al activar una campaña: los canales con IA quedan listos para pasar a la bandeja (la herramienta «pasar a una
+ * persona» en modo bandeja agrega la marca [HUMANO] a las instrucciones). Quién contesta lo decide channelRoute.
+ */
+export function agentConfigForCampaign(agent: AgentRow, cfg: CampaignConfig): string | null {
+  const usesAi = (['web', 'whatsapp'] as const).some((k) => AI_MODES.includes(cfg.modes[k]))
+  const c = parseJson<AgentConfig>(agent.config_json, {})
+  if (!usesAi) return null
+  // mode no se toca: si la campaña se pausa, el canal vuelve a su comportamiento de siempre
+  const next: AgentConfig = { ...c, cc_ai: true }
+  next.tools = { ...(c.tools ?? {}), handoff: { ...(c.tools?.handoff ?? {}), enabled: true, mode: 'inbox', max_ai_turns: cfg.ai.max_turns, queue_id: cfg.queue_id ?? c.tools?.handoff?.queue_id ?? null } }
+  return JSON.stringify(next)
+}
+
+/** Tipificación por código: «padre» o «padre/hijo». Devuelve la etiqueta completa y el resultado. */
+export function findDisposition(cfg: CampaignConfig, code: string): { code: string; label: string; outcome: string } | null {
+  const [a, b] = code.split('/')
+  const p = cfg.dispositions.find((d) => d.code === a)
+  if (!p) return null
+  if (!b) return p.children.length ? null : { code: p.code, label: p.label, outcome: p.outcome }
+  const c = p.children.find((x) => x.code === b)
+  return c ? { code: `${p.code}/${c.code}`, label: `${p.label} · ${c.label}`, outcome: p.outcome } : null
+}
+
+/** Valida los valores del formulario de la campaña. Devuelve el mensaje de error o null. */
+export function validateForm(cfg: CampaignConfig, values: Record<string, unknown>): string | null {
+  for (const f of cfg.form) {
+    const v = values[f.key]
+    const empty = v == null || String(v).trim() === ''
+    if (f.required && empty) return `Falta «${f.label}».`
+    if (empty) continue
+    const s = String(v).trim()
+    if (s.length > 2000) return `«${f.label}» es demasiado largo.`
+    if (f.type === 'number' && !Number.isFinite(Number(s.replace(/,/g, '')))) return `«${f.label}» debe ser un número.`
+    if (f.type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(s)) return `«${f.label}» debe ser una fecha.`
+    if (f.type === 'list' && !f.options.includes(s)) return `«${f.label}»: elige una opción de la lista.`
+    if (f.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return `«${f.label}» no es un correo válido.`
+    if (f.type === 'phone' && s.replace(/\D/g, '').length < 8) return `«${f.label}» no es un teléfono válido.`
+  }
+  return null
+}
+
+/** Solo los campos del formulario (no se guarda nada que no esté definido) */
+export function cleanForm(cfg: CampaignConfig, values: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const f of cfg.form) {
+    const v = values[f.key]
+    if (v != null && String(v).trim() !== '') out[f.key] = String(v).trim().slice(0, 2000)
+  }
+  return out
+}

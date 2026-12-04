@@ -21,8 +21,11 @@ import { ChannelRepo } from '../db/channel-repo'
 import { channelCreds, isWhatsApp, sendTemplateToContact, sendTextToContact, windowOpen, type WaConvRef } from '../channels/outbound'
 import { connectorFor } from '../channels/whatsapp'
 import { productsOf } from '../lib/products'
+import { campaignConfig, campaignOfAgent, inSchedule } from '../lib/cc-campaign'
+import { CcOpsRepo } from '../db/cc-ops-repo'
+import { endExpiredWrap, setAgentState } from './cc-runtime'
 
-export type EscalationReason = 'ai_tool' | 'keyword' | 'max_turns' | 'manual' | 'direct'
+export type EscalationReason = 'ai_tool' | 'keyword' | 'max_turns' | 'manual' | 'direct' | 'flow' | 'ai_error'
 
 const REASON_LABEL: Record<EscalationReason, string> = {
   ai_tool: 'el asistente pidió a una persona',
@@ -30,6 +33,8 @@ const REASON_LABEL: Record<EscalationReason, string> = {
   max_turns: 'se alcanzó el máximo de respuestas de la IA sin resolver',
   manual: 'escalada a mano',
   direct: 'entrada directa al contact center (sin IA)',
+  flow: 'el flujo del canal la pasó a una persona',
+  ai_error: 'la IA no pudo responder: pasa a la cola humana',
 }
 
 /** ¿Este cliente tiene el contact center (bandeja de agentes humanos) y el Worker los Durable Objects? */
@@ -131,6 +136,12 @@ export async function inboxEvent(env: Env, tenantId: string, type: string, data:
   await call(hubStub(env, tenantId), '/broadcast', tenantId, { type, ...data, at: Date.now() })
 }
 
+/** Evento para UNA persona del equipo (solo a sus WebSockets). Devuelve cuántas pestañas lo recibieron. */
+export async function userEvent(env: Env, tenantId: string, userId: string, payload: Record<string, unknown>): Promise<number> {
+  const r = await call(hubStub(env, tenantId), '/send', tenantId, { user_id: userId, payload: { ...payload, at: Date.now() } })
+  return r && r.ok ? (((await r.json().catch(() => ({}))) as { delivered?: number }).delivered ?? 0) : 0
+}
+
 /** Evento para el widget del visitante de esa conversación */
 export async function visitorEvent(env: Env, tenantId: string, convId: string, data: Record<string, unknown>) {
   await call(roomStub(env, tenantId, convId), '/broadcast', tenantId, data)
@@ -183,16 +194,35 @@ export interface EscalateResult {
  * IA → humano. Pasa a waiting_human, avisa al visitante y a la bandeja, intenta asignar
  * y aplica la política cuando no hay nadie disponible.
  */
-export async function escalate(env: Env, ctx: ExecutionContext, tenant: TenantRow, agent: AgentRow, convId: string, reason: EscalationReason, opts: { portalBase?: string; note?: string } = {}): Promise<EscalateResult> {
+export async function escalate(env: Env, ctx: ExecutionContext, tenant: TenantRow, agent: AgentRow, convId: string, reason: EscalationReason, opts: { portalBase?: string; note?: string; queueId?: string | null } = {}): Promise<EscalateResult> {
   const s = inboxSettings(agent)
   const inbox = new InboxRepo(env.DB, tenant.id)
-  // Entrada directa (canal sin IA o cliente sin agentes virtuales): va a la cola aunque la herramienta esté apagada
-  if (reason === 'direct') s.enabled = true
+  // Entrada directa, flujo o falla de la IA: va a la cola aunque la herramienta esté apagada (regla de seguridad)
+  if (reason === 'direct' || reason === 'flow' || reason === 'ai_error') s.enabled = true
   if (!s.enabled || !contactCenterOn(env, tenant)) return { escalated: false, status: ((await inbox.conversation(convId))?.status ?? 'ai_active') as ConvStatus }
-  if (!(await inbox.escalate(convId, { reason, note: opts.note ?? null, queueId: s.queue_id }))) {
+  // Campaña activa del canal (v13): su cola, su horario y sus reportes
+  const campaign = agent.cc_id ? await campaignOfAgent(env, tenant.id, agent.id) : null
+  const ccfg = campaign ? campaignConfig(campaign) : null
+  const queueId = opts.queueId ?? ccfg?.queue_id ?? s.queue_id
+  if (!(await inbox.escalate(convId, { reason, note: opts.note ?? null, queueId }))) {
     return { escalated: false, status: ((await inbox.conversation(convId))?.status ?? 'ai_active') as ConvStatus }
   }
-  await event(inbox, convId, `Escalada a la bandeja: ${REASON_LABEL[reason]}.`)
+  if (campaign) await env.DB.prepare('UPDATE conversations SET campaign_id = ? WHERE tenant_id = ? AND id = ?').bind(campaign.id, tenant.id, convId).run()
+  await event(inbox, convId, `Escalada a la bandeja: ${REASON_LABEL[reason]}.${campaign ? ` Campaña «${campaign.name}».` : ''}`)
+  // Fuera del horario de la campaña: aviso y, según la campaña, se queda en la cola o se cierra
+  if (ccfg && !inSchedule(ccfg)) {
+    if (ccfg.schedule.off_hours !== 'queue') await notice(env, inbox, convId, ccfg.schedule.off_message)
+    if (ccfg.schedule.off_hours === 'close') {
+      await inbox.close(convId, 'agent')
+      await event(inbox, convId, 'Fuera de horario: la conversación se cerró.')
+      await visitorEvent(env, tenant.id, convId, { type: 'ended' })
+      await inboxEvent(env, tenant.id, 'conversation.closed', { conversation_id: convId })
+      return { escalated: true, status: 'closed' }
+    }
+    await statusChanged(env, inbox, convId, 'waiting_human')
+    await inboxEvent(env, tenant.id, 'conversation.escalated', { conversation_id: convId, reason })
+    return { escalated: true, status: 'waiting_human' }
+  }
   await notice(env, inbox, convId, s.waiting_message)
   await statusChanged(env, inbox, convId, 'waiting_human')
   await inboxEvent(env, tenant.id, 'conversation.escalated', { conversation_id: convId, reason })
@@ -227,16 +257,21 @@ export const requestDispatch = (env: Env, tenantId: string) => dispatchVia(env, 
  */
 export async function runDispatch(env: Env, tenantId: string, onlyConv: string | null): Promise<{ assigned: string | null; online: number }> {
   const inbox = new InboxRepo(env.DB, tenantId)
-  // Contact Center de cada persona (null = dueño o administrador del cliente: puede atender cualquiera)
-  const ccOf = new Map((await inbox.team()).map((u) => [u.id, u.cc_id ?? null]))
+  // Quien terminó su postllamada vuelve a estar disponible
+  await endExpiredWrap(env, tenantId).catch((e) => console.error('wrap', e))
+  // Contact Center de cada persona (null = dueño o administrador del cliente: puede atender cualquiera).
+  // Backoffice no atiende la bandeja.
+  const ccOf = new Map((await inbox.team()).filter((u) => u.role !== 'backoffice').map((u) => [u.id, u.cc_id ?? null]))
+  // Equipo de cada campaña activa (vacío = cualquiera del Contact Center)
+  const campTeam = new Map((await new CcOpsRepo(env.DB, tenantId).activeCampaigns()).map((c) => [c.id, campaignConfig(c).user_ids]))
   const online = (await inbox.presence()).filter((p) => p.status === 'online' && ccOf.has(p.user_id))
   if (!online.length) return { assigned: null, online: 0 }
   const load = new Map((await inbox.loads()).map((l) => [l.user_id, l.n]))
   const members = await inbox.members()
-  let list: Array<{ id: string; queue_id: string | null; cc_id: string | null }>
+  let list: Array<{ id: string; queue_id: string | null; cc_id: string | null; campaign_id: string | null }>
   if (onlyConv) {
     const c = await inbox.conversation(onlyConv)
-    list = c && c.status === 'waiting_human' && !c.assignee_user_id ? [{ id: c.id, queue_id: c.queue_id, cc_id: await inbox.ccOfConversation(c.id) }] : []
+    list = c && c.status === 'waiting_human' && !c.assignee_user_id ? [{ id: c.id, queue_id: c.queue_id, cc_id: await inbox.ccOfConversation(c.id), campaign_id: (c as { campaign_id?: string | null }).campaign_id ?? null }] : []
   } else list = await inbox.waiting(50)
   let assigned: string | null = null
   // «En línea» que cuentan para la conversación: solo los de su Contact Center (y los del cliente sin Contact Center)
@@ -245,9 +280,14 @@ export async function runDispatch(env: Env, tenantId: string, onlyConv: string |
   for (const conv of list) {
     const pool = eligible(conv.cc_id)
     if (conv.id === onlyConv) onlineForOnly = pool.length
+    const team = conv.campaign_id ? campTeam.get(conv.campaign_id) : undefined
+    // Una cola sin integrantes no deja a nadie fuera (si no, la conversación se quedaría atorada);
+    // el equipo de la campaña cuenta como integrante de su cola
+    const qMembers = conv.queue_id ? members.filter((m) => m.queue_id === conv.queue_id) : []
     const cands = pool
+      .filter((p) => !team?.length || team.includes(p.user_id) || (ccOf.get(p.user_id) ?? null) === null)
       .filter((p) => (load.get(p.user_id) ?? 0) < p.max_chats)
-      .filter((p) => !conv.queue_id || members.some((m) => m.queue_id === conv.queue_id && m.user_id === p.user_id))
+      .filter((p) => !conv.queue_id || !qMembers.length || qMembers.some((m) => m.user_id === p.user_id) || Boolean(team?.includes(p.user_id)))
       .sort((a, b) => (load.get(a.user_id) ?? 0) - (load.get(b.user_id) ?? 0) || (a.last_assigned_at ?? 0) - (b.last_assigned_at ?? 0))
     const pick = cands[0]
     if (!pick) continue
@@ -335,8 +375,19 @@ export async function handbackByUser(env: Env, tenantId: string, conv: InboxConv
 /** Cerrar desde la bandeja */
 export async function closeByUser(env: Env, ctx: ExecutionContext, tenant: TenantRow, convId: string, byUserId: string, portalBase?: string) {
   const inbox = new InboxRepo(env.DB, tenant.id)
-  const before = (await inbox.conversation(convId)) as (InboxConversation & WaConvRef) | null
+  const before = (await inbox.conversation(convId)) as (InboxConversation & WaConvRef & { campaign_id?: string | null; disposition_code?: string | null }) | null
+  // Campaña con tipificación obligatoria: quien atendió debe tipificar antes de cerrar
+  const camp = before?.campaign_id ? await new CcOpsRepo(env.DB, tenant.id).campaign(null, before.campaign_id) : null
+  const ccfg = camp ? campaignConfig(camp) : null
+  if (ccfg && ccfg.require_disposition && ccfg.dispositions.length && before?.assigned_at && !before.disposition_code)
+    throw new InboxError(409, 'disposition_required', 'Tipifica la interacción antes de cerrarla.')
   if (!(await inbox.close(convId, 'human'))) throw new InboxError(409, 'state', 'La conversación ya estaba cerrada.')
+  // Postllamada: quien atendía queda en «Postllamada» los segundos de la campaña y vuelve solo a disponible
+  if (ccfg?.wrap_sec && before?.assignee_user_id === byUserId) {
+    const u = (await inbox.team()).find((x) => x.id === byUserId)
+    const p = await inbox.presenceOf(byUserId)
+    if (u && p?.status === 'online') await setAgentState(env, tenant.id, u, 'wrap', { until: Date.now() + ccfg.wrap_sec * 1000 }).catch(() => {})
+  }
   const { label } = await userLabel(inbox, byUserId)
   await event(inbox, convId, `${label} cerró la conversación.`, byUserId)
   // En WhatsApp no hay pantalla de «conversación cerrada»: se le avisa con un mensaje
@@ -453,6 +504,7 @@ export async function onWaitTimeout(env: Env, tenantId: string, convId: string) 
 export async function onAgentGone(env: Env, tenantId: string, userId: string) {
   const inbox = new InboxRepo(env.DB, tenantId)
   await inbox.setPresence(userId, { status: 'offline' })
+  await new CcOpsRepo(env.DB, tenantId).logState(null, userId, 'offline').catch(() => {})
   const { label } = await userLabel(inbox, userId)
   for (const id of await inbox.activeOf(userId)) {
     if (await inbox.requeue(id, undefined, userId)) {

@@ -37,8 +37,11 @@ import { WaError } from '../channels/whatsapp'
 import { productsOf } from '../lib/products'
 import { ContactCenterRepo, publicCc } from '../db/cc-repo'
 import { currentCc } from '../lib/cc'
+import { logPresence } from '../inbox/cc-runtime'
+import { channelRoute } from '../lib/cc-campaign'
+import { CcOpsRepo } from '../db/cc-ops-repo'
 
-const INBOX_ROLES = ['owner', 'editor', 'supervisor', 'agent'] as const
+const INBOX_ROLES = ['owner', 'editor', 'supervisor', 'agent', 'backoffice'] as const
 const VIEWS: InboxView[] = ['mine', 'unassigned', 'waiting', 'ai', 'all', 'closed']
 
 export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: TenantRow, sub: string, ctx: ExecutionContext): Promise<Response> {
@@ -87,6 +90,8 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     if (!u || (u.cc_id && u.cc_id !== convCc)) fail(400, 'user', 'Esa persona no pertenece al Contact Center de esta conversación.')
   }
   let p: Record<string, string> | null
+  // Backoffice no atiende la bandeja: solo arranca la app y recibe avisos en vivo
+  if (auth!.user.role === 'backoffice' && !auth!.session.impersonator_id && sub !== 'bootstrap' && sub !== 'ws') fail(403, 'forbidden', 'Backoffice trabaja los casos derivados, no la bandeja.')
 
   /* ---------- WebSocket de la bandeja ---------- */
   if (sub === 'ws' && m === 'GET') {
@@ -173,7 +178,12 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     const isWa = isWhatsApp(wa)
     const ch = isWa ? await new ChannelRepo(env.DB, tenant.id).get(wa.channel_id!) : null
     const mine = conv.status === 'human_active' && conv.assignee_user_id === c.user.id && !c.session.read_only
+    // Campaña (v13): con tipificación obligatoria, el cierre se hace desde el panel de tipificación
+    const route = agent ? await channelRoute(env, tenant, agent, isWa ? 'whatsapp' : 'web', aiAllowed(tenant, agent)) : null
+    const campId = (conv as { campaign_id?: string | null }).campaign_id ?? route?.campaign?.id ?? null
+    const camp = campId ? await new CcOpsRepo(env.DB, tenant.id).campaign(null, campId) : null
     return json({
+      campaign: camp ? { id: camp.id, name: camp.name } : null,
       conversation: { ...conv, agent_name: agent?.name ?? null },
       messages: timeline.map((x) => {
         const media = parseJson<{ kind?: string; mime?: string; filename?: string; r2?: string } | null>((x as { media_json?: string | null }).media_json, null)
@@ -194,7 +204,7 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
       channel: isWa ? { type: 'whatsapp', provider: ch?.provider ?? null, phone: ch?.display_phone || (ch ? `+${ch.phone}` : null), contact: `+${contactNumber(wa)}`, window_open: windowOpen(wa), window_expires_at: wa.wa_window_expires_at ?? null } : { type: 'web' },
       can_reply: mine && (!isWa || windowOpen(wa)),
       // false en canales sin IA o clientes sin agentes virtuales: no hay a quién devolverla
-      ai_available: Boolean(agent && aiAllowed(tenant, agent)),
+      ai_available: Boolean(agent && (route ? route.ai : aiAllowed(tenant, agent))),
       can_template: mine && isWa,
     })
   }
@@ -333,6 +343,7 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     } else {
       await inbox.setPresence(c.user.id, b)
     }
+    if (b.status) await logPresence(env, tenant.id, c.user, b.status).catch(() => {})
     await inboxEvent(env, tenant.id, 'presence.changed', { user_id: c.user.id, status: b.status ?? null })
     // Al conectarse (o tener más capacidad) se reparten las que esperan
     if (b.status === 'online' || b.max_chats) ctx.waitUntil(requestDispatch(env, tenant.id).catch(() => null))

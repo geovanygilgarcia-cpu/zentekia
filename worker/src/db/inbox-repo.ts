@@ -285,12 +285,12 @@ export class InboxRepo {
   /** En espera y sin asignar, la más antigua primero (para repartir cuando alguien se conecta) */
   waiting(limit: number) {
     return this.q(
-      `SELECT c.id, c.queue_id, ${convCcSql('c')} AS cc_id
+      `SELECT c.id, c.queue_id, c.campaign_id, ${convCcSql('c')} AS cc_id
        FROM conversations c WHERE c.tenant_id = ? AND c.status = 'waiting_human' AND c.assignee_user_id IS NULL AND c.ended_at IS NULL
        ORDER BY COALESCE(c.escalated_at, c.last_message_at) LIMIT ?`,
       this.tenantId, limit,
     )
-      .all<{ id: string; queue_id: string | null; cc_id: string | null }>()
+      .all<{ id: string; queue_id: string | null; cc_id: string | null; campaign_id: string | null }>()
       .then((r) => r.results)
   }
 

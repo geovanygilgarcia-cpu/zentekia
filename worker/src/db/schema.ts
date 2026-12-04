@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '12'
+const SCHEMA_VERSION = '13'
 
 let ready: Promise<void> | null = null
 
@@ -294,6 +294,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       const tc = await db.prepare('PRAGMA table_info(tenants)').all<{ name: string }>()
       if (!tc.results.some((c) => c.name === 'products_json')) await db.prepare('ALTER TABLE tenants ADD COLUMN products_json TEXT').run()
       await migrateV12(db)
+      await migrateV13(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -617,6 +618,217 @@ async function migrateV12(db: D1Database) {
     ])
     if (name !== wanted) await db.prepare('UPDATE users SET email = substr(email, 1, length(email) - ?) || ? WHERE tenant_id = ? AND email LIKE ?').bind(wanted.length, name, t.id, `%@${wanted}`).run()
   }
+}
+
+/** Agrega columnas que falten a una tabla (las migraciones se pueden repetir sin romper nada) */
+async function addColumns(db: D1Database, table: string, cols: Array<[string, string]>) {
+  const have = new Set((await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>()).results.map((c) => c.name))
+  for (const [name, type] of cols) if (!have.has(name)) await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`).run()
+}
+
+/**
+ * v13: operación del Contact Center (mockup de módulos).
+ *  - cc_campaigns: campaña con canales, equipo, horario, metas, tipificaciones, formulario, marcador y modo de atención
+ *    por canal (sin IA · IA primero · copiloto · solo IA). Toda la configuración en config_json (validada con zod).
+ *  - cc_dispositions: tipificación + formulario de cada interacción (conversación o contacto del marcador).
+ *  - cc_state_log: bitácora de estados del agente (disponible, postllamada, descanso…) para reportes de tiempos.
+ *  - cc_roles: roles personalizados (rol base + permisos); users.cc_role_id.
+ *  - cc_cases / cc_case_events: backoffice de casos derivados, con SLA.
+ *  - cc_qa_forms / cc_qa_evals: formularios de calidad y evaluaciones de conversaciones.
+ *  - cc_lists / cc_contacts / cc_exclusions: listas del marcador, reintentos y lista de exclusión.
+ *  - cc_flows: flujos (menús, preguntas, condiciones…) con borrador y versión publicada.
+ *  - cc_report_schedules: envío programado de reportes por correo.
+ *  - contact_centers.settings_json: MFA obligatorio, sesión única, alertas.
+ */
+async function migrateV13(db: D1Database) {
+  await addColumns(db, 'conversations', [
+    ['campaign_id', 'TEXT'],
+    ['disposition_code', 'TEXT'],
+    ['disposition_label', 'TEXT'],
+    ['disposed_at', 'INTEGER'],
+    ['flow_json', 'TEXT'],
+  ])
+  await addColumns(db, 'agent_presence', [['aux', 'TEXT'], ['aux_since', 'INTEGER'], ['aux_until', 'INTEGER']])
+  await addColumns(db, 'users', [['cc_role_id', 'TEXT']])
+  await addColumns(db, 'contact_centers', [['settings_json', 'TEXT']])
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_campaigns (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        config_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_camp_cc ON cc_campaigns(tenant_id, cc_id, status)',
+      'CREATE INDEX IF NOT EXISTS ix_conv_campaign ON conversations(tenant_id, campaign_id, escalated_at)',
+      `CREATE TABLE IF NOT EXISTS cc_dispositions (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT,
+        campaign_id TEXT,
+        conversation_id TEXT,
+        contact_id TEXT,
+        user_id TEXT NOT NULL,
+        code TEXT NOT NULL,
+        label TEXT NOT NULL,
+        outcome TEXT NOT NULL DEFAULT 'other',
+        form_json TEXT,
+        note TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_disp_campaign ON cc_dispositions(tenant_id, campaign_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_disp_conv ON cc_dispositions(tenant_id, conversation_id)',
+      `CREATE TABLE IF NOT EXISTS cc_state_log (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT,
+        user_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        by_user_id TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_state_user ON cc_state_log(tenant_id, user_id, started_at)',
+      'CREATE INDEX IF NOT EXISTS ix_state_cc ON cc_state_log(tenant_id, cc_id, started_at)',
+      `CREATE TABLE IF NOT EXISTS cc_roles (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        base_role TEXT NOT NULL,
+        perms_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_roles_cc ON cc_roles(tenant_id, cc_id)',
+      `CREATE TABLE IF NOT EXISTS cc_cases (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'web',
+        conversation_id TEXT,
+        campaign_id TEXT,
+        status TEXT NOT NULL DEFAULT 'new',
+        priority TEXT NOT NULL DEFAULT 'normal',
+        sla_hours INTEGER NOT NULL DEFAULT 24,
+        due_at INTEGER NOT NULL,
+        assignee_user_id TEXT,
+        created_by TEXT NOT NULL,
+        summary TEXT,
+        form_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS ux_case_number ON cc_cases(tenant_id, number)',
+      'CREATE INDEX IF NOT EXISTS ix_case_cc ON cc_cases(tenant_id, cc_id, status, due_at)',
+      `CREATE TABLE IF NOT EXISTS cc_case_events (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        case_id TEXT NOT NULL,
+        user_id TEXT,
+        kind TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_case_ev ON cc_case_events(tenant_id, case_id, created_at)',
+      `CREATE TABLE IF NOT EXISTS cc_qa_forms (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        criteria_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS cc_qa_evals (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        form_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        agent_user_id TEXT,
+        evaluator_id TEXT NOT NULL,
+        scores_json TEXT NOT NULL,
+        score INTEGER NOT NULL,
+        comment TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_qa_cc ON cc_qa_evals(tenant_id, cc_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_qa_conv ON cc_qa_evals(tenant_id, conversation_id)',
+      `CREATE TABLE IF NOT EXISTS cc_lists (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        total INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_lists_campaign ON cc_lists(tenant_id, campaign_id)',
+      `CREATE TABLE IF NOT EXISTS cc_contacts (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        list_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        name TEXT,
+        phone TEXT,
+        email TEXT,
+        data_json TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER NOT NULL DEFAULT 0,
+        last_at INTEGER,
+        last_code TEXT,
+        assigned_user_id TEXT,
+        conversation_id TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_contacts_next ON cc_contacts(tenant_id, campaign_id, status, next_at)',
+      'CREATE INDEX IF NOT EXISTS ix_contacts_list ON cc_contacts(tenant_id, list_id)',
+      `CREATE TABLE IF NOT EXISTS cc_exclusions (
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, cc_id, phone)
+      )`,
+      `CREATE TABLE IF NOT EXISTS cc_flows (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        draft_json TEXT NOT NULL,
+        published_json TEXT,
+        version INTEGER NOT NULL DEFAULT 0,
+        published_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_flows_cc ON cc_flows(tenant_id, cc_id)',
+      `CREATE TABLE IF NOT EXISTS cc_report_schedules (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        campaign_id TEXT,
+        emails_json TEXT NOT NULL,
+        frequency TEXT NOT NULL DEFAULT 'daily',
+        last_sent_at INTEGER,
+        created_by TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS cc_counters (
+        tenant_id TEXT NOT NULL,
+        k TEXT NOT NULL,
+        n INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (tenant_id, k)
+      )`,
+    ].map((s) => db.prepare(s)),
+  )
 }
 
 async function seedModels(db: D1Database) {

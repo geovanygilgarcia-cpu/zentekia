@@ -32,7 +32,7 @@ export interface UserRow {
   tenant_id: string | null
   email: string
   name: string | null
-  role: 'superadmin' | 'owner' | 'editor' | 'supervisor' | 'agent'
+  role: 'superadmin' | 'owner' | 'editor' | 'supervisor' | 'agent' | 'backoffice'
   password_hash: string | null
   totp_secret_enc: string | null
   totp_enabled: number
@@ -41,6 +41,8 @@ export interface UserRow {
   last_login_at: number | null
   /** Contact Center al que pertenece; null = dueño o administrador del cliente (ve todos) */
   cc_id?: string | null
+  /** Rol personalizado del Contact Center (permisos por encima del rol base) */
+  cc_role_id?: string | null
 }
 
 export interface ContactCenterRow {
@@ -57,6 +59,8 @@ export interface ContactCenterRow {
   concurrent: number | null
   status: 'active' | 'disabled'
   created_at: number
+  /** Ajustes de acceso y supervisión (MFA obligatorio, sesión única, alertas): ver lib/cc-perms.ts */
+  settings_json?: string | null
 }
 
 export interface SessionRow {
@@ -121,6 +125,8 @@ export interface AgentConfig {
   cc_ai?: boolean
   /** Herramientas opcionales del asistente (sección Herramientas del portal) */
   tools?: ToolsConfig
+  /** Flujo publicado del Contact Center que atiende primero en este canal (menús, preguntas, condiciones) */
+  flow_id?: string | null
 }
 
 export type WebhookEvent = 'conversation.analyzed' | 'lead.detected' | 'handoff.requested'
@@ -325,6 +331,12 @@ export interface ConversationRow {
   analyzed_at?: number | null
   analysis_attempts?: number
   lead_notified?: number
+  /** v13: campaña del Contact Center, tipificación y estado del flujo */
+  campaign_id?: string | null
+  disposition_code?: string | null
+  disposition_label?: string | null
+  disposed_at?: number | null
+  flow_json?: string | null
 }
 
 export type LeadStatus = 'hot' | 'warm' | 'cold' | 'none'

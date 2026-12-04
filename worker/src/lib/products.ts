@@ -64,5 +64,5 @@ export function ccConcurrentLimit(t: Pick<TenantRow, 'products_json'>): number |
 }
 
 /** Roles que ocupan licencia del contact center */
-export const LICENSED_ROLES = ['agent', 'supervisor'] as const
+export const LICENSED_ROLES = ['agent', 'supervisor', 'backoffice'] as const
 export const isLicensedRole = (r: string) => (LICENSED_ROLES as readonly string[]).includes(r)

@@ -85,6 +85,24 @@ export interface WaTemplate {
   supported: boolean
 }
 
+/** Plantilla con su estado en Meta (gestor de plantillas del Contact Center) */
+export interface WaTemplateInfo extends WaTemplate {
+  status: 'APPROVED' | 'PENDING' | 'REJECTED' | 'PAUSED' | 'DISABLED' | string
+  reason: string | null
+}
+
+/** Alta de una plantilla: solo cuerpo con variables {{1}}…, encabezado de texto opcional, pie y botones de respuesta rápida */
+export interface WaTemplateDraft {
+  name: string
+  language: string
+  category: 'UTILITY' | 'MARKETING' | 'AUTHENTICATION'
+  header?: string
+  body: string
+  footer?: string
+  examples: string[]
+  buttons: string[]
+}
+
 export interface WaConnector {
   provider: WaProvider
   /** Valida la llave y devuelve los números que puede usar */
@@ -97,6 +115,10 @@ export interface WaConnector {
   sendText(env: Env, creds: WaCreds, to: string, text: string): Promise<string>
   sendTemplate(env: Env, creds: WaCreds, to: string, t: { name: string; language: string; params: string[] }): Promise<string>
   templates(env: Env, creds: WaCreds): Promise<WaTemplate[]>
+  /** Todas las plantillas del número con su estado (aprobada, pendiente, rechazada y motivo) */
+  allTemplates(env: Env, creds: WaCreds): Promise<WaTemplateInfo[]>
+  /** Manda una plantilla nueva a revisión de Meta */
+  createTemplate(env: Env, creds: WaCreds, t: WaTemplateDraft): Promise<void>
   media(env: Env, creds: WaCreds, m: WaMedia): Promise<{ body: ArrayBuffer; type: string } | null>
 }
 
@@ -208,6 +230,20 @@ function templateFrom(t: { name?: string; language?: string; category?: string; 
   return { name: String(t.name), language: String(t.language), category: t.category ? String(t.category) : null, body: String(body), variables: vars, supported: headerOk && buttonsOk }
 }
 
+function templateInfo(t: Record<string, any>): WaTemplateInfo {
+  return { ...templateFrom(t), status: String(t.status ?? 'PENDING').toUpperCase(), reason: t.rejected_reason || t.reason || t.qualityRating?.reason || null }
+}
+
+/** Componentes de la Cloud API para dar de alta una plantilla */
+function draftComponents(t: WaTemplateDraft) {
+  const comps: Array<Record<string, unknown>> = []
+  if (t.header) comps.push({ type: 'HEADER', format: 'TEXT', text: t.header })
+  comps.push({ type: 'BODY', text: t.body, ...(t.examples.length ? { example: { body_text: [t.examples] } } : {}) })
+  if (t.footer) comps.push({ type: 'FOOTER', text: t.footer })
+  if (t.buttons.length) comps.push({ type: 'BUTTONS', buttons: t.buttons.map((text) => ({ type: 'QUICK_REPLY', text })) })
+  return comps
+}
+
 const templateComponents = (params: string[]) => (params.length ? [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text })) }] : [])
 
 /* ---------------- 360dialog ---------------- */
@@ -273,6 +309,14 @@ export const dialog360: WaConnector = {
     const j = (await call(`${d360Base(env)}/message_templates?limit=250`, { headers: { 'D360-API-KEY': creds.apiKey } }, '360dialog')) as any
     const list: any[] = j?.data ?? j?.waba_templates ?? []
     return list.filter((t) => String(t?.status).toUpperCase() === 'APPROVED').map(templateFrom)
+  },
+  async allTemplates(env, creds) {
+    const j = (await call(`${d360Base(env)}/message_templates?limit=250`, { headers: { 'D360-API-KEY': creds.apiKey } }, '360dialog')) as any
+    const list: any[] = j?.data ?? j?.waba_templates ?? []
+    return list.map(templateInfo)
+  },
+  async createTemplate(env, creds, t) {
+    await call(`${d360Base(env)}/v1/configs/templates`, { method: 'POST', headers: { 'D360-API-KEY': creds.apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: t.name, language: t.language, category: t.category, components: draftComponents(t) }) }, '360dialog')
   },
   async media(env, creds, m) {
     if (!m.id) return null
@@ -369,6 +413,16 @@ export const ycloud: WaConnector = {
     if (creds.wabaId) q.set('filter.wabaId', creds.wabaId)
     const j = (await call(`${ycBase(env)}/whatsapp/templates?${q}`, { headers: { 'X-API-Key': creds.apiKey } }, 'YCloud')) as any
     return (j?.items ?? []).filter((t: any) => String(t?.status).toUpperCase() === 'APPROVED').map(templateFrom)
+  },
+  async allTemplates(env, creds) {
+    const q = new URLSearchParams({ limit: '100' })
+    if (creds.wabaId) q.set('filter.wabaId', creds.wabaId)
+    const j = (await call(`${ycBase(env)}/whatsapp/templates?${q}`, { headers: { 'X-API-Key': creds.apiKey } }, 'YCloud')) as any
+    return (j?.items ?? []).map(templateInfo)
+  },
+  async createTemplate(env, creds, t) {
+    if (!creds.wabaId) throw new WaError('YCloud: este número no tiene la cuenta de WhatsApp Business (WABA) registrada. Vuelve a conectarlo.', 400)
+    await call(`${ycBase(env)}/whatsapp/templates`, { method: 'POST', headers: { 'X-API-Key': creds.apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ wabaId: creds.wabaId, name: t.name, language: t.language, category: t.category, components: draftComponents(t) }) }, 'YCloud')
   },
   async media(_env, creds, m) {
     if (!m.link) return null

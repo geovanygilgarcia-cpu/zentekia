@@ -22,10 +22,11 @@ import { productsOf } from '../lib/products'
 import { match } from '../lib/router'
 import { currentCc } from '../lib/cc'
 import { ContactCenterRepo, publicCc } from '../db/cc-repo'
+import { ccOpsRoutes } from './cc-ops'
 
 const MAX_CHANNELS = 20
 
-export async function ccRoutes(env: Env, request: Request, url: URL, tenant: TenantRow, sub: string): Promise<Response> {
+export async function ccRoutes(env: Env, request: Request, url: URL, tenant: TenantRow, sub: string, ctx: ExecutionContext): Promise<Response> {
   const auth = await loadSession(env, request, 'portal', tenant)
   const m = request.method
   if (!auth) fail(401, 'unauthenticated', 'Tu sesión terminó. Vuelve a entrar.')
@@ -85,11 +86,18 @@ export async function ccRoutes(env: Env, request: Request, url: URL, tenant: Ten
     const a = (await ccChannels()).find((x) => x.id === p!.id)
     if (!a) fail(404, 'not_found', 'Canal no encontrado.')
     const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80).optional(), welcome_message: z.string().trim().max(600).optional(), instructions: z.string().trim().max(8000).optional() }))
-    const isAi = parseJson<AgentConfig>(a!.config_json, {}).mode !== 'human'
+    // Las instrucciones de IA también se editan en canales «sin IA» de un Contact Center con IA (campañas con IA)
+    const owner = a!.cc_id ? await new ContactCenterRepo(env.DB).byId(tenant.id, a!.cc_id) : null
+    const isAi = parseJson<AgentConfig>(a!.config_json, {}).mode !== 'human' || Boolean(owner?.ai)
     await repo.updateAgent(a!.id, { name: b.name, welcome_message: b.welcome_message, system_prompt: isAi ? b.instructions : undefined })
     await audit('cc.channel_updated', { agent_id: a!.id })
     return json({ ok: true })
   }
 
+  // Operación del Contact Center (v13): campañas, supervisión, reportes, backoffice, calidad, marcador, flujos…
+  const opCc = chosen ?? (await new ContactCenterRepo(env.DB).list(tenant.id)).find((x) => x.status === 'active') ?? null
+  if (!opCc) fail(400, 'no_cc', 'Este cliente no tiene Contact Center.')
+  const r = await ccOpsRoutes(env, request, url, ctx, tenant, auth!, opCc!, sub)
+  if (r) return r
   return fail(404, 'not_found', 'Ruta no encontrada.')
 }
