@@ -14,6 +14,7 @@ import { ContactCenterRepo } from '../db/cc-repo'
 import { PlatformRepo } from '../db/platform-repo'
 import type { TenantRow } from '../db/types'
 import { portalUrl } from '../lib/hosts'
+import { ccForcesMfa } from '../lib/cc-perms'
 import { clientIp, fail, json, randomToken, readJson, SECURITY_HEADERS, sha256Hex } from '../lib/http'
 
 const TOKEN_TTL_MS = 60_000
@@ -39,7 +40,7 @@ export async function ccLoginApi(env: Env, request: Request, url: URL): Promise<
   if (cc.status !== 'active') fail(403, 'cc_disabled', 'Este Contact Center no está activo. Contacta a tu administrador.')
   const portal = portalUrl(env, url, tenant.slug).replace(/\/$/, '')
   // Con verificación en dos pasos se termina de entrar en el portal del cliente
-  if (totpNeeded(env, user)) return json({ redirect: `${portal}/cc/`, totp: true })
+  if (totpNeeded(env, user) || (await ccForcesMfa(env.DB, user))) return json({ redirect: `${portal}/cc/`, totp: true })
   const t = randomToken(32)
   await platform.insertOneTime({ token_hash: await sha256Hex(t), kind: 'cc_login', user_id: user.id, tenant_id: tenant.id, data: null, expires_at: Date.now() + TOKEN_TTL_MS })
   return json({ redirect: `${portal}/cc/entrar?t=${encodeURIComponent(t)}` })

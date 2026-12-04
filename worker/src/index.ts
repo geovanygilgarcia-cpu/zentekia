@@ -23,6 +23,7 @@ import { inboxRoutes } from './routes/inbox'
 import { whatsappRoutes } from './routes/whatsapp'
 import { handleWaWebhook } from './channels/process'
 import { ccRoutes } from './routes/cc'
+import { sendScheduledReports } from './routes/cc-ops'
 import { ccLoginApi, ccLoginExchange, ccLoginPage, ccLoginScript } from './routes/cc-login'
 import { ccDisplayName, productsOf } from './lib/products'
 import { asset } from './assets'
@@ -127,7 +128,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     if (rest.startsWith('/v1/auth/')) return authRoutes(env, request, 'portal', tenant, rest.slice('/v1/auth/'.length))
     if (rest.startsWith('/v1/inbox/')) return inboxRoutes(env, request, url, tenant, rest.slice('/v1/inbox/'.length), ctx)
     if (rest.startsWith('/v1/whatsapp/')) return whatsappRoutes(env, request, url, tenant, rest.slice('/v1/whatsapp/'.length))
-    if (rest.startsWith('/v1/cc/')) return ccRoutes(env, request, url, tenant, rest.slice('/v1/cc/'.length))
+    if (rest.startsWith('/v1/cc/')) return ccRoutes(env, request, url, tenant, rest.slice('/v1/cc/'.length), ctx)
     if (rest.startsWith('/v1/')) return portalRoutes(env, request, url, tenant, rest.slice('/v1/'.length))
     // Contact Center (agentes humanos): otra aplicación, mismo inicio de sesión y misma API
     if (request.method === 'GET' && rest === '/cc') return Response.redirect(`${url.origin}${base}/cc/`, 302)
@@ -286,6 +287,8 @@ async function cron(env: Env) {
   await sweepVoiceCalls(env).catch((e) => console.error('voice_sweep', e))
   // Resumen y prospecto de las conversaciones cerradas o inactivas
   await sweepAnalysis(env).catch((e) => console.error('analysis_sweep', e))
+  // Contact Center: reportes programados por correo
+  await sendScheduledReports(env).catch((e) => console.error('cc_reports', e))
 }
 
 export { adminCookieName }

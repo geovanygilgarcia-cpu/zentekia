@@ -2,27 +2,45 @@
   Zentekia Contact Center (/cc/ del portal de cada cliente).
   Producto aparte de los agentes virtuales: aquí entran los agentes humanos, se ponen en línea y atienden
   chat web y WhatsApp. Mismo inicio de sesión y misma API que el portal (cookie del cliente + /v1).
-    #/                     bandeja (todas las personas)
-    #/supervision          equipo en línea, colas, respuestas rápidas y métricas (supervisor y admins)
-    #/canales[/<id>/<tab>] canales sin IA: chat web (widget e instalación) y WhatsApp (admins)
-    #/seguridad · #/equipo  dominios autorizados y personas con licencias (owner)
-    #/cuenta               mi cuenta
+    #/bandeja                espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
+    #/marcador               listas de las campañas, contacto por contacto
+    #/supervision            supervisión en vivo, colas y respuestas rápidas
+    #/campanas[/<id>/<tab>]  campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
+    #/flujos[/<id>]          editor de flujos
+    #/plantillas             plantillas de WhatsApp (HSM)
+    #/reportes               reportería
+    #/backoffice[/<id>]      casos derivados
+    #/calidad                muestreo y evaluaciones
+    #/canales[/<id>/<tab>]   canales: chat web (widget e instalación), WhatsApp e IA
+    #/acceso                 roles personalizados, MFA, sesión única y alta masiva
+    #/equipo · #/seguridad · #/cuenta
+  Lo que ve cada quien sale de sus permisos (cc/me): rol base o rol personalizado del Contact Center.
 */
 import { render } from 'preact'
 import { useEffect, useState } from 'preact/hooks'
 import { createApi } from '../shared/api.js'
 import { AuthGate } from '../shared/Auth.jsx'
-import { Toasts } from '../shared/toast.jsx'
+import { Toasts, toast } from '../shared/toast.jsx'
 import UserMenu from '../shared/UserMenu.jsx'
 import { ThemeSwitch, ThemeToggle } from '../shared/Theme.jsx'
 import { stackTablesOnMobile } from '../shared/tableStack.js'
-import { Inbox, InboxConfig, Presence } from '../portal/sections/Bandeja.jsx'
+import { Inbox, Presence } from '../portal/sections/Bandeja.jsx'
 import Equipo from '../portal/sections/Equipo.jsx'
 import Seguridad from '../portal/sections/Seguridad.jsx'
 import MiCuenta from '../portal/sections/MiCuenta.jsx'
-import { PageHead } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import Canales from './Canales.jsx'
+import { CcCtx, StateSelect, can } from './lib.jsx'
+import { WorkPanel } from './Workspace.jsx'
+import Supervision from './Supervision.jsx'
+import Campanas from './Campanas.jsx'
+import Marcador from './Marcador.jsx'
+import Flujos from './Flujos.jsx'
+import Plantillas from './Plantillas.jsx'
+import Reportes from './Reportes.jsx'
+import Backoffice from './Backoffice.jsx'
+import Calidad from './Calidad.jsx'
+import Acceso from './Acceso.jsx'
 import '../portal/portal.css'
 import './cc.css'
 
@@ -31,31 +49,41 @@ const api = createApi(root.dataset.base)
 const PORTAL = root.dataset.portal
 const HAS_VA = root.dataset.va === '1'
 
-const ROLE_LABEL = { owner: 'Propietario', editor: 'Administrador', supervisor: 'Supervisor', agent: 'Agente' }
-const LEAD = ['owner', 'editor', 'supervisor']
+const ROLE_LABEL = { owner: 'Propietario', editor: 'Administrador', supervisor: 'Supervisor', agent: 'Agente', backoffice: 'Backoffice' }
 const ADMIN = ['owner', 'editor']
 
+/** Secciones: perm = permiso del Contact Center; roles = roles base (para las secciones de siempre) */
 const SECTIONS = [
-  { id: 'bandeja', label: 'Bandeja', icon: 'inbox', roles: ['owner', 'editor', 'supervisor', 'agent'] },
-  { id: 'supervision', label: 'Supervisión', icon: 'users', roles: LEAD },
-  { id: 'canales', label: 'Canales', icon: 'chat', roles: ADMIN },
-  { id: 'equipo', label: 'Equipo y licencias', icon: 'user', roles: ['owner'] },
-  { id: 'seguridad', label: 'Seguridad', icon: 'shield', roles: ['owner'] },
-  { id: 'cuenta', label: 'Mi cuenta', icon: 'user', roles: ['owner', 'editor', 'supervisor', 'agent'] },
+  { id: 'bandeja', label: 'Bandeja', icon: 'inbox', perm: 'workspace', group: 'Atención' },
+  { id: 'marcador', label: 'Marcador', icon: 'phone', perm: 'workspace', group: 'Atención', needsCampaign: true },
+  { id: 'backoffice', label: 'Backoffice', icon: 'list', perm: 'backoffice.cases', group: 'Atención' },
+  { id: 'supervision', label: 'Supervisión', icon: 'users', perm: 'supervision.view', group: 'Gestión' },
+  { id: 'reportes', label: 'Reportes', icon: 'chart', perm: 'reports.view', group: 'Gestión' },
+  { id: 'calidad', label: 'Calidad', icon: 'target', perm: 'quality.evaluate', group: 'Gestión' },
+  { id: 'campanas', label: 'Campañas', icon: 'bolt', perm: 'campaigns.manage', group: 'Configuración' },
+  { id: 'flujos', label: 'Flujos', icon: 'compass', perm: 'flows.manage', group: 'Configuración' },
+  { id: 'plantillas', label: 'Plantillas HSM', icon: 'whatsapp', perm: 'templates.manage', group: 'Configuración' },
+  { id: 'canales', label: 'Canales', icon: 'chat', roles: ADMIN, group: 'Configuración' },
+  { id: 'acceso', label: 'Roles y acceso', icon: 'shield', perm: 'access.manage', group: 'Configuración' },
+  { id: 'equipo', label: 'Equipo y licencias', icon: 'user', roles: ['owner'], group: 'Configuración' },
+  { id: 'seguridad', label: 'Seguridad', icon: 'shield', roles: ['owner'], group: 'Configuración' },
+  { id: 'cuenta', label: 'Mi cuenta', icon: 'user', roles: ['owner', 'editor', 'supervisor', 'agent', 'backoffice'], group: null },
 ]
 
 function parseHash() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent)
-  return { section: parts[0] || 'bandeja', a: parts[1] || null, b: parts[2] || null }
+  return { section: parts[0] || '', a: parts[1] || null, b: parts[2] || null }
 }
 
 function ContactCenter({ me, logout, reloadMe }) {
   const [r, setR] = useState(parseHash())
   const [boot, setBoot] = useState(null)
+  const [ccMe, setCcMe] = useState(null)
   const [error, setError] = useState(null)
   const role = me.impersonating ? 'owner' : me.user.role
   const readOnly = Boolean(me.read_only)
   const ccKey = `zk_cc_${root.dataset.slug}`
+  const loadMe = () => api.get('cc/me').then(setCcMe).catch((e) => setError(e.message))
   const loadBoot = () =>
     api
       .get('inbox/bootstrap')
@@ -72,6 +100,7 @@ function ContactCenter({ me, logout, reloadMe }) {
         }
         setBoot(b)
       })
+      .then(loadMe)
       .catch((e) => setError(e.message))
   const switchCc = (id) => {
     try {
@@ -79,38 +108,64 @@ function ContactCenter({ me, logout, reloadMe }) {
     } catch {}
     api.setHeader('X-CC', id)
     setBoot(null)
-    api.get('inbox/bootstrap').then(setBoot).catch((e) => setError(e.message))
+    setCcMe(null)
+    api.get('inbox/bootstrap').then(setBoot).then(loadMe).catch((e) => setError(e.message))
   }
   useEffect(() => {
     loadBoot()
     const onHash = () => setR(parseHash())
+    const onMe = () => loadMe()
     window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
+    window.addEventListener('zk:me', onMe)
+    // El estado del agente se refresca cada minuto (postllamada, cambios forzados por supervisión)
+    const t = setInterval(loadMe, 60_000)
+    return () => {
+      window.removeEventListener('hashchange', onHash)
+      window.removeEventListener('zk:me', onMe)
+      clearInterval(t)
+    }
   }, [])
-  if (!boot) return <div class="loading" style="padding:40px">{error || 'Cargando el Contact Center…'}</div>
+  if (!boot || !ccMe) return <div class="loading" style="padding:40px">{error || 'Cargando el Contact Center…'}</div>
 
-  const sections = SECTIONS.filter((s) => s.roles.includes(role))
+  const cme = { ...ccMe, user_id: boot.me.id, lead: boot.me.lead }
+  const allowed = (s) => (s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
+  const sections = SECTIONS.filter(allowed)
   const s = sections.find((x) => x.id === r.section) || sections[0]
   const roleLabel = me.impersonating ? 'Soporte · solo lectura' : ROLE_LABEL[role] || role
   const go = (id) => (location.hash = `#/${id}`)
   const props = { api, me, readOnly, reloadMe, go }
+  // Avisos de supervisión que llegan por el WebSocket de la bandeja
+  const onEvent = (ev) => {
+    if (ev.type === 'supervisor.message') toast(`💬 ${ev.from}: ${ev.text}`)
+    if (ev.type === 'supervisor.whisper') toast(`🔈 ${ev.from}: ${ev.text}`)
+    if (ev.type === 'supervisor.state') {
+      toast(`${ev.by} cambió tu estado a ${ev.label}`)
+      loadMe()
+      loadBoot()
+    }
+    if (ev.type === 'presence.changed' && ev.user_id === boot.me.id) loadMe()
+  }
 
   let view
-  if (s.id === 'bandeja') view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
-  else if (s.id === 'supervision')
-    view = (
-      <>
-        <PageHead title="Supervisión" sub="Quién está en línea, cuánta carga tiene cada persona, colas, respuestas rápidas y tiempos de atención." />
-        <InboxConfig api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
-      </>
-    )
+  if (s.id === 'bandeja')
+    view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} onEvent={onEvent} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} d={d} reload={reload} readOnly={readOnly} />} />
+  else if (s.id === 'marcador') view = <Marcador api={api} me={cme} readOnly={readOnly} />
+  else if (s.id === 'supervision') view = <Supervision api={api} me={cme} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
+  else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
+  else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />
+  else if (s.id === 'plantillas') view = <Plantillas api={api} readOnly={readOnly} />
+  else if (s.id === 'reportes') view = <Reportes api={api} me={cme} />
+  else if (s.id === 'backoffice') view = <Backoffice api={api} readOnly={readOnly} caseId={r.a} />
+  else if (s.id === 'calidad') view = <Calidad api={api} me={cme} readOnly={readOnly} />
+  else if (s.id === 'acceso') view = <Acceso api={api} me={cme} readOnly={readOnly} />
   else if (s.id === 'canales') view = <Canales key={boot.cc.id} {...props} cc={boot.cc} channelId={r.a} tab={r.b} />
   else if (s.id === 'equipo') view = <Equipo key={boot.cc.id} {...props} />
   else if (s.id === 'seguridad') view = <Seguridad {...props} />
   else view = <MiCuenta {...props} />
 
+  let lastGroup
   return (
-    <>
+    <CcCtx.Provider value={cme}>
       {me.impersonating && <div class="banner">Estás viendo el Contact Center como soporte de Zentekia, en modo solo lectura.</div>}
       <div class={'app cc-app' + (s.id === 'bandeja' ? ' cc-full' : '')}>
         <aside class="side">
@@ -130,15 +185,23 @@ function ContactCenter({ me, logout, reloadMe }) {
             <ThemeToggle />
             <UserMenu variant="icon" user={me.user} roleLabel={roleLabel} onLogout={logout} onAccount={() => go('cuenta')} />
           </div>
-          <div class="cc-presence"><Presence api={api} boot={boot} reload={loadBoot} readOnly={readOnly} /></div>
+          <div class="cc-presence">
+            {can(cme, 'workspace') ? <StateSelect api={api} me={cme} reload={() => { loadMe(); loadBoot() }} readOnly={readOnly} /> : role !== 'backoffice' && <Presence api={api} boot={boot} reload={loadBoot} readOnly={readOnly} />}
+            {boot.cc?.concurrent?.limit != null && can(cme, 'workspace') && <span class="small muted" title="Personas en línea / usuarios simultáneos permitidos"> {boot.cc.concurrent.online}/{boot.cc.concurrent.limit} en línea</span>}
+          </div>
           <nav aria-label="Secciones">
-            {sections.map((x) => (
-              <a key={x.id} class={'nv' + (s.id === x.id ? ' on' : '')} href={`#/${x.id}`} aria-current={s.id === x.id ? 'page' : undefined}>
-                <span class="nv-ic" aria-hidden="true"><Icon name={x.icon} /></span>
-                {x.label}
-                {x.id === 'bandeja' && boot.counts.unassigned > 0 && <span class="ib-n" style="margin-left:auto">{boot.counts.unassigned}</span>}
-              </a>
-            ))}
+            {sections.map((x) => {
+              const head = x.group && x.group !== lastGroup ? <div class="nv-group">{x.group}</div> : null
+              lastGroup = x.group ?? lastGroup
+              return [
+                head,
+                <a key={x.id} class={'nv' + (s.id === x.id ? ' on' : '')} href={`#/${x.id}`} aria-current={s.id === x.id ? 'page' : undefined}>
+                  <span class="nv-ic" aria-hidden="true"><Icon name={x.icon} /></span>
+                  {x.label}
+                  {x.id === 'bandeja' && boot.counts.unassigned > 0 && <span class="ib-n" style="margin-left:auto">{boot.counts.unassigned}</span>}
+                </a>,
+              ]
+            })}
             {HAS_VA && ADMIN.includes(role) && (
               <>
                 <div class="nv-group">Otros productos</div>
@@ -157,14 +220,14 @@ function ContactCenter({ me, logout, reloadMe }) {
         <main class="main" id="main">
           {s.id === 'bandeja' && (
             <div class="cc-top">
-              <h1 class="cc-title">Bandeja</h1>
-              <span class="small muted">{boot.me.name || boot.me.email} · {roleLabel}</span>
+              <h1 class="cc-title">Espacio del agente</h1>
+              <span class="small muted">{boot.me.name || boot.me.email} · {roleLabel}{cme.campaigns.filter((c) => c.status === 'active').length ? ` · Campañas: ${cme.campaigns.filter((c) => c.status === 'active').map((c) => c.name).join(', ')}` : ''}</span>
             </div>
           )}
           {view}
         </main>
       </div>
-    </>
+    </CcCtx.Provider>
   )
 }
 

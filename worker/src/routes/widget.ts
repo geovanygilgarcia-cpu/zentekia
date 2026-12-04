@@ -28,6 +28,8 @@ import { analyzeConversation } from '../leads/analyze'
 import { onHandoff } from '../tools'
 import { InboxRepo, type ConvStatus } from '../db/inbox-repo'
 import type { ConversationRow } from '../db/types'
+import { channelRoute } from '../lib/cc-campaign'
+import { runChannelFlow } from '../inbox/cc-runtime'
 import { aiAllowed, aiTurnsSinceEscalation, asksForHuman, closedElsewhere, contactCenterOn, escalate, inboxEvent, inboxSettings, publicName, type EscalationReason } from '../inbox/core'
 import { clientIp, fail, json, randomToken, readJson, SECURITY_HEADERS } from '../lib/http'
 import { hit } from '../lib/ratelimit'
@@ -280,6 +282,12 @@ function statusReply(convId: string, status: ConvStatus): Response {
   return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS } })
 }
 
+/** Mensajes de un flujo (menú, pregunta…) y el estado en que queda la conversación */
+function flowReply(convId: string, texts: string[], status: ConvStatus): Response {
+  const body = sse({ type: 'meta', conversation_id: convId }) + (texts.length ? sse({ type: 'delta', text: texts.join('\n\n') }) : '') + sse({ type: 'done', status, ended: status === 'closed', flow: true })
+  return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS } })
+}
+
 function staticReply(text: string, convId: string | null): Response {
   const body = sse({ type: 'meta', conversation_id: convId }) + sse({ type: 'delta', text }) + sse({ type: 'done', notice: true })
   return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS } })
@@ -326,8 +334,29 @@ async function chat(env: Env, request: Request, ctx: ExecutionContext, t: Widget
   if (!withinHours(theme)) return staticReply(theme.offline_message, cid)
 
   const portalBase = () => portalUrl(env, new URL(request.url), tenant.slug)
-  // Sin IA (canal del contact center o cliente sin agentes virtuales): directo a la cola de personas
-  if (!aiAllowed(tenant, agent)) {
+  // Contact Center (v13): la campaña activa del canal decide el modo de atención (sin IA, IA primero, copiloto, solo IA)
+  const route = await channelRoute(env, tenant, agent, 'web', aiAllowed(tenant, agent))
+  // Flujo del canal (menús, preguntas, condiciones): atiende antes que la IA o la cola
+  let flowPrefix = ''
+  const flow = contactCenterOn(env, tenant) ? await runChannelFlow(env, tenant.id, agent, conv, cid, text, !conv, route, false) : null
+  if (flow) {
+    if (flow.action === 'wait') return flowReply(cid, flow.messages, 'ai_active')
+    if (flow.action === 'end') {
+      if (await repo.endConversation(cid, 'agent')) {
+        await closedElsewhere(env, tenant.id, cid)
+        ctx.waitUntil(analyzeConversation(env, tenant, repo, cid, { portalBase: portalBase() }).catch((e) => console.error('analysis', e)))
+      }
+      return flowReply(cid, flow.messages, 'closed')
+    }
+    if (flow.action === 'human' || !route.ai) {
+      const r = await escalate(env, ctx, tenant, agent, cid, 'flow', { portalBase: portalBase(), queueId: flow.queue_id })
+      return flowReply(cid, flow.messages, r.status)
+    }
+    // pasa a la IA: sus mensajes salen antes de la respuesta
+    flowPrefix = flow.messages.join('\n\n')
+  }
+  // Sin IA (canal del contact center, modo «Sin IA» o «Copiloto», o cliente sin agentes virtuales): directo a la cola
+  if (!route.ai) {
     if (!contactCenterOn(env, tenant)) return staticReply('El chat no está disponible por el momento.', cid)
     const r = await escalate(env, ctx, tenant, agent, cid, 'direct', { portalBase: portalBase() })
     return statusReply(cid, r.status)
@@ -335,7 +364,8 @@ async function chat(env: Env, request: Request, ctx: ExecutionContext, t: Widget
 
   // Disparadores de escalamiento que no pasan por el modelo: petición explícita y máximo de turnos
   const inbox = inboxSettings(agent)
-  if (inbox.enabled && contactCenterOn(env, tenant)) {
+  // «Solo IA» no pasa a personas por petición (solo si la IA falla)
+  if (inbox.enabled && route.handoff && contactCenterOn(env, tenant)) {
     let reason: EscalationReason | null = null
     if (asksForHuman(text, inbox)) reason = 'keyword'
     else if (conv && inbox.max_ai_turns > 0 && (await aiTurnsSinceEscalation(env.DB, tenant.id, conv as ConversationRow & { escalated_at?: number | null })) >= inbox.max_ai_turns) reason = 'max_turns'
@@ -381,6 +411,7 @@ async function chat(env: Env, request: Request, ctx: ExecutionContext, t: Widget
 
   const run = async () => {
     await write({ type: 'meta', conversation_id: cid, message_id: assistantId })
+    if (flowPrefix) await write({ type: 'delta', text: `${flowPrefix}\n\n` })
     const st: { full: string; usage: { in: number; out: number } | null; resolved: Resolved | null; ended: boolean; handoff: boolean } = { full: '', usage: null, resolved: null, ended: false, handoff: false }
     const attempt = async (forceHosted: boolean, hostedId?: string) => {
       const r = await resolveModel(env, repo, tenant, agent, forceHosted, hostedId)
@@ -453,7 +484,7 @@ async function chat(env: Env, request: Request, ctx: ExecutionContext, t: Widget
       let after: ConvStatus = st.ended ? 'closed' : 'ai_active'
       if (st.handoff) {
         // Herramienta del agente IA: con la bandeja activa, la conversación pasa a una persona
-        if (!st.ended && inbox.enabled && contactCenterOn(env, tenant)) after = (await escalate(env, ctx, tenant, agent, cid, 'ai_tool', { portalBase: portalBase() })).status
+        if (!st.ended && inbox.enabled && route.handoff && contactCenterOn(env, tenant)) after = (await escalate(env, ctx, tenant, agent, cid, 'ai_tool', { portalBase: portalBase() })).status
         ctx.waitUntil(onHandoff(env, tenant, repo, agent, cid, portalBase()).catch((e) => console.error('handoff', e)))
       }
       await write({ type: 'done', message_id: assistantId, sources: showSources ? sources : [], ended: st.ended, status: after })
@@ -466,8 +497,19 @@ async function chat(env: Env, request: Request, ctx: ExecutionContext, t: Widget
         await repo.insertMessage({ id: assistantId, conversation_id: cid, role: 'assistant', content: st.full, tokens_in: tin, tokens_out: tout, model_id: st.resolved.model.id, estimated: 1, sources_json: null })
         await recordUsage(env, repo, tenant, { model: st.resolved.model, tokensIn: tin, tokensOut: tout, estimated: true, messageId: assistantId, conversationId: cid })
       }
+      // Regla de seguridad del Contact Center: si la IA falla, la conversación sigue por la cola humana
+      let fell: ConvStatus | null = null
+      if (!st.full && contactCenterOn(env, tenant) && (agent.cc_id || inbox.enabled)) {
+        try {
+          const r = await escalate(env, ctx, tenant, agent, cid, 'ai_error', { portalBase: portalBase() })
+          if (r.escalated) fell = r.status
+        } catch (e2) {
+          console.error('ai_error_escalate', e2)
+        }
+      }
       // Al visitante nunca se le manda el detalle del proveedor
-      await write({ type: 'error', message: theme.error_message })
+      if (fell) await write({ type: 'done', message_id: assistantId, sources: [], ended: fell === 'closed', status: fell })
+      else await write({ type: 'error', message: theme.error_message })
     } finally {
       try {
         await writer.close()

@@ -35,6 +35,7 @@ import {
 import { clientIp, fail, json, randomToken, readJson, safeEqual, sha256Hex } from '../lib/http'
 import { adminUrl } from '../lib/hosts'
 import { sendEmail } from '../lib/email'
+import { ccForcesMfa } from '../lib/cc-perms'
 
 const emailSchema = z.string().trim().toLowerCase().min(3).max(200)
 const RESET_TTL_MS = 30 * 60_000
@@ -64,7 +65,8 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
     }
     const u = user!
     if (kind === 'portal' && tenant!.status === 'suspended') fail(403, 'suspended', 'Esta cuenta está suspendida. Contacta a Zentekia.')
-    const needsTotp = totpNeeded(env, u)
+    // El Contact Center de la persona puede exigir verificación en dos pasos (Roles y acceso)
+    const needsTotp = totpNeeded(env, u) || (kind === 'portal' && (await ccForcesMfa(env.DB, u)))
     const { raw, csrf } = await createSession(env, request, { user: u, kind, tenantId: tenant?.id ?? null, mfaOk: !needsTotp })
     await repo.touchLogin(u.id)
     await repo.audit({ actor_id: u.id, actor_email: u.email, tenant_id: tenant?.id ?? null, action: 'auth.login', ip })
@@ -94,7 +96,7 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
     await repo.setPassword(u!.id, await hashPassword(body.password))
     if (body.name) await repo.setName(u!.id, body.name)
     const fresh = (await repo.userById(u!.id))!
-    const needsTotp = totpRequired(env, fresh)
+    const needsTotp = totpRequired(env, fresh) || (kind === 'portal' && (await ccForcesMfa(env.DB, fresh)))
     const { raw, csrf } = await createSession(env, request, { user: fresh, kind, tenantId: tenant?.id ?? null, mfaOk: !needsTotp })
     await repo.audit({ actor_id: fresh.id, actor_email: fresh.email, tenant_id: tenant?.id ?? null, action: 'auth.invite_accepted', ip })
     return json({ state: needsTotp ? 'enroll_totp' : 'ok', csrf }, 200, { 'Set-Cookie': setCookie(cookieName, raw, sessionCookieMaxAge) })
@@ -204,7 +206,7 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
 
   if (sub === 'totp/disable' && m === 'POST') {
     if (c.session.read_only) fail(403, 'read_only', 'Modo solo lectura.')
-    if (totpRequired(env, c.user)) fail(400, 'totp_required', 'Para tu tipo de cuenta la verificación en dos pasos es obligatoria.')
+    if (totpRequired(env, c.user) || (await ccForcesMfa(env.DB, c.user))) fail(400, 'totp_required', 'Para tu tipo de cuenta la verificación en dos pasos es obligatoria.')
     if (c.user.totp_enabled && !c.session.mfa_ok) fail(403, 'mfa_required', 'Primero ingresa tu código actual.')
     const body = await readJson(request, z.object({ password: z.string().max(200) }))
     if (tooManyAttempts(`pw:${c.user.id}`, 8)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
@@ -216,7 +218,7 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
 
   if (sub === 'profile' && m === 'PUT') {
     if (c.session.read_only) fail(403, 'read_only', 'Modo solo lectura.')
-    if (totpNeeded(env, c.user) && !c.session.mfa_ok) fail(403, 'mfa_required', 'Completa la verificación en dos pasos.')
+    if (!c.session.mfa_ok && !c.session.impersonator_id) fail(403, 'mfa_required', 'Completa la verificación en dos pasos.')
     const body = await readJson(request, z.object({ name: z.string().trim().min(1, 'Escribe tu nombre.').max(120) }))
     await repo.setName(c.user.id, body.name)
     await repo.audit({ actor_id: c.user.id, actor_email: c.user.email, tenant_id: tenant?.id ?? null, action: 'auth.profile_updated', ip })
@@ -225,7 +227,7 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
 
   if (sub === 'password' && m === 'POST') {
     if (c.session.read_only) fail(403, 'read_only', 'Modo solo lectura.')
-    if (totpNeeded(env, c.user) && !c.session.mfa_ok) fail(403, 'mfa_required', 'Completa la verificación en dos pasos.')
+    if (!c.session.mfa_ok && !c.session.impersonator_id) fail(403, 'mfa_required', 'Completa la verificación en dos pasos.')
     const body = await readJson(request, z.object({ current: z.string().max(200), next: z.string().max(200) }))
     if (!(await verifyPassword(body.current, c.user.password_hash))) fail(401, 'bad_credentials', 'La contraseña actual no es correcta.')
     const pol = passwordPolicy(body.next)
@@ -240,7 +242,7 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
 }
 
 export function meResponse(env: Env, c: AuthContext) {
-  const mfaPending = totpNeeded(env, c.user) && !c.session.mfa_ok && !c.session.impersonator_id
+  const mfaPending = !c.session.mfa_ok && !c.session.impersonator_id
   return {
     user: { id: c.user.id, email: c.user.email, name: c.user.name, role: c.session.impersonator_id ? 'owner' : c.user.role, totp_enabled: Boolean(c.user.totp_enabled), totp_required: totpRequired(env, c.user), last_login_at: c.user.last_login_at ?? null },
     state: !mfaPending ? 'ok' : c.user.totp_enabled ? 'totp' : 'enroll_totp',

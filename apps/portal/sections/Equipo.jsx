@@ -3,12 +3,13 @@ import { date } from '../../shared/api.js'
 import { toast } from '../../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from './common.jsx'
 
-const ROLE = { owner: 'Owner', editor: 'Editor', supervisor: 'Supervisor', agent: 'Agente (bandeja)' }
+const ROLE = { owner: 'Owner', editor: 'Editor', supervisor: 'Supervisor', agent: 'Agente (bandeja)', backoffice: 'Backoffice' }
 const ROLE_OPTIONS = [
   ['editor', 'Editor'],
   ['owner', 'Owner'],
   ['supervisor', 'Supervisor'],
   ['agent', 'Agente (bandeja)'],
+  ['backoffice', 'Backoffice (casos)'],
 ]
 
 export default function Equipo({ api, readOnly }) {
@@ -21,7 +22,7 @@ export default function Equipo({ api, readOnly }) {
   const [busy, run] = useAction()
   if (!data) return <Loading error={error} />
   // Solo los roles de los productos contratados; agentes y supervisores ocupan licencia del Contact Center
-  const options = ROLE_OPTIONS.filter(([v]) => data.products?.cc || (v !== 'agent' && v !== 'supervisor'))
+  const options = ROLE_OPTIONS.filter(([v]) => data.products?.cc || (v !== 'agent' && v !== 'supervisor' && v !== 'backoffice'))
   const seats = data.seats
   const dom = data.cc_domain
   const isCcLogin = (u) => dom && u.email.endsWith(`@${dom}`)
@@ -109,6 +110,7 @@ export default function Equipo({ api, readOnly }) {
                   <select value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })}>
                     <option value="agent">Asesor (bandeja)</option>
                     <option value="supervisor">Supervisor</option>
+                    <option value="backoffice">Backoffice (casos derivados)</option>
                     <option value="editor">Administrador (no ocupa licencia)</option>
                   </select>
                 </Field>

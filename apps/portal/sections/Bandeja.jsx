@@ -146,7 +146,11 @@ export function Presence({ api, boot, reload, readOnly }) {
   )
 }
 
-export function Inbox({ api, boot, reloadBoot, readOnly }) {
+/**
+ * renderWork(detail, reload, close) = panel de gestión del Contact Center (formulario, tipificación, copiloto):
+ * se muestra como pestaña «Gestión» junto a «Contacto». onEvent recibe los eventos del WebSocket.
+ */
+export function Inbox({ api, boot, reloadBoot, readOnly, renderWork, onEvent }) {
   const lead = boot.me.lead
   const [view, setView] = useState(() => (lead ? 'waiting' : 'mine'))
   const [queue, setQueue] = useState('')
@@ -184,6 +188,8 @@ export function Inbox({ api, boot, reloadBoot, readOnly }) {
   const live = useInboxSocket(
     api,
     (ev) => {
+      onEvent?.(ev)
+      if (ev.type?.startsWith('supervisor.')) return
       // Varios eventos seguidos: una sola recarga
       clearTimeout(refreshT.current)
       refreshT.current = setTimeout(loadList, 250)
@@ -286,16 +292,24 @@ export function Inbox({ api, boot, reloadBoot, readOnly }) {
             }}
             onBack={() => setSel(null)}
             onContact={() => setShowContact((x) => !x)}
+            onCloseRequest={renderWork && detail.campaign ? () => setShowContact(true) || window.dispatchEvent(new CustomEvent('zk:work-tab')) : null}
           />
         )}
       </section>
 
-      {sel && detail && <ContactPanel d={detail} boot={boot} onClose={() => setShowContact(false)} />}
+      {sel && detail && (
+        <ContactPanel
+          d={detail}
+          boot={boot}
+          onClose={() => setShowContact(false)}
+          work={renderWork ? renderWork(detail, () => { loadDetail(); loadList() }) : null}
+        />
+      )}
     </div>
   )
 }
 
-function Conversation({ api, boot, d, readOnly, reload, onBack, onContact }) {
+function Conversation({ api, boot, d, readOnly, reload, onBack, onContact, onCloseRequest }) {
   const c = d.conversation
   const me = boot.me
   const mine = c.status === 'human_active' && c.assignee_user_id === me.id
@@ -314,6 +328,18 @@ function Conversation({ api, boot, d, readOnly, reload, onBack, onContact }) {
     const el = listRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [d.messages.length])
+
+  // El copiloto (Contact Center) puede dejar una respuesta sugerida en el campo de texto
+  useEffect(() => {
+    const f = (e) => {
+      if (!d.can_reply) return
+      setMode('text')
+      setText(e.detail || '')
+      inputRef.current?.focus()
+    }
+    window.addEventListener('zk:compose', f)
+    return () => window.removeEventListener('zk:compose', f)
+  }, [d.can_reply])
 
   const slash = text.startsWith('/') ? text.slice(1).toLowerCase() : null
   const quick = useMemo(() => (slash == null ? [] : boot.quick_replies.filter((q) => q.shortcut.startsWith(slash)).slice(0, 6)), [slash, boot.quick_replies])
@@ -355,7 +381,7 @@ function Conversation({ api, boot, d, readOnly, reload, onBack, onContact }) {
             </>
           )}
           {canAct && (c.status === 'human_active' || c.status === 'waiting_human') && (mine || me.lead || c.status === 'waiting_human') && (
-            <button class="b" disabled={busy} onClick={() => confirm('¿Cerrar la conversación? El visitante verá que terminó.') && act('close', {}, 'Conversación cerrada')}>Cerrar</button>
+            <button class="b" disabled={busy} onClick={() => (onCloseRequest && c.assignee_user_id ? onCloseRequest() : confirm('¿Cerrar la conversación? El visitante verá que terminó.') && act('close', {}, 'Conversación cerrada'))}>Cerrar</button>
           )}
           <button class="icon-x ib-contact-btn" onClick={onContact} aria-label="Datos del contacto"><Icon name="user" size={16} /></button>
         </div>
@@ -542,8 +568,21 @@ function TransferDialog({ api, boot, c, assignOnly, onClose, done }) {
   )
 }
 
-function ContactPanel({ d, boot, onClose }) {
+function ContactPanel({ d, boot, onClose, work }) {
   const c = d.conversation
+  const [tab, setTab] = useState(work ? 'work' : 'contact')
+  useEffect(() => {
+    const f = () => setTab('work')
+    window.addEventListener('zk:work-tab', f)
+    return () => window.removeEventListener('zk:work-tab', f)
+  }, [])
+  if (work && tab === 'work')
+    return (
+      <aside class="ib-contact card" aria-label="Gestión de la interacción">
+        <PanelTabs tab={tab} setTab={setTab} onClose={onClose} />
+        {work}
+      </aside>
+    )
   const facts = [
     ['Nombre', c.contact_name],
     ['Correo', c.contact_email],
@@ -555,10 +594,14 @@ function ContactPanel({ d, boot, onClose }) {
   ].filter(([, v]) => v)
   return (
     <aside class="ib-contact card" aria-label="Datos del contacto">
-      <div class="ib-contact-head">
-        <span class="lead-sec-t" style="margin:0">Contacto</span>
-        <button class="icon-x ib-contact-close" onClick={onClose} aria-label="Cerrar datos del contacto"><Icon name="x" size={14} /></button>
-      </div>
+      {work ? (
+        <PanelTabs tab={tab} setTab={setTab} onClose={onClose} />
+      ) : (
+        <div class="ib-contact-head">
+          <span class="lead-sec-t" style="margin:0">Contacto</span>
+          <button class="icon-x ib-contact-close" onClick={onClose} aria-label="Cerrar datos del contacto"><Icon name="x" size={14} /></button>
+        </div>
+      )}
       {c.escalation_reason && (
         <div class="ib-box">
           <span class="lead-sec-t">Motivo del traspaso</span>
@@ -604,6 +647,18 @@ function ContactPanel({ d, boot, onClose }) {
         </div>
       )}
     </aside>
+  )
+}
+
+function PanelTabs({ tab, setTab, onClose }) {
+  return (
+    <div class="ib-contact-head ib-panel-tabs">
+      <div class="seg seg-xs" role="tablist">
+        <button type="button" role="tab" aria-selected={tab === 'work'} class={'b' + (tab === 'work' ? ' on' : '')} onClick={() => setTab('work')}>Gestión</button>
+        <button type="button" role="tab" aria-selected={tab === 'contact'} class={'b' + (tab === 'contact' ? ' on' : '')} onClick={() => setTab('contact')}>Contacto</button>
+      </div>
+      <button class="icon-x ib-contact-close" onClick={onClose} aria-label="Cerrar panel"><Icon name="x" size={14} /></button>
+    </div>
   )
 }
 

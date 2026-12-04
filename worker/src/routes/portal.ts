@@ -39,7 +39,7 @@ import { currentCc } from '../lib/cc'
 const hex = z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'color en formato #RRGGBB')
 
 /** Roles que el owner puede dar: editor administra; supervisor y agent trabajan en la bandeja */
-const TEAM_ROLES = ['owner', 'editor', 'supervisor', 'agent'] as const
+const TEAM_ROLES = ['owner', 'editor', 'supervisor', 'agent', 'backoffice'] as const
 
 /** Rol de cada mensaje en la exportación */
 const exportRole = (r: { role: string; sender: string | null; kind: string | null }) =>
@@ -178,7 +178,7 @@ export async function portalRoutes(env: Env, request: Request, url: URL, tenant:
   const any = () => guard(request, env, ctx, { roles: ['owner', 'editor'] })
   const owner = () => guard(request, env, ctx, { roles: ['owner'] })
   // Supervisores y agentes de la bandeja: solo lo básico del portal (resumen de la cuenta)
-  const anyRole = () => guard(request, env, ctx, { roles: ['owner', 'editor', 'supervisor', 'agent'] })
+  const anyRole = () => guard(request, env, ctx, { roles: ['owner', 'editor', 'supervisor', 'agent', 'backoffice'] })
   const audit = (action: string, detail?: unknown) =>
     platform.audit({ actor_id: ctx!.user.id, actor_email: ctx!.session.impersonator_id ? `soporte:${ctx!.user.email}` : ctx!.user.email, tenant_id: tenant.id, action, detail, ip })
   const role = () => (ctx!.session.impersonator_id ? 'owner' : ctx!.user.role)
@@ -1056,7 +1056,7 @@ export async function portalRoutes(env: Env, request: Request, url: URL, tenant:
         username: z.string().trim().toLowerCase().refine((s) => CC_USER_RE.test(s), 'usa minúsculas, números, punto, guion o guion bajo (p. ej. asesor1 o ana.lopez)'),
         name: z.string().trim().max(120).optional(),
         password: z.string().max(200),
-        role: z.enum(['agent', 'supervisor', 'editor']),
+        role: z.enum(['agent', 'supervisor', 'editor', 'backoffice']),
       }),
     )
     const pol = passwordPolicy(b.password)

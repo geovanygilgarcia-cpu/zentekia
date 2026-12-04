@@ -100,6 +100,54 @@ uno, otro o los dos (`tenants.products_json`, migración v11):
 - La bandeja y el traspaso IA → persona requieren el Contact Center. Los clientes existentes quedan solo con Agentes
   virtuales hasta que se les active.
 
+## Contact Center · operación (v13, mockup de módulos)
+
+Todo vive en `/cc/` y en la API `/v1/cc/…` (`worker/src/routes/cc-ops.ts`). Migración **v13** automática (no hay SQL a mano).
+
+- **Permisos** (`lib/cc-perms.ts`): cada persona tiene un rol base (`owner`, `editor`, `supervisor`, `agent` y el nuevo
+  `backoffice`) y, opcional, un **rol personalizado** del Contact Center que elige exactamente qué módulos ve
+  (atender, supervisión, acciones de supervisión, campañas, reportes, backoffice, calidad, marcador, flujos, plantillas,
+  roles y acceso). Dueño y administradores siempre tienen todo; solo ellos pueden dar poderes de administración.
+- **Roles y acceso**: verificación en dos pasos **obligatoria por Contact Center** (también en la entrada única),
+  **sesión única** (al entrar se cierran las demás) y **alta masiva** de usuarios `usuario@cc` desde CSV.
+- **Campañas** (`lib/cc-campaign.ts`, tabla `cc_campaigns`): canales, equipo (si se elige, solo ellos reciben), cola,
+  skills, horario con zona horaria y qué hacer fuera de horario (mensaje y buzón · solo cola · mensaje y cerrar),
+  metas (nivel de servicio 80/20, contactabilidad, TMO), **árbol de tipificación** de dos niveles con tipo de resultado,
+  **formulario** del agente (texto, número, fecha, lista, teléfono, correo; obligatorios validados en el servidor),
+  postllamada, marcador y **modo de atención por canal**: `Sin IA` · `IA primero` · `Copiloto` · `Solo IA`.
+  Un canal solo puede estar en una campaña activa. Las conversaciones toman la campaña de su canal al entrar a la bandeja.
+  - **Regla de seguridad**: si la IA falla (o el Contact Center no tiene IA), la conversación pasa a la cola humana
+    (motivo `ai_error`), en chat web y WhatsApp.
+  - Una cola sin integrantes ya no deja conversaciones atoradas: recibe cualquiera del Contact Center (o del equipo de la campaña).
+- **Espacio del agente**: estados (Disponible, Postllamada, Descanso, Comida, Capacitación, Reunión, Ausente, Desconectado)
+  con bitácora `cc_state_log`; panel **Gestión** junto al chat con formulario, tipificación («Tipificar y cerrar»;
+  si la campaña la pide, el cierre sin tipificar se rechaza con `disposition_required`), **copiloto** (respuesta
+  sugerida, resumen y tipificación; el agente decide) y **derivar a backoffice**. La postllamada vuelve sola a
+  Disponible (la aplica el reparto aunque el navegador se cierre).
+- **Supervisión en vivo** (`lib/cc-reports.ts`): en cola, nivel de servicio, TMO, ASA, abandono y agentes en línea de hoy;
+  agentes con estado y tiempo en estado; colas con espera máxima; alertas (umbral de SLA, descansos largos, cola sin
+  nadie disponible). Acciones: forzar estado, mensaje al agente (solo le llega a esa persona por su WebSocket),
+  **susurro** en chats (nota que ve quien atiende) e intervenir.
+- **Reportería**: ofrecidas/atendidas/abandonadas por intervalo (15, 30, 60 min), nivel de servicio, ASA, TMO, abandono,
+  ocupación y contactabilidad; tiempo por estado y agente; tipificaciones. Exporta a Excel y CSV y **programa envíos
+  por correo** (diario o semanal, los manda el cron).
+- **Backoffice**: casos (`cc_cases`) con número, SLA, responsable, prioridad, bitácora, intentos de contacto y la
+  conversación de origen con el formulario.
+- **Calidad**: formularios con criterios ponderados (un criterio crítico en 0 deja la nota en 0), muestreo aleatorio de
+  conversaciones cerradas por personas y evaluaciones con promedio por agente.
+- **Marcador** (vista previa / progresivo): listas CSV por campaña, **lista de exclusión** (compara los últimos 10 dígitos),
+  reintentos con tiempo mínimo, «volver a llamar» a una hora; dos agentes nunca reciben el mismo contacto. Envío de una
+  **plantilla de WhatsApp** a los contactos pendientes (variables mapeadas a campos del contacto).
+- **Flujos** (`inbox/flows.ts`): editor visual con menú, pregunta (valida correo, teléfono, número), condición (modo de IA,
+  horario o variable), plantilla, agente IA (con salida alternativa a personas), humano (a una cola), espera y fin.
+  Borrador y versiones publicadas, simulador y asignación por canal. Atiende las conversaciones nuevas antes que la IA o la cola.
+- **Plantillas HSM**: estado en Meta (aprobada, pendiente, rechazada y motivo) y alta de plantillas nuevas con vista
+  previa (360dialog y YCloud).
+
+Pendiente (necesita decisiones de infraestructura): **telefonía** (troncal SIP, softphone WebRTC, grabación,
+escucha/susurro/intervención de llamadas, ACD de voz y marcador predictivo/automático), **canal de correo** y el
+**portal del revendedor** con marca blanca. Los modos de voz y correo ya existen en la campaña, deshabilitados.
+
 ## WhatsApp · fase 2 (360dialog y YCloud)
 
 Cada asistente puede tener un número de WhatsApp Business conectado con **360dialog** o **YCloud** (el cliente elige).

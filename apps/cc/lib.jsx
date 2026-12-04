@@ -1,0 +1,168 @@
+/* Piezas compartidas del Contact Center: estados del agente, KPIs, tiempos, modales y gráficas simples */
+import { createContext } from 'preact'
+import { useContext, useEffect, useState } from 'preact/hooks'
+import { useAction } from '../portal/sections/common.jsx'
+
+/** Datos de la persona en este Contact Center (permisos, estado, campañas): cc/me */
+export const CcCtx = createContext(null)
+export const useCc = () => useContext(CcCtx)
+export const can = (me, perm) => Boolean(me?.perms?.includes(perm))
+
+export const STATE_CLS = { available: 'st-ok', wrap: 'st-wrap', break: 'st-warn', lunch: 'st-warn', training: 'st-info', meeting: 'st-info', away: 'st-warn', offline: 'st-off' }
+
+/** 125000 → 02:05 · 4000000 → 1:06:40 */
+export function clock(ms) {
+  if (ms == null || !Number.isFinite(ms)) return '—'
+  const s = Math.max(0, Math.round(ms / 1000))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const r = s % 60
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+export const hms = (ms) => {
+  const s = Math.max(0, Math.round((ms || 0) / 1000))
+  return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
+export const pct = (v) => (v == null ? '—' : `${v}%`)
+
+/** Re-render cada `ms` (relojes de tiempo en estado) */
+export function useTick(ms = 1000) {
+  const [, set] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => set((x) => x + 1), ms)
+    return () => clearInterval(t)
+  }, [ms])
+}
+
+/** Selector de estado del agente (Disponible, Postllamada, Descanso…) con reloj de postllamada */
+export function StateSelect({ api, me, reload, readOnly }) {
+  const [busy, run] = useAction()
+  useTick(1000)
+  const left = me.wrap_until ? me.wrap_until - Date.now() : null
+  // Al terminar la postllamada se vuelve a «Disponible» (el servidor también lo hace en el siguiente reparto)
+  useEffect(() => {
+    if (me.state !== 'wrap' || !me.wrap_until) return
+    const t = setTimeout(() => api.put('cc/state', { state: 'available' }).catch(() => {}).finally(reload), Math.max(0, me.wrap_until - Date.now()) + 300)
+    return () => clearTimeout(t)
+  }, [me.state, me.wrap_until])
+  if (!can(me, 'workspace')) return null
+  const set = (state) => run(() => api.put('cc/state', { state })).then(reload)
+  return (
+    <div class="cc-state">
+      <span class={'cc-state-dot ' + (STATE_CLS[me.state] || '')} aria-hidden="true" />
+      <label class="sr-only" for="cc-state">Tu estado</label>
+      <select id="cc-state" value={me.state} disabled={busy || readOnly} onChange={(e) => set(e.target.value)}>
+        {me.states.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+      </select>
+      {me.state === 'wrap' && left != null && left > 0 && <span class="cc-wrap-clock" title="Postllamada">{clock(left)}</span>}
+    </div>
+  )
+}
+
+export function Kpi({ label, value, sub, tone }) {
+  return (
+    <div class={'kpi cc-kpi' + (tone ? ` cc-kpi-${tone}` : '')}>
+      <div class="k">{label}</div>
+      <div class="v">{value}</div>
+      {sub && <div class="s">{sub}</div>}
+    </div>
+  )
+}
+
+export function Modal({ title, onClose, children, wide }) {
+  useEffect(() => {
+    const k = (e) => e.key === 'Escape' && onClose()
+    document.addEventListener('keydown', k)
+    return () => document.removeEventListener('keydown', k)
+  }, [])
+  return (
+    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div class={'modal' + (wide ? ' cc-modal-wide' : '')} role="dialog" aria-modal="true" aria-label={title}>
+        <div class="cc-modal-head">
+          <h3>{title}</h3>
+          <button type="button" class="icon-x" onClick={onClose} aria-label="Cerrar">✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+/** Barras agrupadas (ofrecidas / atendidas / abandonadas por intervalo) */
+export function BarChart({ rows, series }) {
+  if (!rows.length) return <p class="small muted">Sin datos en el periodo.</p>
+  const max = Math.max(1, ...rows.flatMap((r) => series.map((s) => r[s.key] || 0)))
+  const W = Math.max(600, rows.length * (series.length * 10 + 14))
+  const H = 180
+  const bw = 9
+  return (
+    <div class="cc-chart">
+      <svg viewBox={`0 0 ${W} ${H + 34}`} role="img" aria-label="Gráfica por intervalo" preserveAspectRatio="none" style={`min-width:${Math.min(W, 1400)}px`}>
+        {[0.25, 0.5, 0.75, 1].map((g) => <line key={g} x1="0" x2={W} y1={H - g * H} y2={H - g * H} class="cc-grid" />)}
+        {rows.map((r, i) => {
+          const x0 = i * (series.length * (bw + 1) + 14) + 8
+          return (
+            <g key={r.t}>
+              {series.map((s, j) => {
+                const h = ((r[s.key] || 0) / max) * (H - 8)
+                return <rect key={s.key} x={x0 + j * (bw + 1)} y={H - h} width={bw} height={Math.max(h, 0.5)} rx="2" class={'cc-bar ' + s.cls}><title>{`${r.t} · ${s.label}: ${r[s.key] || 0}`}</title></rect>
+              })}
+              {(rows.length <= 24 || i % Math.ceil(rows.length / 24) === 0) && <text x={x0} y={H + 16} class="cc-axis">{r.t.slice(11)}</text>}
+            </g>
+          )
+        })}
+      </svg>
+      <div class="cc-legend">{series.map((s) => <span key={s.key}><i class={'cc-bar ' + s.cls} />{s.label}</span>)}</div>
+    </div>
+  )
+}
+
+/** CSV/TSV pegado o leído de archivo → objetos (primera fila = encabezados) */
+export function parseCsv(text) {
+  const t = text.replace(/^﻿/, '').trim()
+  if (!t) return []
+  const sep = (t.split('\n')[0].match(/\t/g) || []).length > (t.split('\n')[0].match(/,/g) || []).length ? '\t' : t.split('\n')[0].includes(';') && !t.split('\n')[0].includes(',') ? ';' : ','
+  const rows = []
+  let row = []
+  let cell = ''
+  let q = false
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i]
+    if (q) {
+      if (c === '"' && t[i + 1] === '"') {
+        cell += '"'
+        i++
+      } else if (c === '"') q = false
+      else cell += c
+    } else if (c === '"') q = true
+    else if (c === sep) {
+      row.push(cell)
+      cell = ''
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && t[i + 1] === '\n') i++
+      row.push(cell)
+      rows.push(row)
+      row = []
+      cell = ''
+    } else cell += c
+  }
+  row.push(cell)
+  rows.push(row)
+  const head = rows.shift().map((h) => h.trim().toLowerCase())
+  return rows.filter((r) => r.some((x) => x.trim())).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])))
+}
+
+export const download = (name, text, type = 'text/csv;charset=utf-8') => {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob(['﻿' + text], { type }))
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+}
+
+/** Fecha local (yyyy-mm-dd) ↔ ms */
+export const dayStart = (d) => new Date(`${d}T00:00:00`).getTime()
+export const isoDay = (t) => {
+  const d = new Date(t)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}

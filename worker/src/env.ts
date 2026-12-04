@@ -33,5 +33,5 @@ export interface Env {
 }
 
 /** owner y editor administran; supervisor y agent trabajan en la bandeja */
-export type Role = 'superadmin' | 'owner' | 'editor' | 'supervisor' | 'agent'
+export type Role = 'superadmin' | 'owner' | 'editor' | 'supervisor' | 'agent' | 'backoffice'
 export type TenantRole = Exclude<Role, 'superadmin'>

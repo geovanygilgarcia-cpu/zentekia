@@ -11,6 +11,7 @@ import type { Env, Role } from '../env'
 import { PlatformRepo } from '../db/platform-repo'
 import type { SessionRow, TenantRow, UserRow } from '../db/types'
 import { fail, randomToken, sha256Hex, clientIp } from '../lib/http'
+import { ccSingleSession } from '../lib/cc-perms'
 
 const TTL_MS = 12 * 60 * 60 * 1000
 
@@ -56,8 +57,11 @@ export async function createSession(
   const raw = randomToken(32)
   const csrf = randomToken(18)
   const repo = new PlatformRepo(env.DB)
+  const idHash = await sha256Hex(raw)
+  // Contact Center con «sesión única»: al entrar se cierran las demás sesiones de la persona
+  if (o.kind === 'portal' && !o.impersonatorId && (await ccSingleSession(env.DB, o.user))) await repo.deleteUserSessions(o.user.id, idHash)
   await repo.insertSession({
-    id_hash: await sha256Hex(raw),
+    id_hash: idHash,
     user_id: o.user.id,
     tenant_id: o.tenantId,
     kind: o.kind,
@@ -104,7 +108,9 @@ export interface Guard {
 /** Verificación de cada endpoint protegido (RBAC + MFA + CSRF + solo lectura en impersonación) */
 export function guard(request: Request, env: Env, ctx: AuthContext | null, g: Guard = {}): AuthContext {
   if (!ctx) return fail(401, 'unauthenticated', 'Tu sesión terminó. Vuelve a entrar.')
-  if (totpNeeded(env, ctx.user) && !ctx.session.mfa_ok && !ctx.session.impersonator_id) {
+  // Toda sesión que debía pasar por el código (porque la persona lo tiene, su rol o su Contact Center lo exige)
+  // nace con mfa_ok = 0 hasta verificarlo
+  if (!ctx.session.mfa_ok && !ctx.session.impersonator_id) {
     fail(403, 'mfa_required', 'Completa la verificación en dos pasos.')
   }
   const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
