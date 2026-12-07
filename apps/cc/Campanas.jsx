@@ -27,47 +27,100 @@ export default function Campanas({ api, me, campaignId, tab, readOnly }) {
 }
 
 function List({ api, readOnly }) {
-  const { data, error, reload } = useLoad(() => api.get('cc/campaigns'))
+  const { data, error, reload } = useLoad(() => Promise.all([api.get('cc/campaigns'), api.get('cc/projects')]).then(([c, pr]) => ({ ...c, projectList: pr.items })))
   const [name, setName] = useState('')
+  const [proj, setProj] = useState('')
+  const [filter, setFilter] = useState('')
+  const [editProj, setEditProj] = useState(null)
   const [busy, run] = useAction()
   if (!data) return <Loading error={error} />
   const create = async (e) => {
     e.preventDefault()
-    const r = await run(() => api.post('cc/campaigns', { name }), 'Campaña creada')
+    const r = await run(() => api.post('cc/campaigns', { name, project_id: proj || null }), 'Campaña creada')
     if (r) location.hash = `#/campanas/${r.id}`
   }
+  const archive = async (pr) => {
+    if (!confirm(`¿Archivar el proyecto «${pr.name}»? Sus campañas archivadas o en borrador quedan sin proyecto visible.`)) return
+    if (await run(() => api.put(`cc/projects/${pr.id}`, { status: 'archived' }), 'Proyecto archivado')) reload()
+  }
+  // Grupos: cada proyecto con sus campañas, y al final las campañas sin proyecto
+  const groups = [
+    ...data.projectList.map((pr) => ({ ...pr, items: data.items.filter((c) => c.project_id === pr.id) })),
+    { id: '', name: 'Sin proyecto', description: 'Campañas que todavía no están en un proyecto.', items: data.items.filter((c) => !c.project_id) },
+  ].filter((g) => (filter ? g.id === (filter === '_none' ? '' : filter) : g.id || g.items.length))
   return (
     <>
-      <PageHead title="Campañas" sub="Cada campaña reúne canales, equipo, horario, tipificaciones, formulario, metas y el modo de atención con o sin IA." />
+      <PageHead title="Proyectos y campañas" sub="Cada proyecto agrupa campañas (por cliente final o línea de negocio). Cada campaña reúne canales, equipo, horario, tipificaciones, formulario, metas y el modo de atención con o sin IA." />
       {!readOnly && (
-        <form class="card cc-row-form" onSubmit={create}>
-          <input value={name} maxLength={80} required placeholder="Nombre de la campaña nueva (p. ej. Cobranza Q1)" onInput={(e) => setName(e.target.value)} />
-          <button class="b b-primary" disabled={busy || !name.trim()}><Icon name="plus" size={14} /> Crear campaña</button>
-        </form>
-      )}
-      {data.items.length === 0 ? (
-        <div class="card"><p class="muted">Todavía no hay campañas. Crea la primera: nace con un horario de oficina y tipificaciones de ejemplo que puedes cambiar.</p></div>
-      ) : (
         <div class="card">
-          <div class="tbl-wrap">
-            <table class="tbl">
-              <thead><tr><th>Campaña</th><th>Estado</th><th>Canales</th><th>Chat web</th><th>WhatsApp</th><th>Horario</th><th>Equipo</th></tr></thead>
-              <tbody>
-                {data.items.map((c) => (
-                  <tr key={c.id} class="cc-click" onClick={() => (location.hash = `#/campanas/${c.id}`)}>
-                    <td><a href={`#/campanas/${c.id}`}><b>{c.name}</b></a><div class="small muted">{date(c.updated_at)}</div></td>
-                    <td><span class={'cc-pill ' + (c.status === 'active' ? 'st-ok' : c.status === 'paused' ? 'st-warn' : 'st-off')}>{STATUS[c.status]}</span></td>
-                    <td>{c.channels}</td>
-                    <td class="small">{data.modes[c.modes.web]}</td>
-                    <td class="small">{data.modes[c.modes.whatsapp]}</td>
-                    <td class="small">{c.open ? 'Abierta ahora' : 'Fuera de horario'}</td>
-                    <td class="small">{c.users ? `${c.users} personas` : 'Todo el equipo'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div class="cc-grid2">
+            <form class="cc-row-form" style="margin:0" onSubmit={create}>
+              <input value={name} maxLength={80} required placeholder="Campaña nueva (p. ej. Cobranza Q1)" onInput={(e) => setName(e.target.value)} />
+              <select value={proj} onChange={(e) => setProj(e.target.value)} aria-label="Proyecto de la campaña nueva">
+                <option value="">Sin proyecto</option>
+                {data.projectList.map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
+              </select>
+              <button class="b b-primary" disabled={busy || !name.trim()}><Icon name="plus" size={14} /> Crear campaña</button>
+            </form>
+            <div style="display:flex;gap:10px;justify-content:flex-end;align-items:center">
+              <button type="button" class="b b-outline" onClick={() => setEditProj({})}><Icon name="plus" size={14} /> Nuevo proyecto</button>
+            </div>
           </div>
         </div>
+      )}
+      {data.projectList.length > 0 && (
+        <div class="cc-toolbar" style="margin-bottom:12px">
+          <label class="cc-inline">
+            Proyecto
+            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="">Todos</option>
+              {data.projectList.map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
+              <option value="_none">Sin proyecto</option>
+            </select>
+          </label>
+        </div>
+      )}
+      {data.items.length === 0 && data.projectList.length === 0 ? (
+        <div class="card"><p class="muted">Todavía no hay proyectos ni campañas. Crea un proyecto para agrupar tus campañas, o crea la primera campaña directamente: nace con un horario de oficina y tipificaciones de ejemplo que puedes cambiar.</p></div>
+      ) : (
+        groups.map((g) => (
+          <div key={g.id || 'none'} class="card cc-project">
+            <div class="cc-project-head">
+              <div>
+                <h3>{g.name} <span class="small muted">· {g.items.length} {g.items.length === 1 ? 'campaña' : 'campañas'}</span></h3>
+                {g.description && <div class="small muted">{g.description}</div>}
+              </div>
+              {g.id && !readOnly && (
+                <div class="cc-project-actions">
+                  <button type="button" class="link" onClick={() => setEditProj(g)}>Editar</button>
+                  <button type="button" class="link link-danger" disabled={busy} onClick={() => archive(g)}>Archivar</button>
+                </div>
+              )}
+            </div>
+            {g.items.length === 0 ? (
+              <p class="small muted" style="margin:0">Sin campañas. Crea una arriba eligiendo este proyecto, o mueve una existente desde su configuración.</p>
+            ) : (
+              <div class="tbl-wrap">
+                <table class="tbl">
+                  <thead><tr><th>Campaña</th><th>Estado</th><th>Canales</th><th>Chat web</th><th>WhatsApp</th><th>Horario</th><th>Equipo</th></tr></thead>
+                  <tbody>
+                    {g.items.map((c) => (
+                      <tr key={c.id} class="cc-click" onClick={() => (location.hash = `#/campanas/${c.id}`)}>
+                        <td><a href={`#/campanas/${c.id}`}><b>{c.name}</b></a><div class="small muted">{date(c.updated_at)}</div></td>
+                        <td><span class={'cc-pill ' + (c.status === 'active' ? 'st-ok' : c.status === 'paused' ? 'st-warn' : 'st-off')}>{STATUS[c.status]}</span></td>
+                        <td>{c.channels}</td>
+                        <td class="small">{data.modes[c.modes.web]}</td>
+                        <td class="small">{data.modes[c.modes.whatsapp]}</td>
+                        <td class="small">{c.open ? 'Abierta ahora' : 'Fuera de horario'}</td>
+                        <td class="small">{c.users ? `${c.users} personas` : 'Todo el equipo'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ))
       )}
       <div class="card">
         <div class="card-title">Modos de atención · con IA o sin IA</div>
@@ -82,7 +135,32 @@ function List({ api, readOnly }) {
         </div>
         <p class="small" style="margin-bottom:0"><b>Regla de seguridad:</b> si la IA falla o no está configurada, la interacción sigue por la cola humana.</p>
       </div>
+      {editProj && <ProjectDialog api={api} pr={editProj} onClose={() => setEditProj(null)} onSaved={() => { setEditProj(null); reload() }} />}
     </>
+  )
+}
+
+function ProjectDialog({ api, pr, onClose, onSaved }) {
+  const [name, setName] = useState(pr.name || '')
+  const [desc, setDesc] = useState(pr.description || '')
+  const [busy, run] = useAction()
+  const save = async (e) => {
+    e.preventDefault()
+    const body = { name, description: desc.trim() || null }
+    const r = await run(() => (pr.id ? api.put(`cc/projects/${pr.id}`, body) : api.post('cc/projects', body)), pr.id ? 'Proyecto guardado' : 'Proyecto creado')
+    if (r) onSaved()
+  }
+  return (
+    <Modal title={pr.id ? `Editar proyecto` : 'Nuevo proyecto'} onClose={onClose}>
+      <form onSubmit={save}>
+        <Field label="Nombre"><input value={name} maxLength={80} required autoFocus onInput={(e) => setName(e.target.value)} placeholder="p. ej. Banco Norte · Cobranza" /></Field>
+        <Field label="Descripción" hint="Opcional. Para quién es o qué incluye."><textarea rows="2" maxLength={300} value={desc} onInput={(e) => setDesc(e.target.value)} /></Field>
+        <div class="cc-modal-foot">
+          <button type="button" class="b" onClick={onClose}>Cancelar</button>
+          <button class="b b-primary" disabled={busy || !name.trim()}>{pr.id ? 'Guardar' : 'Crear proyecto'}</button>
+        </div>
+      </form>
+    </Modal>
   )
 }
 
@@ -101,6 +179,7 @@ function Editor({ api, id, tab, readOnly, me }) {
   const [meta, setMeta] = useState(null)
   const [cfg, setCfg] = useState(null)
   const [name, setName] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [dirty, setDirty] = useState(false)
   const [err, setErr] = useState(null)
   const [busy, run] = useAction()
@@ -110,6 +189,7 @@ function Editor({ api, id, tab, readOnly, me }) {
         setC(x)
         setCfg(x.config)
         setName(x.name)
+        setProjectId(x.project_id || '')
         setMeta(m)
         setDirty(false)
       })
@@ -124,7 +204,7 @@ function Editor({ api, id, tab, readOnly, me }) {
     setDirty(true)
   }
   const save = async () => {
-    const r = await run(() => api.put(`cc/campaigns/${id}`, { name, config: cfg }), 'Campaña guardada')
+    const r = await run(() => api.put(`cc/campaigns/${id}`, { name, config: cfg, project_id: projectId || null }), 'Campaña guardada')
     if (r) load()
     return r
   }
@@ -136,11 +216,18 @@ function Editor({ api, id, tab, readOnly, me }) {
   const ro = readOnly
   return (
     <>
-      <div class="crumbs" style="margin-bottom:10px"><a href="#/campanas">Campañas</a> / <span>{c.name}</span></div>
+      <div class="crumbs" style="margin-bottom:10px"><a href="#/campanas">Proyectos y campañas</a> / {projectId && meta.projects?.find((x) => x.id === projectId) && <><span>{meta.projects.find((x) => x.id === projectId).name}</span> / </>}<span>{c.name}</span></div>
       <div class="cc-camp-head">
         <div>
           <input class="cc-title-input" value={name} maxLength={80} disabled={ro} aria-label="Nombre de la campaña" onInput={(e) => { setName(e.target.value); setDirty(true) }} />
           <span class={'cc-pill ' + (c.status === 'active' ? 'st-ok' : c.status === 'paused' ? 'st-warn' : 'st-off')}>{STATUS[c.status]}</span>
+          <label class="cc-inline small" style="margin-left:12px">
+            Proyecto
+            <select value={projectId} disabled={ro} onChange={(e) => { setProjectId(e.target.value); setDirty(true) }}>
+              <option value="">Sin proyecto</option>
+              {(meta.projects || []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          </label>
         </div>
         {!ro && (
           <div class="cc-head-actions">

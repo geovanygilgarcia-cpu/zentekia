@@ -1352,6 +1352,12 @@ test('contact center v13: campañas, tipificación, postllamada, supervisión, r
   const a1 = live.json.agents.find((a) => a.id === uid('ag1'))
   assert.equal(a1.state, 'available')
   assert.equal(a1.load, 1)
+  // v14: qué atiende cada quien y ocupación en vivo
+  assert.equal(a1.busy, true)
+  assert.equal(a1.conversations.length, 1)
+  assert.equal(a1.conversations[0].campaign, 'Cobranza Q1')
+  assert.equal(live.json.summary.busy, 1)
+  assert.ok(live.json.kpis.occupancy > 0, `ocupación en vivo: ${live.json.kpis.occupancy}`)
   assert.equal((await sup.post(`${pd}/v1/cc/conversations/${v2.conv}/whisper`, { text: 'Ofrécele el plan de pagos' })).status, 200)
   assert.ok((await ag1.get(`${pd}/v1/inbox/conversations/${v2.conv}`)).json.messages.some((m) => m.kind === 'note' && /plan de pagos/.test(m.content)))
   assert.equal((await sup.post(`${pd}/v1/cc/agents/${uid('ag2')}/state`, { state: 'break' })).status, 200)
@@ -1394,6 +1400,68 @@ test('contact center v13: campañas, tipificación, postllamada, supervisión, r
   assert.equal(xl.status, 200)
   assert.match(xl.headers.get('content-type'), /spreadsheetml/)
   assert.equal((await sup.post(`${pd}/v1/cc/reports/schedules`, { emails: ['jefe@example.com'], frequency: 'daily', campaign_id: camp.json.id })).status, 200)
+
+  // ---------- v14: proyectos (Contact Center → Proyectos → Campañas) ----------
+  assert.equal((await ag1.post(`${pd}/v1/cc/projects`, { name: 'No puedo' })).status, 403, 'un agente no crea proyectos')
+  const pj = await own.post(`${pd}/v1/cc/projects`, { name: 'Banco Norte', description: 'Cobranza y retención' })
+  assert.equal(pj.status, 200, pj.text)
+  assert.equal((await own.post(`${pd}/v1/cc/projects`, { name: 'banco norte' })).status, 409, 'nombre repetido')
+  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { project_id: pj.json.id })).status, 200)
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns`, { name: 'Retención', project_id: pj.json.id })).status, 200)
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns`, { name: 'Huérfana', project_id: 'no-existe' })).status, 404)
+  const pl = (await own.get(`${pd}/v1/cc/projects`)).json
+  const pjRow = pl.items.find((x) => x.id === pj.json.id)
+  assert.equal(pjRow.campaigns, 2)
+  assert.equal(pjRow.active, 1)
+  assert.equal((await own.get(`${pd}/v1/cc/campaigns`)).json.items.find((c) => c.id === camp.json.id).project_id, pj.json.id)
+  assert.equal((await own.get(`${pd}/v1/cc/campaigns/${camp.json.id}`)).json.project_id, pj.json.id)
+  assert.equal((await own.put(`${pd}/v1/cc/projects/${pj.json.id}`, { status: 'archived' })).json.error.code, 'live_campaigns', 'no se archiva con campañas activas')
+  assert.equal((await own.put(`${pd}/v1/cc/projects/${pj.json.id}`, { name: 'Banco Norte MX' })).status, 200)
+  assert.equal((await sup.get(`${pd}/v1/cc/me`)).json.projects.find((x) => x.id === pj.json.id).name, 'Banco Norte MX')
+  // reportes por proyecto: tendencias, embudos, comparativo y efectividad por asesor
+  const rp = await sup.get(`${pd}/v1/cc/reports?from=${Date.now() - 3600_000}&project=${pj.json.id}`)
+  assert.equal(rp.status, 200, rp.text)
+  assert.equal(rp.json.scope.project.name, 'Banco Norte MX')
+  assert.equal(rp.json.kpis.offered, 2)
+  assert.equal(rp.json.prev.offered, 0, 'periodo anterior')
+  assert.equal(rp.json.funnel.interactions.offered, 2)
+  assert.ok(rp.json.funnel.interactions.disposed >= 1)
+  assert.ok(rp.json.by_campaign.some((x) => x.id === camp.json.id && x.offered === 2))
+  assert.ok(rp.json.agents.find((a) => a.user_id === uid('ag1')).dispositions >= 1)
+  const pj2 = await own.post(`${pd}/v1/cc/projects`, { name: 'Vacío' })
+  assert.equal((await sup.get(`${pd}/v1/cc/reports?project=${pj2.json.id}`)).json.kpis.offered, 0, 'un proyecto sin campañas no trae nada')
+  assert.ok((await sup.get(`${pd}/v1/cc/reports?from=${Date.now() - 3600_000}`)).json.by_project.some((x) => x.id === pj.json.id && x.offered === 2))
+  const csvP = await sup.get(`${pd}/v1/cc/reports/export?from=${Date.now() - 3600_000}&project=${pj.json.id}&format=csv`)
+  assert.equal(csvP.status, 200)
+  assert.match(csvP.text, /Banco Norte MX/)
+  assert.equal((await sup.post(`${pd}/v1/cc/reports/schedules`, { emails: ['direccion@example.com'], frequency: 'monthly', project_id: pj.json.id })).status, 200)
+  assert.ok((await sup.get(`${pd}/v1/cc/reports/schedules`)).json.items.some((x) => x.project_id === pj.json.id && x.frequency === 'monthly'))
+  assert.equal((await sup.get(`${pd}/v1/cc/live?project=${pj.json.id}`)).json.kpis.offered, 2)
+  assert.equal((await sup.get(`${pd}/v1/cc/live?project=${pj2.json.id}`)).json.kpis.offered, 0)
+
+  // ---------- v14: motivos de pausa propios, límites y umbrales ----------
+  const pauseBody = { pauses: [{ label: 'Baño' }, { label: 'Coaching' }], limits: { break: 1, lunch: 0 }, alerts: { queue_wait_sec: 30, wrap_max_min: null, handle_max_min: 60, occupancy_max: null } }
+  assert.equal((await ag1.put(`${pd}/v1/cc/supervision/settings`, pauseBody)).status, 403)
+  const ps = await sup.put(`${pd}/v1/cc/supervision/settings`, pauseBody)
+  assert.equal(ps.status, 200, ps.text)
+  assert.deepEqual(ps.json.pauses.map((x) => x.id), ['p_bano', 'p_coaching'])
+  assert.equal((await sup.put(`${pd}/v1/cc/supervision/settings`, { ...pauseBody, pauses: [{ label: 'Descanso' }] })).status, 400, 'no se repite un estado de siempre')
+  assert.ok((await ag2.get(`${pd}/v1/cc/me`)).json.states.some((x) => x.id === 'p_bano' && x.label === 'Baño'))
+  assert.equal((await ag2.put(`${pd}/v1/cc/state`, { state: 'p_bano' })).status, 200)
+  assert.equal((await ag2.get(`${pd}/v1/cc/me`)).json.state, 'p_bano')
+  assert.equal((await ag2.put(`${pd}/v1/cc/state`, { state: 'p_no_existe' })).status, 400)
+  const lv2 = (await sup.get(`${pd}/v1/cc/live`)).json
+  const a2 = lv2.agents.find((a) => a.id === uid('ag2'))
+  assert.equal(a2.state_label, 'Baño')
+  assert.equal(lv2.summary.paused >= 1, true)
+  // Los ajustes de acceso no borran las pausas
+  assert.equal((await own.put(`${pd}/v1/cc/access/settings`, { mfa_required: false, single_session: false, break_alert_min: 10 })).status, 200)
+  const gs = (await sup.get(`${pd}/v1/cc/supervision/settings`)).json
+  assert.equal(gs.pauses.length, 2)
+  assert.equal(gs.limits.break, 1)
+  assert.equal(gs.alerts.queue_wait_sec, 30)
+  // el reporte trae la columna del motivo propio
+  assert.ok((await sup.get(`${pd}/v1/cc/reports?from=${Date.now() - 3600_000}`)).json.states.some((x) => x.id === 'p_bano'))
 
   // ---------- calidad ----------
   const form = await sup.post(`${pd}/v1/cc/qa/forms`, { name: 'Cobranza', criteria: [{ key: 'saludo', label: 'Saludo', weight: 20 }, { key: 'solucion', label: 'Resolvió', weight: 80, critical: true }] })

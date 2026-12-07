@@ -32,18 +32,38 @@ export const STATE_LABEL: Record<AgentState, string> = {
   offline: 'Desconectado',
 }
 
+/** Estado de siempre o motivo de pausa propio del Contact Center (p_…, ver lib/cc-perms.ts) */
+export type AnyState = AgentState | `p_${string}`
+const PAUSE_RE = /^p_[a-z0-9_]{1,30}$/
+export const isPause = (s: string): s is `p_${string}` => PAUSE_RE.test(s)
+
 /** Estado del agente a partir de su presencia */
-export function stateOf(p: { status: string; aux?: string | null } | null | undefined): AgentState {
+export function stateOf(p: { status: string; aux?: string | null } | null | undefined): AnyState {
   if (!p || p.status === 'offline') return 'offline'
   if (p.status === 'online') return 'available'
-  return (AGENT_STATES as readonly string[]).includes(p.aux ?? '') ? (p.aux as AgentState) : 'away'
+  const aux = p.aux ?? ''
+  if ((AGENT_STATES as readonly string[]).includes(aux)) return aux as AgentState
+  return isPause(aux) ? aux : 'away'
+}
+
+/** Estados que puede elegir la gente de un Contact Center: los de siempre + sus motivos de pausa (antes de «Ausente») */
+export function statesFor(pauses: Array<{ id: string; label: string }>): Array<{ id: AnyState; label: string; custom?: true }> {
+  const base = AGENT_STATES.map((id) => ({ id: id as AnyState, label: STATE_LABEL[id] }))
+  const i = base.findIndex((x) => x.id === 'away')
+  return [...base.slice(0, i), ...pauses.map((p) => ({ id: p.id as AnyState, label: p.label, custom: true as const })), ...base.slice(i)]
+}
+
+/** Nombre de un estado (los motivos propios salen de la configuración del Contact Center) */
+export function stateLabel(state: string, pauses: Array<{ id: string; label: string }> = []): string {
+  if (state in STATE_LABEL) return STATE_LABEL[state as AgentState]
+  return pauses.find((p) => p.id === state)?.label ?? 'Pausa'
 }
 
 /**
  * Cambia el estado de una persona. limit = usuarios simultáneos de su Contact Center (solo cuenta «Disponible»).
  * by = quien lo cambió (supervisor que fuerza el estado) o null si fue la propia persona.
  */
-export async function setAgentState(env: Env, tenantId: string, user: { id: string; cc_id?: string | null }, state: AgentState, o: { by?: string | null; limit?: number | null; until?: number | null } = {}) {
+export async function setAgentState(env: Env, tenantId: string, user: { id: string; cc_id?: string | null }, state: AnyState, o: { by?: string | null; limit?: number | null; until?: number | null } = {}) {
   const inbox = new InboxRepo(env.DB, tenantId)
   const t = Date.now()
   if (state === 'available') {

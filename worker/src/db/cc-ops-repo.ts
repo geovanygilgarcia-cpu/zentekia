@@ -12,6 +12,18 @@ export interface CampaignRow {
   name: string
   status: 'draft' | 'active' | 'paused' | 'archived'
   config_json: string
+  project_id?: string | null
+  created_at: number
+  updated_at: number
+}
+
+export interface ProjectRow {
+  id: string
+  tenant_id: string
+  cc_id: string
+  name: string
+  description: string | null
+  status: 'active' | 'archived'
   created_at: number
   updated_at: number
 }
@@ -145,8 +157,9 @@ export interface ReportScheduleRow {
   tenant_id: string
   cc_id: string
   campaign_id: string | null
+  project_id?: string | null
   emails_json: string
-  frequency: 'daily' | 'weekly'
+  frequency: 'daily' | 'weekly' | 'monthly'
   last_sent_at: number | null
   created_by: string | null
   created_at: number
@@ -191,13 +204,51 @@ export class CcOpsRepo {
   activeCampaigns() {
     return this.all<CampaignRow>("SELECT * FROM cc_campaigns WHERE tenant_id = ? AND status = 'active' ORDER BY created_at", this.tenantId)
   }
-  async createCampaign(ccId: string, name: string, configJson: string): Promise<string> {
+  async createCampaign(ccId: string, name: string, configJson: string, projectId: string | null = null): Promise<string> {
     const id = crypto.randomUUID()
     const t = Date.now()
-    await this.q("INSERT INTO cc_campaigns (id, tenant_id, cc_id, name, status, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?)", id, this.tenantId, ccId, name, configJson, t, t).run()
+    await this.q("INSERT INTO cc_campaigns (id, tenant_id, cc_id, name, status, config_json, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)", id, this.tenantId, ccId, name, configJson, projectId, t, t).run()
     return id
   }
-  async updateCampaign(ccId: string, id: string, f: { name?: string; config_json?: string; status?: CampaignRow['status'] }) {
+  /** Ids de las campañas de un proyecto (incluye archivadas: los reportes históricos las cuentan) */
+  async campaignIdsOfProject(ccId: string, projectId: string): Promise<string[]> {
+    return (await this.all<{ id: string }>('SELECT id FROM cc_campaigns WHERE tenant_id = ? AND cc_id = ? AND project_id = ?', this.tenantId, ccId, projectId)).map((r) => r.id)
+  }
+  /** Todas las campañas del Contact Center con su proyecto (para los reportes por campaña y proyecto) */
+  allCampaigns(ccId: string) {
+    return this.all<CampaignRow>('SELECT * FROM cc_campaigns WHERE tenant_id = ? AND cc_id = ? ORDER BY created_at', this.tenantId, ccId)
+  }
+
+  /* ---------- proyectos ---------- */
+  projects(ccId: string, withArchived = false) {
+    return this.all<ProjectRow>(`SELECT * FROM cc_projects WHERE tenant_id = ? AND cc_id = ?${withArchived ? '' : " AND status = 'active'"} ORDER BY name COLLATE NOCASE`, this.tenantId, ccId)
+  }
+  project(ccId: string, id: string) {
+    return this.q('SELECT * FROM cc_projects WHERE tenant_id = ? AND cc_id = ? AND id = ?', this.tenantId, ccId, id).first<ProjectRow>()
+  }
+  async createProject(ccId: string, name: string, description: string | null): Promise<string> {
+    const id = crypto.randomUUID()
+    const t = Date.now()
+    await this.q("INSERT INTO cc_projects (id, tenant_id, cc_id, name, description, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)", id, this.tenantId, ccId, name, description, t, t).run()
+    return id
+  }
+  async updateProject(ccId: string, id: string, f: { name?: string; description?: string | null; status?: ProjectRow['status'] }) {
+    const sets: string[] = ['updated_at = ?']
+    const vals: unknown[] = [Date.now()]
+    for (const [k, v] of Object.entries(f)) {
+      if (v === undefined) continue
+      sets.push(`${k} = ?`)
+      vals.push(v)
+    }
+    await this.q(`UPDATE cc_projects SET ${sets.join(', ')} WHERE tenant_id = ? AND cc_id = ? AND id = ?`, ...vals, this.tenantId, ccId, id).run()
+  }
+  /** Campañas que no están archivadas, por proyecto (para no archivar un proyecto con campañas vivas) */
+  async liveCampaignsOfProject(ccId: string, projectId: string): Promise<number> {
+    const r = await this.q("SELECT COUNT(*) AS n FROM cc_campaigns WHERE tenant_id = ? AND cc_id = ? AND project_id = ? AND status IN ('active', 'paused')", this.tenantId, ccId, projectId).first<{ n: number }>()
+    return r?.n ?? 0
+  }
+
+  async updateCampaign(ccId: string, id: string, f: { name?: string; config_json?: string; status?: CampaignRow['status']; project_id?: string | null }) {
     const sets: string[] = ['updated_at = ?']
     const vals: unknown[] = [Date.now()]
     for (const [k, v] of Object.entries(f)) {
@@ -233,7 +284,12 @@ export class CcOpsRepo {
       this.tenantId, conversationId,
     )
   }
-  dispositionsBetween(ccId: string, from: number, to: number, campaignId?: string | null) {
+  /** campaignId = una campaña · campaignIds = varias (las de un proyecto; lista vacía = ninguna) */
+  dispositionsBetween(ccId: string, from: number, to: number, campaignId?: string | null, campaignIds?: string[] | null) {
+    if (campaignIds && !campaignId) {
+      if (!campaignIds.length) return Promise.resolve([] as DispositionRow[])
+      return this.all<DispositionRow>(`SELECT * FROM cc_dispositions WHERE tenant_id = ? AND cc_id = ? AND created_at >= ? AND created_at < ? AND campaign_id IN (${campaignIds.map(() => '?').join(',')}) ORDER BY created_at`, this.tenantId, ccId, from, to, ...campaignIds)
+    }
     const extra = campaignId ? ' AND campaign_id = ?' : ''
     return this.all<DispositionRow>(`SELECT * FROM cc_dispositions WHERE tenant_id = ? AND cc_id = ? AND created_at >= ? AND created_at < ?${extra} ORDER BY created_at`, this.tenantId, ccId, from, to, ...(campaignId ? [campaignId] : []))
   }
@@ -536,9 +592,9 @@ export class CcOpsRepo {
   schedules(ccId: string) {
     return this.all<ReportScheduleRow>('SELECT * FROM cc_report_schedules WHERE tenant_id = ? AND cc_id = ? ORDER BY created_at', this.tenantId, ccId)
   }
-  async addSchedule(ccId: string, s: { campaign_id: string | null; emails: string[]; frequency: 'daily' | 'weekly'; created_by: string }): Promise<string> {
+  async addSchedule(ccId: string, s: { campaign_id: string | null; project_id?: string | null; emails: string[]; frequency: 'daily' | 'weekly' | 'monthly'; created_by: string }): Promise<string> {
     const id = crypto.randomUUID()
-    await this.q('INSERT INTO cc_report_schedules (id, tenant_id, cc_id, campaign_id, emails_json, frequency, last_sent_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)', id, this.tenantId, ccId, s.campaign_id, JSON.stringify(s.emails), s.frequency, s.created_by, Date.now()).run()
+    await this.q('INSERT INTO cc_report_schedules (id, tenant_id, cc_id, campaign_id, project_id, emails_json, frequency, last_sent_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)', id, this.tenantId, ccId, s.campaign_id, s.project_id ?? null, JSON.stringify(s.emails), s.frequency, s.created_by, Date.now()).run()
     return id
   }
   async deleteSchedule(ccId: string, id: string) {
@@ -553,8 +609,8 @@ export class CcOpsRepo {
 export function dueSchedules(db: D1Database) {
   const now = Date.now()
   return db
-    .prepare("SELECT * FROM cc_report_schedules WHERE last_sent_at IS NULL OR (frequency = 'daily' AND last_sent_at < ?) OR (frequency = 'weekly' AND last_sent_at < ?) LIMIT 50")
-    .bind(now - 23.5 * 3_600_000, now - 6.9 * 86_400_000)
+    .prepare("SELECT * FROM cc_report_schedules WHERE last_sent_at IS NULL OR (frequency = 'daily' AND last_sent_at < ?) OR (frequency = 'weekly' AND last_sent_at < ?) OR (frequency = 'monthly' AND last_sent_at < ?) LIMIT 50")
+    .bind(now - 23.5 * 3_600_000, now - 6.9 * 86_400_000, now - 29.9 * 86_400_000)
     .all<ReportScheduleRow>()
     .then((r) => r.results)
 }
