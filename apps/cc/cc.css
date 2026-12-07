@@ -213,3 +213,36 @@
   .cc-filter-actions { margin-left: 0; }
 }
 .cc-app .tbl select, .cc-app select.cc-mini { padding: 6px 8px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
+
+/* v14: proyectos, monitoreo y reportes */
+.cc-trend { font-variant-numeric: tabular-nums; }
+.cc-trend.cc-up { color: var(--ok-ink); }
+.cc-trend.cc-down { color: var(--danger-ink); }
+.cc-funnel { display: grid; gap: 4px; }
+.cc-funnel-step { display: grid; grid-template-columns: minmax(150px, 1.2fr) 2fr 56px 56px; gap: 10px; align-items: center; font-size: 13px; padding: 4px 0; }
+.cc-funnel-step b { text-align: right; font-variant-numeric: tabular-nums; }
+.cc-pill.st-busy { color: #fdba74; background: rgba(251, 146, 60, 0.12); border-color: rgba(251, 146, 60, 0.35); }
+.cc-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
+.cc-summary .cc-pill { font-size: 12.5px; padding: 5px 12px; }
+.cc-convs { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 3px; }
+.cc-convs li { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+.cc-convs li b { color: var(--ink); font-weight: 600; }
+.cc-project { margin-bottom: 16px; }
+.cc-project-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.cc-project-head h3 { margin: 0; font-size: 16px; }
+.cc-project-head .small { margin-top: 2px; }
+.cc-project-actions { display: flex; gap: 10px; align-items: center; }
+.cc-pause-row { display: grid; grid-template-columns: 1fr 140px auto; gap: 10px; align-items: center; margin-bottom: 8px; }
+.cc-limit-row { display: grid; grid-template-columns: 1fr 140px; gap: 10px; align-items: center; margin-bottom: 6px; font-size: 13px; }
+@media (max-width: 640px) {
+  .cc-funnel-step { grid-template-columns: 1fr 60px 50px; }
+  .cc-funnel-step .cc-hbar-track { display: none; }
+  .cc-pause-row { grid-template-columns: 1fr 100px auto; }
+}
+@media print {
+  .side, .sidebar, .topbar, .cc-filters, .cc-no-print, .tabs { display: none !important; }
+  .card { break-inside: avoid; }
+  .app, .cc-app { display: block !important; }
+  .main { margin: 0 !important; padding: 0 !important; max-width: none !important; }
+  body { background: #fff; color: #000; }
+}

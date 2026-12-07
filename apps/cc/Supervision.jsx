@@ -1,12 +1,14 @@
 /*
-  Supervisión en tiempo real: KPIs de hoy, agentes con su estado y tiempo en estado, colas, alertas y acciones
-  (forzar estado, mensaje al agente, susurro e intervención desde la bandeja). Se actualiza cada 5 s.
+  Supervisión en tiempo real: KPIs de hoy, agentes con su estado, tiempo en estado y lo que atiende cada quien
+  (cliente, canal, campaña y desde cuándo), ocupación en vivo, colas, alertas y acciones (forzar estado, mensaje
+  al agente, susurro e intervención desde la bandeja). Filtro por proyecto o campaña. Se actualiza cada 5 s.
+  Pestaña «Pausas y alertas»: motivos de pausa propios, tiempo máximo por estado y umbrales de las alertas.
   Escuchar / susurrar / intervenir llamadas de voz llegan con la telefonía (fase 2).
 */
 import { useEffect, useState } from 'preact/hooks'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { InboxConfig } from '../portal/sections/Bandeja.jsx'
-import { Kpi, Modal, STATE_CLS, can, clock, pct, useTick } from './lib.jsx'
+import { Kpi, Modal, can, clock, pct, stateCls, useTick } from './lib.jsx'
 
 export default function Supervision({ api, me, boot, reloadBoot, readOnly }) {
   const [tab, setTab] = useState('live')
@@ -15,15 +17,19 @@ export default function Supervision({ api, me, boot, reloadBoot, readOnly }) {
       <PageHead title="Supervisión" sub="Equipo en vivo, colas y alertas. Para escuchar o intervenir un chat, ábrelo en la Bandeja." />
       <div class="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'live'} class={tab === 'live' ? 'on' : ''} onClick={() => setTab('live')}>En vivo</button>
+        <button role="tab" aria-selected={tab === 'pauses'} class={tab === 'pauses' ? 'on' : ''} onClick={() => setTab('pauses')}>Pausas y alertas</button>
         <button role="tab" aria-selected={tab === 'config'} class={tab === 'config' ? 'on' : ''} onClick={() => setTab('config')}>Colas, equipo y respuestas</button>
       </div>
-      {tab === 'live' ? <Live api={api} me={me} readOnly={readOnly} /> : <InboxConfig api={api} boot={boot} reloadBoot={reloadBoot} readOnly={readOnly} />}
+      {tab === 'live' && <Live api={api} me={me} readOnly={readOnly} />}
+      {tab === 'pauses' && <PauseSettings api={api} me={me} readOnly={readOnly} />}
+      {tab === 'config' && <InboxConfig api={api} boot={boot} reloadBoot={reloadBoot} readOnly={readOnly} />}
     </>
   )
 }
 
 function Live({ api, me, readOnly }) {
   const [camp, setCamp] = useState('')
+  const [proj, setProj] = useState('')
   const [d, setD] = useState(null)
   const [err, setErr] = useState(null)
   const [msgTo, setMsgTo] = useState(null)
@@ -31,7 +37,7 @@ function Live({ api, me, readOnly }) {
   useTick(1000)
   const load = () =>
     api
-      .get(`cc/live${camp ? `?campaign=${camp}` : ''}`)
+      .get(`cc/live${camp ? `?campaign=${camp}` : proj ? `?project=${proj}` : ''}`)
       .then((x) => {
         setD(x)
         setErr(null)
@@ -41,7 +47,7 @@ function Live({ api, me, readOnly }) {
     load()
     const t = setInterval(load, 5000)
     return () => clearInterval(t)
-  }, [camp])
+  }, [camp, proj])
   const act = can(me, 'supervision.act') && !readOnly
   const force = (u, state) => run(() => api.post(`cc/agents/${u.id}/state`, { state }), `Estado de ${u.name} cambiado`).then(load)
   if (!d) return err ? <div class="alert alert-danger">{err}</div> : <div class="loading">Cargando…</div>
@@ -50,11 +56,20 @@ function Live({ api, me, readOnly }) {
   return (
     <div class="cc-live">
       <div class="cc-toolbar">
+        {(me.projects || []).length > 0 && (
+          <label class="cc-inline">
+            Proyecto
+            <select value={proj} onChange={(e) => { setProj(e.target.value); setCamp('') }}>
+              <option value="">Todos</option>
+              {me.projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          </label>
+        )}
         <label class="cc-inline">
           Campaña
           <select value={camp} onChange={(e) => setCamp(e.target.value)}>
             <option value="">Todas</option>
-            {me.campaigns.filter((c) => c.status !== 'archived').map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            {me.campaigns.filter((c) => c.status !== 'archived' && (!proj || c.project_id === proj)).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </label>
         <span class="small muted">Actualizado {new Date(d.at).toLocaleTimeString('es-MX')}</span>
@@ -65,7 +80,15 @@ function Live({ api, me, readOnly }) {
         <Kpi label="TMO" value={clock(k.aht_ms)} sub="tiempo medio de atención" />
         <Kpi label="ASA" value={clock(k.asa_ms)} sub="espera hasta atender" />
         <Kpi label="Abandono" value={pct(k.abandon_rate)} tone={k.abandon_rate > 5 ? 'bad' : null} sub={`${k.abandoned} de ${k.offered} hoy`} />
+        <Kpi label="Ocupación en vivo" value={pct(k.occupancy)} sub={k.capacity ? `${k.in_service} de ${k.capacity} espacios` : 'nadie disponible'} />
         <Kpi label="Agentes en línea" value={k.online} sub={`${k.answered} atendidas hoy`} />
+      </div>
+      <div class="cc-summary" aria-label="Resumen del equipo">
+        <span class="cc-pill st-ok">{d.summary.available} disponibles</span>
+        <span class="cc-pill st-busy">{d.summary.busy} atendiendo</span>
+        <span class="cc-pill st-wrap">{d.summary.wrap} en postllamada</span>
+        <span class="cc-pill st-warn">{d.summary.paused} en pausa</span>
+        <span class="cc-pill st-off">{d.summary.offline} desconectados</span>
       </div>
 
       <div class="cols" style="margin-top:18px">
@@ -74,14 +97,25 @@ function Live({ api, me, readOnly }) {
             <div class="card-title">Agentes</div>
             <div class="tbl-wrap">
               <table class="tbl">
-                <thead><tr><th>Agente</th><th>Estado</th><th>Tiempo</th><th>Canal</th><th>Carga</th>{act && <th>Acciones</th>}</tr></thead>
+                <thead><tr><th>Agente</th><th>Estado</th><th>Tiempo</th><th>Qué atiende</th><th>Carga</th>{act && <th>Acciones</th>}</tr></thead>
                 <tbody>
-                  {d.agents.map((u) => (
+                  {d.agents.map((u) => {
+                    const inState = u.state === 'offline' || !u.since ? null : Date.now() - u.since
+                    const over = inState != null && u.limit_min && inState > u.limit_min * 60_000
+                    return (
                     <tr key={u.id}>
                       <td><b>{u.name}</b><div class="small muted mono">{u.email}</div></td>
-                      <td><span class={'cc-pill ' + (STATE_CLS[u.state] || '')}>{u.state_label}</span></td>
-                      <td class="mono">{u.state === 'offline' || !u.since ? '—' : clock(Date.now() - u.since)}</td>
-                      <td class="small">{u.channels.length ? u.channels.join(', ') : u.state === 'available' ? 'Todos' : '—'}</td>
+                      <td><span class={'cc-pill ' + (u.busy ? 'st-busy' : stateCls(u.state))}>{u.busy ? 'Atendiendo' : u.state_label}</span></td>
+                      <td class={'mono' + (over ? ' cc-bad' : '')} title={u.limit_min ? `Máximo ${u.limit_min} min` : undefined}>{inState == null ? '—' : clock(inState)}</td>
+                      <td class="small">
+                        {u.conversations.length === 0 ? (u.state === 'available' ? 'Libre · todos los canales' : '—') : (
+                          <ul class="cc-convs">
+                            {u.conversations.map((c) => (
+                              <li key={c.id}><b>{c.customer}</b><span>{c.channel}</span>{c.campaign && <span>{c.campaign}</span>}{c.since && <span class="mono">{clock(Date.now() - c.since)}</span>}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </td>
                       <td class="small">{u.load} de {u.max_chats}</td>
                       {act && (
                         <td class="nowrap">
@@ -93,7 +127,8 @@ function Live({ api, me, readOnly }) {
                         </td>
                       )}
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -152,5 +187,87 @@ function MessageDialog({ api, u, onClose }) {
         </div>
       </form>
     </Modal>
+  )
+}
+
+/** Motivos de pausa propios, tiempo máximo por estado y umbrales de alerta del Contact Center */
+function PauseSettings({ api, me, readOnly }) {
+  const [d, setD] = useState(null)
+  const [err, setErr] = useState(null)
+  const [pauses, setPauses] = useState([])
+  const [limits, setLimits] = useState({})
+  const [alerts, setAlerts] = useState({})
+  const [busy, run] = useAction()
+  const load = () =>
+    api
+      .get('cc/supervision/settings')
+      .then((x) => {
+        setD(x)
+        setPauses(x.pauses)
+        setLimits(x.limits)
+        setAlerts(x.alerts)
+      })
+      .catch((e) => setErr(e.message))
+  useEffect(() => {
+    load()
+  }, [])
+  if (!d) return err ? <div class="alert alert-danger">{err}</div> : <div class="loading">Cargando…</div>
+  const ro = readOnly || !can(me, 'supervision.act')
+  const num = (v) => (v === '' || v == null ? null : Number(v))
+  const save = async () => {
+    const r = await run(() => api.put('cc/supervision/settings', { pauses: pauses.filter((x) => x.label.trim()), limits, alerts }), 'Pausas y alertas guardadas')
+    if (r) {
+      load()
+      window.dispatchEvent(new Event('zk:me'))
+    }
+  }
+  // Estados de siempre (sin disponible/desconectado) + los motivos propios tal como están en pantalla
+  const builtIn = d.states.filter((x) => !x.custom)
+  const limitRows = [...builtIn, ...pauses.filter((x) => x.id && x.label.trim())]
+  const defLimit = (id) => (id === 'break' || id === 'lunch' || id === 'away' ? `${d.break_alert_min} (general)` : 'Sin alerta')
+  return (
+    <div class="cols">
+      <div class="col-main">
+        <div class="card">
+          <div class="card-title">Motivos de pausa propios</div>
+          <p class="small muted" style="margin-top:0">Además de Descanso, Comida, Capacitación, Reunión y Ausente. Los asesores los ven en su selector de estado y salen como columna en los reportes.</p>
+          {pauses.map((x, i) => (
+            <div key={x.id || `n${i}`} class="cc-pause-row">
+              <input value={x.label} maxLength={40} disabled={ro} placeholder="p. ej. Baño, Coaching, Falla técnica" aria-label="Nombre del motivo" onInput={(e) => setPauses(pauses.map((y, j) => (j === i ? { ...y, label: e.target.value } : y)))} />
+              <input type="number" min="0" max="480" disabled={ro || !x.id} placeholder={x.id ? 'Sin alerta' : 'Guarda primero'} aria-label="Minutos máximos" value={x.id ? limits[x.id] ?? '' : ''} onInput={(e) => setLimits({ ...limits, [x.id]: num(e.target.value) ?? 0 })} />
+              {!ro && <button type="button" class="link link-danger" onClick={() => setPauses(pauses.filter((_, j) => j !== i))}>Quitar</button>}
+            </div>
+          ))}
+          {!ro && pauses.length < 12 && <button type="button" class="b b-outline b-sm" onClick={() => setPauses([...pauses, { label: '' }])}>Agregar motivo</button>}
+        </div>
+        <div class="card">
+          <div class="card-title">Tiempo máximo por estado (min)</div>
+          <p class="small muted" style="margin-top:0">Si alguien pasa más tiempo, aparece una alerta en Supervisión y su tiempo se pinta en rojo. 0 = sin alerta. Vacío = regla general.</p>
+          {limitRows.map((x) => (
+            <div key={x.id} class="cc-limit-row">
+              <span>{x.label}</span>
+              <input type="number" min="0" max="480" disabled={ro} placeholder={x.id.startsWith('p_') ? 'Sin alerta' : defLimit(x.id)} value={limits[x.id] ?? ''} onInput={(e) => {
+                const v = num(e.target.value)
+                const n = { ...limits }
+                if (v == null) delete n[x.id]
+                else n[x.id] = v
+                setLimits(n)
+              }} />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div class="col-side">
+        <div class="card">
+          <div class="card-title">Umbrales de alerta</div>
+          <Field label="Espera en cola (segundos)" hint="Vacío = umbral del nivel de servicio de la campaña."><input type="number" min="5" max="3600" disabled={ro} value={alerts.queue_wait_sec ?? ''} onInput={(e) => setAlerts({ ...alerts, queue_wait_sec: num(e.target.value) })} /></Field>
+          <Field label="Postllamada larga (min)" hint="Vacío = sin alerta."><input type="number" min="1" max="120" disabled={ro} value={alerts.wrap_max_min ?? ''} onInput={(e) => setAlerts({ ...alerts, wrap_max_min: num(e.target.value) })} /></Field>
+          <Field label="Atención larga (min)" hint="Una conversación abierta con el mismo asesor por más de N minutos."><input type="number" min="1" max="480" disabled={ro} value={alerts.handle_max_min ?? ''} onInput={(e) => setAlerts({ ...alerts, handle_max_min: num(e.target.value) })} /></Field>
+          <Field label="Ocupación alta (%)" hint="Conversaciones abiertas ÷ capacidad de quienes están disponibles."><input type="number" min="10" max="100" disabled={ro} value={alerts.occupancy_max ?? ''} onInput={(e) => setAlerts({ ...alerts, occupancy_max: num(e.target.value) })} /></Field>
+          {!ro && <button type="button" class="b b-primary" disabled={busy} onClick={save}>Guardar pausas y alertas</button>}
+          {ro && <p class="small muted">Solo quien tiene «Acciones de supervisión» puede cambiar esto.</p>}
+        </div>
+      </div>
+    </div>
   )
 }

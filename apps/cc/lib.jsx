@@ -9,6 +9,8 @@ export const useCc = () => useContext(CcCtx)
 export const can = (me, perm) => Boolean(me?.perms?.includes(perm))
 
 export const STATE_CLS = { available: 'st-ok', wrap: 'st-wrap', break: 'st-warn', lunch: 'st-warn', training: 'st-info', meeting: 'st-info', away: 'st-warn', offline: 'st-off' }
+/** Clase del estado (los motivos de pausa propios, p_…, se pintan como pausa) */
+export const stateCls = (s) => STATE_CLS[s] || (String(s || '').startsWith('p_') ? 'st-warn' : '')
 
 /** 125000 → 02:05 · 4000000 → 1:06:40 */
 export function clock(ms) {
@@ -49,7 +51,7 @@ export function StateSelect({ api, me, reload, readOnly }) {
   const set = (state) => run(() => api.put('cc/state', { state })).then(reload)
   return (
     <div class="cc-state">
-      <span class={'cc-state-dot ' + (STATE_CLS[me.state] || '')} aria-hidden="true" />
+      <span class={'cc-state-dot ' + stateCls(me.state)} aria-hidden="true" />
       <label class="sr-only" for="cc-state">Tu estado</label>
       <select id="cc-state" value={me.state} disabled={busy || readOnly} onChange={(e) => set(e.target.value)}>
         {me.states.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
@@ -59,12 +61,47 @@ export function StateSelect({ api, me, reload, readOnly }) {
   )
 }
 
-export function Kpi({ label, value, sub, tone }) {
+/**
+ * Indicador. trend = { cur, prev, better: 'up' | 'down', fmt } muestra la diferencia contra el periodo anterior
+ * en verde si mejora y en rojo si empeora.
+ */
+export function Kpi({ label, value, sub, tone, trend }) {
   return (
     <div class={'kpi cc-kpi' + (tone ? ` cc-kpi-${tone}` : '')}>
       <div class="k">{label}</div>
       <div class="v">{value}</div>
       {sub && <div class="s">{sub}</div>}
+      {trend && <Trend {...trend} />}
+    </div>
+  )
+}
+
+function Trend({ cur, prev, better = 'up', fmt = (x) => x }) {
+  if (cur == null || prev == null) return <div class="s cc-trend">Periodo anterior: {prev == null ? 'sin datos' : fmt(prev)}</div>
+  const d = cur - prev
+  if (!d) return <div class="s cc-trend">= periodo anterior</div>
+  const good = better === 'up' ? d > 0 : d < 0
+  return (
+    <div class={'s cc-trend ' + (good ? 'cc-up' : 'cc-down')} title={`Periodo anterior: ${fmt(prev)}`}>
+      {d > 0 ? '▲' : '▼'} {fmt(Math.abs(Math.round(d * 10) / 10))} vs. periodo anterior
+    </div>
+  )
+}
+
+/** Embudo horizontal: cada paso con su cantidad y el % contra el primero */
+export function Funnel({ steps }) {
+  const top = steps[0]?.n || 0
+  if (!top) return <p class="small muted">Sin datos en el periodo.</p>
+  return (
+    <div class="cc-funnel">
+      {steps.map((s, i) => (
+        <div key={s.label} class="cc-funnel-step">
+          <span>{s.label}</span>
+          <span class="cc-hbar-track"><span style={`width:${Math.max(2, (s.n / top) * 100)}%`} /></span>
+          <b>{s.n}</b>
+          <span class="small muted">{i === 0 ? '100%' : `${Math.round((s.n / top) * 1000) / 10}%`}</span>
+        </div>
+      ))}
     </div>
   )
 }
@@ -107,7 +144,7 @@ export function BarChart({ rows, series }) {
                 const h = ((r[s.key] || 0) / max) * (H - 8)
                 return <rect key={s.key} x={x0 + j * (bw + 1)} y={H - h} width={bw} height={Math.max(h, 0.5)} rx="2" class={'cc-bar ' + s.cls}><title>{`${r.t} · ${s.label}: ${r[s.key] || 0}`}</title></rect>
               })}
-              {(rows.length <= 24 || i % Math.ceil(rows.length / 24) === 0) && <text x={x0} y={H + 16} class="cc-axis">{r.t.slice(11)}</text>}
+              {(rows.length <= 24 || i % Math.ceil(rows.length / 24) === 0) && <text x={x0} y={H + 16} class="cc-axis">{r.t.length > 10 ? r.t.slice(11) : r.t.slice(5)}</text>}
             </g>
           )
         })}

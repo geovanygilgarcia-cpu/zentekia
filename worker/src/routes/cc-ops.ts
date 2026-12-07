@@ -11,18 +11,20 @@
     POST dialer/next                      { campaign_id }  siguiente contacto del marcador (vista previa / progresivo)
     POST dialer/contacts/:id/result       { code, form, note, callback_at }
   Supervisión
-    GET  live?campaign=                   KPIs de hoy, agentes, colas y alertas
+    GET  live?campaign=&project=          KPIs de hoy, agentes (con lo que atiende cada quien), colas y alertas
+    GET|PUT supervision/settings          motivos de pausa propios, límite por estado y umbrales de alerta
     POST agents/:id/state                 { state }  forzar estado
     POST agents/:id/message               { text }   mensaje al agente (solo le llega a esa persona)
     POST conversations/:id/whisper        { text }   susurro: nota que ve quien atiende
   Configuración
-    GET|POST campaigns · GET|PUT campaigns/:id · POST campaigns/:id/status
+    GET|POST projects · PUT projects/:id  proyectos: agrupan campañas (Contact Center → Proyectos → Campañas)
+    GET|POST campaigns · GET|PUT campaigns/:id · POST campaigns/:id/status   (project_id en POST y PUT)
     GET|POST campaigns/:id/lists · DELETE campaigns/:id/lists/:lid · GET campaigns/:id/contacts
     POST campaigns/:id/whatsapp-send      envío de plantilla a los contactos pendientes (por tandas)
     GET|POST exclusions · DELETE exclusions/:phone
     GET|POST flows · GET|PUT|DELETE flows/:id · POST flows/:id/publish · POST flows/:id/test · PUT channels/:id/flow
     GET|POST templates                    plantillas de WhatsApp (HSM) con su estado en Meta
-    GET reports · GET reports/export · GET|POST reports/schedules · DELETE reports/schedules/:id
+    GET reports · GET reports/export · GET|POST reports/schedules · DELETE reports/schedules/:id   (?campaign= o ?project=)
     GET cases · GET|PUT cases/:id · POST cases/:id/comment · POST cases/:id/contact
     GET|POST qa/forms · PUT|DELETE qa/forms/:id · GET qa/sample · GET|POST qa/evals · GET qa/conversations/:id
     GET access · PUT access/settings · POST roles · PUT|DELETE roles/:id · PUT users/:id/role · POST users/bulk
@@ -46,7 +48,7 @@ import { clientIp, fail, json, randomToken, readJson } from '../lib/http'
 import { match, toCsv } from '../lib/router'
 import { toXlsx, XLSX_TYPE, type Cell } from '../lib/xlsx'
 import { CC_USER_RE, ccLogin, isLicensedRole } from '../lib/products'
-import { BASE_PERMS, CC_BASE_ROLES, PERMS, PERM_LABEL, ccSettings, loadPerms, type Perm } from '../lib/cc-perms'
+import { BASE_PERMS, CC_BASE_ROLES, MAX_PAUSES, PAUSE_ID_RE, PERMS, PERM_LABEL, ccSettings, loadPerms, type Perm } from '../lib/cc-perms'
 import {
   AI_MODES,
   MODE_LABEL,
@@ -64,7 +66,7 @@ import {
   type CampaignConfig,
 } from '../lib/cc-campaign'
 import { buildLive, buildReport } from '../lib/cc-reports'
-import { AGENT_STATES, STATE_LABEL, copilotSuggest, setAgentState, stateOf } from '../inbox/cc-runtime'
+import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
 import { aiAllowed, closeByUser, InboxError, addNote, inboxEvent, userEvent } from '../inbox/core'
 import { checkFlow, flowSchema, sampleFlow, stepFlow, type FlowState } from '../inbox/flows'
 import { channelCreds, sendTemplateToContact } from '../channels/outbound'
@@ -106,6 +108,27 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (!c) fail(404, 'not_found', 'Campaña no encontrada.')
     return c!
   }
+  const projectOr404 = async (id: string) => {
+    const pr = await ops.project(cc.id, id)
+    if (!pr) fail(404, 'not_found', 'Proyecto no encontrado.')
+    return pr!
+  }
+  /** Estado válido para este Contact Center: uno de siempre o uno de sus motivos de pausa */
+  const stateBody = z.object({ state: z.string().max(40) })
+  const validState = (st: string): AnyState => {
+    if ((AGENT_STATES as readonly string[]).includes(st) || settings.pauses.some((x) => x.id === st)) return st as AnyState
+    fail(400, 'state', 'Ese estado no existe en este Contact Center.')
+    return 'away'
+  }
+  /** Filtro por campaña o por proyecto (?campaign= · ?project=): el proyecto se vuelve la lista de sus campañas */
+  const scopeFilter = async () => {
+    const campaignId = url.searchParams.get('campaign') || null
+    const projectId = url.searchParams.get('project') || null
+    if (campaignId) return { campaignId, campaignIds: null, project: null }
+    if (!projectId) return { campaignId: null, campaignIds: null, project: null }
+    const pr = await projectOr404(projectId)
+    return { campaignId: null, campaignIds: await ops.campaignIdsOfProject(cc.id, pr.id), project: pr }
+  }
   /** Conversación del Contact Center que puede ver quien pregunta */
   const convOr404 = async (id: string) => {
     const c = await inbox.conversation(id)
@@ -124,26 +147,28 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   if (sub === 'me' && m === 'GET') {
     guard(request, env, auth)
     const pres = await env.DB.prepare('SELECT status, aux, aux_until FROM agent_presence WHERE tenant_id = ? AND user_id = ?').bind(tenant.id, me.id).first<{ status: string; aux: string | null; aux_until: number | null }>()
-    const camps = await ops.campaigns(cc.id)
+    const [camps, projects] = await Promise.all([ops.campaigns(cc.id), ops.projects(cc.id)])
     return json({
       perms: [...perms],
       perm_labels: PERM_LABEL,
-      states: AGENT_STATES.map((id) => ({ id, label: STATE_LABEL[id] })),
+      states: statesFor(settings.pauses),
       state: stateOf(pres),
       wrap_until: pres?.aux === 'wrap' ? pres.aux_until ?? null : null,
       cc: { ...publicCc(cc), settings, ai_capable: aiCapable(tenant, cc) },
-      campaigns: camps.map((c) => ({ id: c.id, name: c.name, status: c.status, dialer: campaignConfig(c).dialer.mode })),
+      campaigns: camps.map((c) => ({ id: c.id, name: c.name, status: c.status, project_id: c.project_id ?? null, dialer: campaignConfig(c).dialer.mode })),
+      projects: projects.map((x) => ({ id: x.id, name: x.name })),
       modes: MODE_LABEL,
     })
   }
 
   if (sub === 'state' && m === 'PUT') {
     guard(request, env, auth)
-    const b = await readJson(request, z.object({ state: z.enum(AGENT_STATES) }))
-    if (me.role === 'backoffice' && b.state === 'available') fail(400, 'backoffice', 'Backoffice no recibe conversaciones de la bandeja.')
+    const b = await readJson(request, stateBody)
+    const state = validState(b.state)
+    if (me.role === 'backoffice' && state === 'available') fail(400, 'backoffice', 'Backoffice no recibe conversaciones de la bandeja.')
     const own = me.cc_id ? await new ContactCenterRepo(env.DB).byId(tenant.id, me.cc_id) : null
-    await wrap(() => setAgentState(env, tenant.id, me, b.state, { limit: own?.concurrent ?? null }))
-    return json({ ok: true, state: b.state })
+    await wrap(() => setAgentState(env, tenant.id, me, state, { limit: own?.concurrent ?? null }))
+    return json({ ok: true, state })
   }
 
   if ((p = match('conversations/:id/work', sub)) && m === 'GET') {
@@ -227,19 +252,57 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   /* ======================= supervisión ======================= */
   if (sub === 'live' && m === 'GET') {
     need('supervision.view')
-    const [t, queues] = await Promise.all([team(), inbox.queues()])
-    return json(await buildLive(env.DB, tenant.id, { ccId: cc.id, campaignId: url.searchParams.get('campaign') || null, breakAlertMin: settings.break_alert_min, team: t, queues }))
+    const [t, queues, sc, camps] = await Promise.all([team(), inbox.queues(), scopeFilter(), ops.allCampaigns(cc.id)])
+    if (sc.campaignId) await campaignOr404(sc.campaignId)
+    const live = await buildLive(env.DB, tenant.id, { ccId: cc.id, campaignId: sc.campaignId, campaignIds: sc.campaignIds, settings, team: t, queues, campaigns: camps.map((c) => ({ id: c.id, name: c.name })) })
+    return json({ ...live, project: sc.project ? { id: sc.project.id, name: sc.project.name } : null })
+  }
+
+  if (sub === 'supervision/settings') {
+    if (m === 'GET') {
+      need('supervision.view')
+      return json({ pauses: settings.pauses, limits: settings.limits, alerts: settings.alerts, break_alert_min: settings.break_alert_min, states: statesFor(settings.pauses).filter((x) => x.id !== 'available' && x.id !== 'offline') })
+    }
+    if (m === 'PUT') {
+      need('supervision.act')
+      const n = (min: number, max: number) => z.number().int().min(min).max(max).nullable()
+      const b = await readJson(
+        request,
+        z.object({
+          pauses: z.array(z.object({ id: z.string().regex(PAUSE_ID_RE).optional(), label: z.string().trim().min(1).max(40) })).max(MAX_PAUSES),
+          limits: z.record(z.string().regex(/^[a-z0-9_]{1,32}$/), z.number().int().min(0).max(480)),
+          alerts: z.object({ queue_wait_sec: n(5, 3600), wrap_max_min: n(1, 120), handle_max_min: n(1, 480), occupancy_max: n(10, 100) }),
+        }),
+      )
+      // Ids estables: los que ya existían se conservan (la bitácora de estados los usa); los nuevos salen del nombre
+      const used = new Set<string>()
+      const pauses = b.pauses.map((x) => {
+        const builtIn = Object.values(statesFor([])).some((y) => y.label.toLowerCase() === x.label.toLowerCase())
+        if (builtIn) fail(400, 'pauses', `«${x.label}» ya es un estado de siempre.`)
+        let id = x.id && settings.pauses.some((y) => y.id === x.id) ? x.id : 'p_' + (x.label.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'pausa')
+        const base = id
+        for (let i = 2; used.has(id); i++) id = `${base}_${i}`
+        used.add(id)
+        return { id, label: x.label }
+      })
+      const known = new Set<string>([...AGENT_STATES, ...pauses.map((x) => x.id)])
+      const limits = Object.fromEntries(Object.entries(b.limits).filter(([k2]) => known.has(k2)))
+      const raw = parseJson<Record<string, unknown>>(cc.settings_json, {})
+      await new ContactCenterRepo(env.DB).update(tenant.id, cc.id, { settings_json: JSON.stringify({ ...raw, pauses, limits, alerts: b.alerts }) })
+      await audit('cc.supervision_settings', { pauses: pauses.length })
+      return json({ ok: true, pauses })
+    }
   }
 
   if ((p = match('agents/:id/state', sub)) && m === 'POST') {
     need('supervision.act')
     const u = (await team()).find((x) => x.id === p!.id)
     if (!u) fail(404, 'not_found', 'Esa persona no es de este Contact Center.')
-    const b = await readJson(request, z.object({ state: z.enum(AGENT_STATES) }))
+    const state = validState((await readJson(request, stateBody)).state)
     // Forzar «Disponible» no salta el límite de usuarios simultáneos
-    await wrap(() => setAgentState(env, tenant.id, u!, b.state, { by: me.id, limit: u!.cc_id ? cc.concurrent : null }))
-    await userEvent(env, tenant.id, u!.id, { type: 'supervisor.state', state: b.state, label: STATE_LABEL[b.state], by: me.name || me.email })
-    await audit('cc.state_forced', { user_id: u!.id, state: b.state })
+    await wrap(() => setAgentState(env, tenant.id, u!, state, { by: me.id, limit: u!.cc_id ? cc.concurrent : null }))
+    await userEvent(env, tenant.id, u!.id, { type: 'supervisor.state', state, label: stateLabel(state, settings.pauses), by: me.name || me.email })
+    await audit('cc.state_forced', { user_id: u!.id, state })
     return json({ ok: true })
   }
 
@@ -263,17 +326,52 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return json({ ok: true })
   }
 
+  /* ======================= proyectos ======================= */
+  const projectBody = z.object({ name: z.string().trim().min(1).max(80), description: z.string().trim().max(300).nullable().optional() })
+  if (sub === 'projects' && m === 'GET') {
+    guard(request, env, auth)
+    const [list, camps] = await Promise.all([ops.projects(cc.id, url.searchParams.get('archived') === '1'), ops.campaigns(cc.id)])
+    return json({
+      items: list.map((x) => {
+        const mine = camps.filter((c) => c.project_id === x.id)
+        return { id: x.id, name: x.name, description: x.description, status: x.status, campaigns: mine.length, active: mine.filter((c) => c.status === 'active').length, updated_at: x.updated_at }
+      }),
+      unassigned: camps.filter((c) => !c.project_id || !list.some((x) => x.id === c.project_id)).length,
+    })
+  }
+  if (sub === 'projects' && m === 'POST') {
+    need('campaigns.manage')
+    const b = await readJson(request, projectBody)
+    const list = await ops.projects(cc.id, true)
+    if (list.length >= 50) fail(400, 'limit', 'Máximo 50 proyectos por Contact Center.')
+    if (list.some((x) => x.status === 'active' && x.name.toLowerCase() === b.name.toLowerCase())) fail(409, 'duplicate', 'Ya hay un proyecto con ese nombre.')
+    const id = await ops.createProject(cc.id, b.name, b.description || null)
+    await audit('cc.project_created', { project_id: id, name: b.name })
+    return json({ id })
+  }
+  if ((p = match('projects/:id', sub)) && m === 'PUT') {
+    need('campaigns.manage')
+    const pr = await projectOr404(p.id!)
+    const b = await readJson(request, projectBody.partial().extend({ status: z.enum(['active', 'archived']).optional() }))
+    if (b.name && b.name.toLowerCase() !== pr.name.toLowerCase() && (await ops.projects(cc.id)).some((x) => x.id !== pr.id && x.name.toLowerCase() === b.name!.toLowerCase())) fail(409, 'duplicate', 'Ya hay un proyecto con ese nombre.')
+    if (b.status === 'archived' && (await ops.liveCampaignsOfProject(cc.id, pr.id)) > 0) fail(400, 'live_campaigns', 'El proyecto tiene campañas activas o pausadas. Archívalas o muévelas a otro proyecto primero.')
+    await ops.updateProject(cc.id, pr.id, { name: b.name, description: b.description === undefined ? undefined : b.description || null, status: b.status })
+    await audit('cc.project_updated', { project_id: pr.id, status: b.status })
+    return json({ ok: true })
+  }
+
   /* ======================= campañas ======================= */
   if (sub === 'campaigns' && m === 'GET') {
     guard(request, env, auth)
-    const [list, agents, queues] = await Promise.all([ops.campaigns(cc.id), repo.listAgents(), inbox.queues()])
+    const [list, agents, queues, projects] = await Promise.all([ops.campaigns(cc.id), repo.listAgents(), inbox.queues(), ops.projects(cc.id)])
     const t = await team()
     const wa = await new ChannelRepo(env.DB, tenant.id).list()
     return json({
       items: list.map((c) => {
         const cfg = campaignConfig(c)
-        return { id: c.id, name: c.name, status: c.status, updated_at: c.updated_at, channels: cfg.channel_ids.length, modes: cfg.modes, open: inSchedule(cfg), dialer: cfg.dialer.mode, users: cfg.user_ids.length }
+        return { id: c.id, name: c.name, status: c.status, project_id: c.project_id && projects.some((x) => x.id === c.project_id) ? c.project_id : null, updated_at: c.updated_at, channels: cfg.channel_ids.length, modes: cfg.modes, open: inSchedule(cfg), dialer: cfg.dialer.mode, users: cfg.user_ids.length }
       }),
+      projects: projects.map((x) => ({ id: x.id, name: x.name })),
       channels: agents.filter((a) => a.cc_id === cc.id).map((a) => ({ id: a.id, name: a.name, whatsapp: wa.some((w) => w.agent_id === a.id), ai_ready: Boolean(a.system_prompt?.trim()) })),
       queues: queues.map((q) => ({ id: q.id, name: q.name })),
       team: t.filter((u) => u.role !== 'owner').map((u) => ({ id: u.id, name: u.name || u.email, role: u.role })),
@@ -283,21 +381,23 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   }
   if (sub === 'campaigns' && m === 'POST') {
     need('campaigns.manage')
-    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80) }))
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80), project_id: z.string().max(64).nullable().optional() }))
     if ((await ops.campaigns(cc.id)).length >= 50) fail(400, 'limit', 'Máximo 50 campañas por Contact Center.')
-    const id = await ops.createCampaign(cc.id, b.name, JSON.stringify(defaultCampaignConfig()))
-    await audit('cc.campaign_created', { campaign_id: id, name: b.name })
+    if (b.project_id) await projectOr404(b.project_id)
+    const id = await ops.createCampaign(cc.id, b.name, JSON.stringify(defaultCampaignConfig()), b.project_id || null)
+    await audit('cc.campaign_created', { campaign_id: id, name: b.name, project_id: b.project_id || null })
     return json({ id })
   }
   if ((p = match('campaigns/:id', sub)) && m === 'GET') {
     guard(request, env, auth)
     const c = await campaignOr404(p.id!)
-    return json({ id: c.id, name: c.name, status: c.status, config: campaignConfig(c), stats: await ops.contactStats(c.id), updated_at: c.updated_at })
+    return json({ id: c.id, name: c.name, status: c.status, project_id: c.project_id ?? null, config: campaignConfig(c), stats: await ops.contactStats(c.id), updated_at: c.updated_at })
   }
   if ((p = match('campaigns/:id', sub)) && m === 'PUT') {
     need('campaigns.manage')
     const c = await campaignOr404(p.id!)
-    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80).optional(), config: campaignConfigSchema.optional() }))
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80).optional(), config: campaignConfigSchema.optional(), project_id: z.string().max(64).nullable().optional() }))
+    if (b.project_id) await projectOr404(b.project_id)
     if (b.config) {
       const err = await validateCampaign(env, tenant, cc, b.config, c.id, await repo.listAgents())
       // En borrador se guarda aunque un canal esté en otra campaña activa: se valida al activar
@@ -306,7 +406,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       const t = await team()
       if (b.config.user_ids.some((id) => !t.some((u) => u.id === id))) fail(400, 'config', 'Una de las personas no es de este Contact Center.')
     }
-    await ops.updateCampaign(cc.id, c.id, { name: b.name, config_json: b.config ? JSON.stringify(b.config) : undefined })
+    await ops.updateCampaign(cc.id, c.id, { name: b.name, config_json: b.config ? JSON.stringify(b.config) : undefined, project_id: b.project_id === undefined ? undefined : b.project_id || null })
     if (b.config && c.status === 'active') await applyCampaign(env, tenant, repo, b.config)
     await audit('cc.campaign_updated', { campaign_id: c.id })
     return json({ ok: true })
@@ -609,13 +709,24 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const from = Number(url.searchParams.get('from')) || now - DAY
     const to = Math.min(Number(url.searchParams.get('to')) || now, from + 93 * DAY)
     const ch = url.searchParams.get('channel')
-    return { ccId: cc.id, from, to, campaignId: url.searchParams.get('campaign') || null, channel: ch === 'web' || ch === 'whatsapp' ? ch : null } as const
+    return { ccId: cc.id, from, to, channel: ch === 'web' || ch === 'whatsapp' ? ch : null } as const
   }
   const reportFor = async () => {
-    const f = reportFilter()
+    const sc = await scopeFilter()
+    const f = { ...reportFilter(), campaignId: sc.campaignId, campaignIds: sc.campaignIds }
     const camp = f.campaignId ? await campaignOr404(f.campaignId) : null
     const interval = [15, 30, 60, 1440].includes(Number(url.searchParams.get('interval'))) ? Number(url.searchParams.get('interval')) : 30
-    return buildReport(env.DB, tenant.id, f, { intervalMin: Math.min(interval, 60), cfg: camp ? campaignConfig(camp) : null, team: await team() })
+    const [camps, projects] = await Promise.all([ops.allCampaigns(cc.id), ops.projects(cc.id, true)])
+    const r = await buildReport(env.DB, tenant.id, f, {
+      intervalMin: Math.min(interval, 60),
+      cfg: camp ? campaignConfig(camp) : null,
+      team: await team(),
+      pauses: settings.pauses,
+      campaigns: camps.map((c) => ({ id: c.id, name: c.name, project_id: c.project_id ?? null })),
+      projects: projects.map((x) => ({ id: x.id, name: x.name })),
+      compare: true,
+    })
+    return { ...r, scope: { campaign: camp ? { id: camp.id, name: camp.name } : null, project: sc.project ? { id: sc.project.id, name: sc.project.name } : null } }
   }
   if (sub === 'reports' && m === 'GET') {
     need('reports.view')
@@ -625,7 +736,8 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     need('reports.view')
     const r = await reportFor()
     const rows = reportRows(r)
-    const name = `reporte-${cc.name}-${new Date(r.from).toISOString().slice(0, 10)}`
+    const scopeName = r.scope.campaign?.name || r.scope.project?.name
+    const name = `reporte-${cc.name}${scopeName ? '-' + scopeName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').slice(0, 30) : ''}-${new Date(r.from).toISOString().slice(0, 10)}`
     if (url.searchParams.get('format') === 'csv') return new Response(toCsv(rows), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}.csv"` } })
     return new Response(await toXlsx(rows, 'Reporte'), { headers: { 'Content-Type': XLSX_TYPE, 'Content-Disposition': `attachment; filename="${name}.xlsx"` } })
   }
@@ -633,10 +745,11 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     need('reports.view')
     if (m === 'GET') return json({ items: (await ops.schedules(cc.id)).map((s) => ({ ...s, emails: parseJson<string[]>(s.emails_json, []) })) })
     if (m === 'POST') {
-      const b = await readJson(request, z.object({ campaign_id: z.string().max(64).nullable().default(null), emails: z.array(z.string().trim().toLowerCase().email()).min(1).max(10), frequency: z.enum(['daily', 'weekly']) }))
+      const b = await readJson(request, z.object({ campaign_id: z.string().max(64).nullable().default(null), project_id: z.string().max(64).nullable().default(null), emails: z.array(z.string().trim().toLowerCase().email()).min(1).max(10), frequency: z.enum(['daily', 'weekly', 'monthly']) }))
       if (b.campaign_id) await campaignOr404(b.campaign_id)
+      if (b.project_id && !b.campaign_id) await projectOr404(b.project_id)
       if ((await ops.schedules(cc.id)).length >= 20) fail(400, 'limit', 'Máximo 20 envíos programados.')
-      const id = await ops.addSchedule(cc.id, { campaign_id: b.campaign_id, emails: b.emails, frequency: b.frequency, created_by: me.id })
+      const id = await ops.addSchedule(cc.id, { campaign_id: b.campaign_id, project_id: b.campaign_id ? null : b.project_id, emails: b.emails, frequency: b.frequency, created_by: me.id })
       await audit('cc.report_scheduled', { id, frequency: b.frequency })
       return json({ id })
     }
@@ -793,7 +906,8 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   if (sub === 'access/settings' && m === 'PUT') {
     need('access.manage')
     const b = await readJson(request, z.object({ mfa_required: z.boolean(), single_session: z.boolean(), break_alert_min: z.number().int().min(1).max(240) }))
-    await new ContactCenterRepo(env.DB).update(tenant.id, cc.id, { settings_json: JSON.stringify(b) })
+    // Se mezcla con lo que ya había (motivos de pausa y alertas se guardan desde Supervisión)
+    await new ContactCenterRepo(env.DB).update(tenant.id, cc.id, { settings_json: JSON.stringify({ ...parseJson<Record<string, unknown>>(cc.settings_json, {}), ...b }) })
     // Con sesión única recién activada se cierran las sesiones abiertas de más de su gente
     if (b.single_session && !settings.single_session) await env.DB.prepare('DELETE FROM sessions WHERE tenant_id = ? AND user_id IN (SELECT id FROM users WHERE tenant_id = ? AND cc_id = ?) AND user_id <> ?').bind(tenant.id, tenant.id, cc.id, me.id).run()
     await audit('cc.access_settings', b)
@@ -921,16 +1035,42 @@ const hms = (ms: number | null | undefined) => {
 }
 
 /** Renglones del reporte para Excel/CSV/correo */
-export function reportRows(r: Awaited<ReturnType<typeof buildReport>>): Cell[][] {
+export function reportRows(r: Awaited<ReturnType<typeof buildReport>> & { scope?: { campaign: { name: string } | null; project: { name: string } | null } }): Cell[][] {
   const rows: Cell[][] = []
-  rows.push(['Indicador', 'Valor'])
+  const prev = r.prev
+  rows.push(['Indicador', 'Valor', ...(prev ? ['Periodo anterior'] : [])])
+  if (r.scope?.project) rows.push(['Proyecto', r.scope.project.name])
+  if (r.scope?.campaign) rows.push(['Campaña', r.scope.campaign.name])
   rows.push(['Desde', new Date(r.from)], ['Hasta', new Date(r.to)])
-  rows.push(['Ofrecidas', r.kpis.offered], ['Atendidas', r.kpis.answered], ['Abandonadas', r.kpis.abandoned])
-  rows.push([`Nivel de servicio (% en ${r.goals.sl_sec} s)`, r.kpis.service_level ?? ''], ['Abandono %', r.kpis.abandon_rate ?? ''], ['ASA', hms(r.kpis.asa_ms)], ['TMO', hms(r.kpis.aht_ms)], ['Ocupación %', r.kpis.occupancy ?? ''], ['Contactabilidad %', r.kpis.contact_rate ?? ''])
-  rows.push([], ['Intervalo', 'Ofrecidas', 'Atendidas', 'Abandonadas'])
+  const kv = (label: string, v: Cell, pv?: Cell) => rows.push(prev ? [label, v, pv ?? ''] : [label, v])
+  kv('Ofrecidas', r.kpis.offered, prev?.offered)
+  kv('Atendidas', r.kpis.answered, prev?.answered)
+  kv('Abandonadas', r.kpis.abandoned, prev?.abandoned)
+  kv(`Nivel de servicio (% en ${r.goals.sl_sec} s)`, r.kpis.service_level ?? '', prev?.service_level)
+  kv('Abandono %', r.kpis.abandon_rate ?? '', prev?.abandon_rate)
+  kv('ASA', hms(r.kpis.asa_ms), prev ? hms(prev.asa_ms) : '')
+  kv('TMO', hms(r.kpis.aht_ms), prev ? hms(prev.aht_ms) : '')
+  kv('Ocupación %', r.kpis.occupancy ?? '')
+  kv('Contactabilidad %', r.kpis.contact_rate ?? '', prev?.contact_rate)
+  kv('Tipificaciones', r.kpis.dispositions, prev?.dispositions)
+  kv('Efectividad %', r.kpis.effectiveness ?? '', prev?.effectiveness)
+  rows.push([], ['Embudo', 'Cantidad'])
+  rows.push(['Interacciones ofrecidas', r.funnel.interactions.offered], ['Interacciones atendidas', r.funnel.interactions.answered], ['Interacciones tipificadas', r.funnel.interactions.disposed], ['Interacciones efectivas', r.funnel.interactions.effective])
+  rows.push(['Contactos intentados (marcador)', r.funnel.dialer.attempted], ['Contactos contactados', r.funnel.dialer.contacted], ['Contactos efectivos', r.funnel.dialer.effective])
+  const cmpHead = ['Ofrecidas', 'Atendidas', 'Abandono %', 'Nivel de servicio %', 'TMO', 'Tipificaciones', 'Efectividad %', 'Contactabilidad %']
+  const cmpRow = (x: Record<string, unknown>): Cell[] => [x.offered as number, x.answered as number, (x.abandon_rate as number) ?? '', (x.service_level as number) ?? '', hms(x.aht_ms as number | null), x.dispositions as number, (x.effectiveness as number) ?? '', (x.contact_rate as number) ?? '']
+  if (r.by_project.length) {
+    rows.push([], ['Proyecto', 'Campañas', ...cmpHead])
+    for (const x of r.by_project) rows.push([x.name as string, x.campaigns as number, ...cmpRow(x)])
+  }
+  if (r.by_campaign.length) {
+    rows.push([], ['Campaña', ...cmpHead])
+    for (const x of r.by_campaign) rows.push([x.name as string, ...cmpRow(x)])
+  }
+  rows.push([], [r.by_day ? 'Día' : 'Intervalo', 'Ofrecidas', 'Atendidas', 'Abandonadas'])
   for (const s of r.series) rows.push([s.t, s.offered, s.answered, s.abandoned])
-  rows.push([], ['Agente', ...r.states.map((s) => s.label), 'En atención', 'Interacciones', 'Ocupación %'])
-  for (const a of r.agents) rows.push([a.name, ...r.states.map((s) => hms(a.states[s.id] ?? 0)), hms(a.handle_ms), a.interactions, a.occupancy ?? ''])
+  rows.push([], ['Agente', ...r.states.map((s) => s.label), 'En atención', 'Interacciones', 'TMO', 'Ocupación %', 'Tipificaciones', 'Efectivas', 'Efectividad %'])
+  for (const a of r.agents) rows.push([a.name, ...r.states.map((s) => hms(a.states[s.id] ?? 0)), hms(a.handle_ms), a.interactions, hms(a.aht_ms), a.occupancy ?? '', a.dispositions, a.effective, a.effectiveness ?? ''])
   rows.push([], ['Tipificación', 'Resultado', 'Cantidad'])
   for (const d of r.dispositions) rows.push([d.label, d.outcome, d.n])
   return rows
@@ -946,19 +1086,24 @@ export async function sendScheduledReports(env: Env) {
       if (!cc || cc.status !== 'active') continue
       const ops = new CcOpsRepo(env.DB, s.tenant_id)
       const camp: CampaignRow | null = s.campaign_id ? await ops.campaign(cc.id, s.campaign_id) : null
+      const proj = !camp && s.project_id ? await ops.project(cc.id, s.project_id) : null
       const to = Date.now()
-      const from = to - (s.frequency === 'weekly' ? 7 : 1) * DAY
+      const from = to - (s.frequency === 'monthly' ? 30 : s.frequency === 'weekly' ? 7 : 1) * DAY
       const team = await new InboxRepo(env.DB, s.tenant_id, cc.id).team()
-      const r = await buildReport(env.DB, s.tenant_id, { ccId: cc.id, from, to, campaignId: camp?.id ?? null }, { intervalMin: 60, cfg: camp ? campaignConfig(camp) : null, team })
+      const campaignIds = proj ? await ops.campaignIdsOfProject(cc.id, proj.id) : null
+      const r = await buildReport(env.DB, s.tenant_id, { ccId: cc.id, from, to, campaignId: camp?.id ?? null, campaignIds }, { intervalMin: 60, cfg: camp ? campaignConfig(camp) : null, team, pauses: ccSettings(cc).pauses, compare: true })
+      const freq = s.frequency === 'monthly' ? 'mensual' : s.frequency === 'weekly' ? 'semanal' : 'diario'
+      const vs = (cur: number | null, old: number | null | undefined, unit = '') => (cur == null || old == null ? '' : ` (antes ${old}${unit})`)
       const text = [
-        `Reporte ${s.frequency === 'weekly' ? 'semanal' : 'diario'} · ${cc.label || cc.name}${camp ? ` · ${camp.name}` : ''}`,
+        `Reporte ${freq} · ${cc.label || cc.name}${camp ? ` · ${camp.name}` : proj ? ` · Proyecto ${proj.name}` : ''}`,
         '',
-        `Ofrecidas: ${r.kpis.offered} · Atendidas: ${r.kpis.answered} · Abandonadas: ${r.kpis.abandoned}`,
-        `Nivel de servicio: ${r.kpis.service_level ?? '—'} % (meta ${r.goals.sl_pct} % en ${r.goals.sl_sec} s)`,
+        `Ofrecidas: ${r.kpis.offered}${vs(r.kpis.offered, r.prev?.offered)} · Atendidas: ${r.kpis.answered} · Abandonadas: ${r.kpis.abandoned}`,
+        `Nivel de servicio: ${r.kpis.service_level ?? '—'} %${vs(r.kpis.service_level, r.prev?.service_level, ' %')} (meta ${r.goals.sl_pct} % en ${r.goals.sl_sec} s)`,
         `ASA: ${hms(r.kpis.asa_ms) || '—'} · TMO: ${hms(r.kpis.aht_ms) || '—'} · Ocupación: ${r.kpis.occupancy ?? '—'} %`,
+        `Tipificaciones: ${r.kpis.dispositions} · Efectividad: ${r.kpis.effectiveness ?? '—'} %${vs(r.kpis.effectiveness, r.prev?.effectiveness, ' %')}`,
         '',
         'Por agente:',
-        ...r.agents.map((a) => `  ${a.name}: ${a.interactions} interacciones, ${hms(a.handle_ms)} en atención`),
+        ...r.agents.map((a) => `  ${a.name}: ${a.interactions} interacciones, ${hms(a.handle_ms)} en atención, efectividad ${a.effectiveness ?? '—'} %`),
         '',
         'Tipificaciones:',
         ...r.dispositions.map((d) => `  ${d.label}: ${d.n}`),

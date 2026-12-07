@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '13'
+const SCHEMA_VERSION = '14'
 
 let ready: Promise<void> | null = null
 
@@ -295,6 +295,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       if (!tc.results.some((c) => c.name === 'products_json')) await db.prepare('ALTER TABLE tenants ADD COLUMN products_json TEXT').run()
       await migrateV12(db)
       await migrateV13(db)
+      await migrateV14(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -827,6 +828,33 @@ async function migrateV13(db: D1Database) {
         n INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (tenant_id, k)
       )`,
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/**
+ * v14: proyectos del Contact Center (Cliente → Contact Center → Proyectos → Campañas).
+ *  - cc_projects: agrupan campañas (p. ej. un proyecto por cliente final o por línea de negocio).
+ *  - cc_campaigns.project_id: proyecto de la campaña (null = sin proyecto; las de antes quedan así).
+ *  - cc_report_schedules.project_id: envío programado de un proyecto completo.
+ */
+async function migrateV14(db: D1Database) {
+  await addColumns(db, 'cc_campaigns', [['project_id', 'TEXT']])
+  await addColumns(db, 'cc_report_schedules', [['project_id', 'TEXT']])
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_projects (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_projects_cc ON cc_projects(tenant_id, cc_id, status)',
+      'CREATE INDEX IF NOT EXISTS ix_camp_project ON cc_campaigns(tenant_id, project_id)',
     ].map((s) => db.prepare(s)),
   )
 }

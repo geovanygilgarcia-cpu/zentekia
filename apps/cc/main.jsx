@@ -5,7 +5,7 @@
     #/bandeja                espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
     #/marcador               listas de las campañas, contacto por contacto
     #/supervision            supervisión en vivo, colas y respuestas rápidas
-    #/campanas[/<id>/<tab>]  campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
+    #/campanas[/<id>/<tab>]  proyectos y campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
     #/flujos[/<id>]          editor de flujos
     #/plantillas             plantillas de WhatsApp (HSM)
     #/reportes               reportería
@@ -60,7 +60,7 @@ const SECTIONS = [
   { id: 'supervision', label: 'Supervisión', icon: 'users', perm: 'supervision.view', group: 'Gestión' },
   { id: 'reportes', label: 'Reportes', icon: 'chart', perm: 'reports.view', group: 'Gestión' },
   { id: 'calidad', label: 'Calidad', icon: 'target', perm: 'quality.evaluate', group: 'Gestión' },
-  { id: 'campanas', label: 'Campañas', icon: 'bolt', perm: 'campaigns.manage', group: 'Configuración' },
+  { id: 'campanas', label: 'Proyectos y campañas', icon: 'bolt', perm: 'campaigns.manage', group: 'Configuración' },
   { id: 'flujos', label: 'Flujos', icon: 'compass', perm: 'flows.manage', group: 'Configuración' },
   { id: 'plantillas', label: 'Plantillas HSM', icon: 'whatsapp', perm: 'templates.manage', group: 'Configuración' },
   { id: 'canales', label: 'Canales', icon: 'chat', roles: ADMIN, group: 'Configuración' },
