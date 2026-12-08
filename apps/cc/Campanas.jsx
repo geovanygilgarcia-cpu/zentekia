@@ -273,8 +273,8 @@ function TabChannels({ cfg, up, meta, ro }) {
         </Check>
       ))}
       <hr class="cc-hr" />
-      <Check checked={cfg.voice} disabled onChange={() => {}}>
-        Telefonía <span class="small muted">· requiere troncal SIP y softphone (fase 2 de voz)</span>
+      <Check checked={cfg.voice} disabled={ro} onChange={(v) => up({ voice: v })}>
+        Telefonía <span class="small muted">· marcador y softphone (Twilio; sin credenciales funciona simulada). Se configura en la pestaña Marcador.</span>
       </Check>
       <Check checked={cfg.email} disabled onChange={() => {}}>
         Correo <span class="small muted">· próximamente</span>
@@ -458,6 +458,7 @@ function TabDialer({ api, c, cfg, up, ro, me, reload }) {
   const set = (patch) => up({ dialer: { ...d, ...patch } })
   const { data: lists, reload: reloadLists } = useLoad(() => api.get(`cc/campaigns/${c.id}/lists`), [c.id])
   const { data: tpls } = useLoad(() => (me.perms.includes('templates.manage') ? api.get('cc/templates') : Promise.resolve({ channels: [] })), [])
+  const { data: tel } = useLoad(() => api.get('cc/tel/status'), [])
   const [imp, setImp] = useState(false)
   const [excl, setExcl] = useState(false)
   const [busy, run] = useAction()
@@ -538,18 +539,60 @@ function TabDialer({ api, c, cfg, up, ro, me, reload }) {
       <div class="col-side">
         <div class="card">
           <div class="card-title">Marcador</div>
-          {[['preview', 'Vista previa', 'El agente ve el contacto y decide cuándo llamar.'], ['progressive', 'Progresivo', 'Al terminar uno, el sistema entrega el siguiente.'], ['predictive', 'Predictivo', 'Requiere telefonía (fase 4-5).'], ['auto', 'Automático (IVR o agente de voz IA)', 'Requiere telefonía (fase 4-5).']].map(([k, t, s]) => (
+          {[['preview', 'Vista previa', 'El asesor ve el contacto y llama con un clic cuando quiere.'], ['progressive', 'Progresivo', 'Una llamada por asesor libre: nunca hay abandono.'], ['predictive', 'Predictivo', 'Marca varias por asesor libre según la contestación y frena si el abandono pasa la meta.'], ['auto', 'Automático (mensaje)', 'Sin asesores: quien contesta escucha un mensaje.']].map(([k, t, s]) => (
             <label key={k} class="check cc-check">
               <input type="radio" name="dialer" checked={d.mode === k} disabled={ro} onChange={() => set({ mode: k })} />
               <span><b>{t}</b><div class="small muted">{s}</div></span>
             </label>
           ))}
           <div class="cc-grid2">
-            <Field label="Abandono objetivo (%)"><input type="number" min="0" max="100" value={d.abandon_target} disabled={ro} onInput={(e) => set({ abandon_target: Number(e.target.value) })} /></Field>
+            <Field label="Abandono objetivo (%)"><input type="number" min="0" max="100" step="0.5" value={d.abandon_target} disabled={ro} onInput={(e) => set({ abandon_target: Number(e.target.value) })} /></Field>
+            {d.mode === 'predictive' && <Field label="Máximo por asesor libre" hint="Tope de llamadas simultáneas"><input type="number" min="1" max="5" step="0.1" value={d.max_ratio} disabled={ro} onInput={(e) => set({ max_ratio: Number(e.target.value) })} /></Field>}
+            {d.mode === 'auto' && <Field label="Líneas simultáneas"><input type="number" min="1" max="100" value={d.auto_lines} disabled={ro} onInput={(e) => set({ auto_lines: Number(e.target.value) })} /></Field>}
             <Field label="Reintentos"><input type="number" min="1" max="20" value={d.retries} disabled={ro} onInput={(e) => set({ retries: Number(e.target.value) })} /></Field>
             <Field label="Mínimo entre intentos (min)"><input type="number" min="0" max="10080" value={d.retry_gap_min} disabled={ro} onInput={(e) => set({ retry_gap_min: Number(e.target.value) })} /></Field>
+            <Field label="Intentos por día (máx.)"><input type="number" min="1" max="10" value={d.daily_max} disabled={ro} onInput={(e) => set({ daily_max: Number(e.target.value) })} /></Field>
+            <Field label="Timbrar (s)"><input type="number" min="10" max="60" value={d.ring_sec} disabled={ro} onInput={(e) => set({ ring_sec: Number(e.target.value) })} /></Field>
+            <Field label="Espera antes de abandono (s)"><input type="number" min="0" max="10" value={d.abandon_wait_sec} disabled={ro} onInput={(e) => set({ abandon_wait_sec: Number(e.target.value) })} /></Field>
+            <Field label="Número de salida" hint="+52… · vacío = el de la cuenta"><input value={d.caller_id} maxLength={20} disabled={ro} placeholder="+5255…" onInput={(e) => set({ caller_id: e.target.value.trim() })} /></Field>
           </div>
-          {(d.mode === 'predictive' || d.mode === 'auto') && <div class="alert alert-warn small">Este modo marca solo y necesita la telefonía. Mientras tanto, los agentes trabajan la lista en modo progresivo desde «Marcador».</div>}
+          {d.mode === 'auto' && <Field label="Mensaje que escucha quien contesta"><textarea rows="3" maxLength={1000} value={d.auto_message} disabled={ro} onInput={(e) => set({ auto_message: e.target.value })} /></Field>}
+          <Field label="Mensaje de abandono" hint="Lo escucha quien contestó si no hay asesor libre a tiempo; se le vuelve a llamar pronto."><textarea rows="2" maxLength={500} value={d.abandon_message} disabled={ro} onInput={(e) => set({ abandon_message: e.target.value })} /></Field>
+          <label class="check small"><input type="checkbox" checked={d.amd} disabled={ro} onChange={(e) => set({ amd: e.target.checked })} /> Detectar buzón de voz (no se pasa al asesor)</label>
+          {d.amd && (
+            <>
+              <label class="check small"><input type="checkbox" checked={d.machine_action === 'message'} disabled={ro} onChange={(e) => set({ machine_action: e.target.checked ? 'message' : 'hangup' })} /> Dejar mensaje en el buzón</label>
+              {d.machine_action === 'message' && <Field label="Mensaje para el buzón"><textarea rows="2" maxLength={500} value={d.machine_message} disabled={ro} onInput={(e) => set({ machine_message: e.target.value })} /></Field>}
+            </>
+          )}
+          <label class="check small"><input type="checkbox" checked={d.record} disabled={ro} onChange={(e) => set({ record: e.target.checked })} /> Grabar llamadas (avisa al cliente en tu guion o aviso de privacidad)</label>
+          <div class="card-title" style="margin-top:14px">Horario permitido para llamar</div>
+          <label class="check small"><input type="checkbox" checked={d.legal_hours.enabled} disabled={ro} onChange={(e) => set({ legal_hours: { ...d.legal_hours, enabled: e.target.checked } })} /> Solo marcar en este horario (zona de la campaña), además del horario de la campaña</label>
+          {d.legal_hours.enabled && (
+            <div class="cc-grid2">
+              <Field label="Lunes a viernes, de"><input type="time" value={d.legal_hours.weekdays.from} disabled={ro} onInput={(e) => set({ legal_hours: { ...d.legal_hours, weekdays: { ...d.legal_hours.weekdays, from: e.target.value } } })} /></Field>
+              <Field label="a"><input type="time" value={d.legal_hours.weekdays.to} disabled={ro} onInput={(e) => set({ legal_hours: { ...d.legal_hours, weekdays: { ...d.legal_hours.weekdays, to: e.target.value } } })} /></Field>
+              <Field label="Sábado y domingo, de"><input type="time" value={d.legal_hours.weekend.from} disabled={ro} onInput={(e) => set({ legal_hours: { ...d.legal_hours, weekend: { ...d.legal_hours.weekend, from: e.target.value } } })} /></Field>
+              <Field label="a"><input type="time" value={d.legal_hours.weekend.to} disabled={ro} onInput={(e) => set({ legal_hours: { ...d.legal_hours, weekend: { ...d.legal_hours.weekend, to: e.target.value } } })} /></Field>
+            </div>
+          )}
+          <div class="card-title" style="margin-top:14px">Tipificación automática</div>
+          <p class="small muted" style="margin-top:0">Lo que el marcador resuelve sin asesor se tipifica solo. Elige la tipificación de tu árbol o deja la del sistema.</p>
+          {[['no_answer', 'No contesta'], ['busy', 'Ocupado'], ['machine', 'Buzón de voz'], ['failed', 'Número inválido'], ['abandoned', 'Abandonada'], ['delivered', 'Mensaje entregado (automático)']].map(([k, t]) => (
+            <Field key={k} label={t}>
+              <select value={d.auto_codes[k]} disabled={ro} onChange={(e) => set({ auto_codes: { ...d.auto_codes, [k]: e.target.value } })}>
+                <option value="">La del sistema</option>
+                {cfg.dispositions.flatMap((x) => (x.children.length ? x.children.map((ch) => [`${x.code}/${ch.code}`, `${x.label} · ${ch.label}`]) : [[x.code, x.label]])).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </Field>
+          ))}
+          {tel && (
+            <div class={'alert small ' + (tel.live ? 'alert-ok' : 'alert-warn')} style="margin-top:12px">
+              {tel.live ? <><b>Telefonía conectada (Twilio).</b> Número de salida por defecto: <span class="mono">{tel.caller_id || 'sin definir'}</span>{tel.softphone ? '' : ' · Falta la llave de API o la TwiML App para el softphone.'}</> : <><b>Telefonía simulada.</b> Todo funciona sin llamadas reales; se activa al cargar en el Worker: <span class="mono">{tel.missing.join(', ')}</span>.</>}
+              {tel.inbound_url && <div style="margin-top:6px">Entrantes (número de Twilio → «A call comes in»): <span class="mono" style="word-break:break-all">{tel.inbound_url}</span></div>}
+            </div>
+          )}
+          <p class="small muted" style="margin-bottom:0">La lista de exclusión (incluye los números del REPEP que cargues) se revisa al importar y otra vez justo antes de marcar. Sin credenciales de Twilio, el marcador funciona en modo simulado.</p>
         </div>
       </div>
       {imp && <ImportDialog api={api} c={c} onClose={() => setImp(false)} done={() => { setImp(false); reloadLists(); reload() }} />}

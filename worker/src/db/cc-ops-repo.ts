@@ -13,6 +13,9 @@ export interface CampaignRow {
   status: 'draft' | 'active' | 'paused' | 'archived'
   config_json: string
   project_id?: string | null
+  /** v15: el marcador automático corre (1) o está en pausa (0); último ciclo */
+  dialer_running?: number
+  dialer_tick_at?: number
   created_at: number
   updated_at: number
 }

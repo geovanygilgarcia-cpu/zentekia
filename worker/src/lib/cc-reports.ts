@@ -225,7 +225,7 @@ export async function buildReport(db: D1Database, tenantId: string, f: ReportFil
     const u = opts.team.find((x) => x.id === id)
     return {
       user_id: id,
-      name: u?.name || u?.email || 'Persona eliminada',
+      name: id === 'system' ? 'Marcador (automático)' : u?.name || u?.email || 'Persona eliminada',
       email: u?.email ?? null,
       states: Object.fromEntries(Object.entries(st).map(([k2, v]) => [k2, v])),
       handle_ms: h.handle_ms,

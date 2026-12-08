@@ -31,3 +31,7 @@ MASTER_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 # WhatsApp: proveedores simulados que levanta la prueba en el puerto 8799
 WA_360_BASE = "http://127.0.0.1:8799/d360"
 WA_YCLOUD_BASE = "http://127.0.0.1:8799/yc"
+# Telefonía simulada y rápida; el token solo sirve para firmar los webhooks de prueba de Twilio
+TELEPHONY_SIMULATED = "true"
+TELEPHONY_SIM_RING_MS = "300"
+TWILIO_AUTH_TOKEN = "tw_test_token"

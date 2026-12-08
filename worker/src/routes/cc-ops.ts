@@ -10,6 +10,7 @@
     POST conversations/:id/case           derivar a backoffice
     POST dialer/next                      { campaign_id }  siguiente contacto del marcador (vista previa / progresivo)
     POST dialer/contacts/:id/result       { code, form, note, callback_at }
+    Telefonía (marcador automático, softphone, llamadas y monitoreo): ver routes/cc-tel.ts
   Supervisión
     GET  live?campaign=&project=          KPIs de hoy, agentes (con lo que atiende cada quien), colas y alertas
     GET|PUT supervision/settings          motivos de pausa propios, límite por estado y umbrales de alerta
@@ -66,6 +67,8 @@ import {
   type CampaignConfig,
 } from '../lib/cc-campaign'
 import { buildLive, buildReport } from '../lib/cc-reports'
+import { ccTelRoutes, dialerLive } from './cc-tel'
+import { Dialer, dayStartIn } from '../telephony/dialer'
 import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
 import { aiAllowed, closeByUser, InboxError, addNote, inboxEvent, userEvent } from '../inbox/core'
 import { checkFlow, flowSchema, sampleFlow, stepFlow, type FlowState } from '../inbox/flows'
@@ -255,7 +258,10 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const [t, queues, sc, camps] = await Promise.all([team(), inbox.queues(), scopeFilter(), ops.allCampaigns(cc.id)])
     if (sc.campaignId) await campaignOr404(sc.campaignId)
     const live = await buildLive(env.DB, tenant.id, { ccId: cc.id, campaignId: sc.campaignId, campaignIds: sc.campaignIds, settings, team: t, queues, campaigns: camps.map((c) => ({ id: c.id, name: c.name })) })
-    return json({ ...live, project: sc.project ? { id: sc.project.id, name: sc.project.name } : null })
+    // Marcador y telefonía: campañas del filtro que no estén archivadas
+    const scoped = camps.filter((c) => c.status !== 'archived' && (sc.campaignId ? c.id === sc.campaignId : sc.campaignIds ? sc.campaignIds.includes(c.id) : true))
+    const dialer = await dialerLive(env, tenant.id, cc.id, url.origin, scoped, t, dayStartIn('America/Mexico_City'))
+    return json({ ...live, dialer, project: sc.project ? { id: sc.project.id, name: sc.project.name } : null })
   }
 
   if (sub === 'supervision/settings') {
@@ -427,6 +433,10 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return json({ ok: true })
   }
 
+  /* ---------- telefonía: marcador automático, softphone y monitoreo de llamadas (cc-tel.ts) ---------- */
+  const tel = await ccTelRoutes({ env, request, url, tenant, me, cc, perms, need, check: () => void guard(request, env, auth), campaignOr404, audit }, sub)
+  if (tel) return tel
+
   /* ---------- marcador: listas, contactos, exclusiones ---------- */
   const contactRow = z.object({ name: z.string().trim().max(120).nullable().optional(), phone: z.string().trim().max(40).nullable().optional(), email: z.string().trim().max(200).nullable().optional() }).catchall(z.union([z.string(), z.number(), z.null()]))
   if ((p = match('campaigns/:id/lists', sub))) {
@@ -523,6 +533,8 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       next = b.callback_at && b.callback_at > now ? b.callback_at : now + cfg.dialer.retry_gap_min * 60_000
     }
     await ops.contactResult(contact!.id, { status, next_at: next, code: d!.code })
+    // Marcador automático: la postllamada de la campaña antes de la siguiente llamada
+    await new Dialer(env, tenant.id, url.origin).afterResult(c.id, me.id, cfg.wrap_sec)
     return json({ ok: true, status, next_at: next || null, wrap_sec: cfg.wrap_sec })
   }
 

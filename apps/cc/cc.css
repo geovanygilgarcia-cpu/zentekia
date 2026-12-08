@@ -246,3 +246,18 @@
   .main { margin: 0 !important; padding: 0 !important; max-width: none !important; }
   body { background: #fff; color: #000; }
 }
+
+/* ---------- telefonía: softphone, ritmo del marcador y llamadas en vivo (v15) ---------- */
+.cc-phone { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--surface); }
+.cc-phone.on { border-color: rgba(52, 211, 153, 0.5); background: var(--ok-soft); }
+.cc-phone-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--line); flex: none; }
+.cc-phone.on .cc-phone-ic { background: rgba(52, 211, 153, 0.25); color: var(--ok-ink); }
+.cc-phone-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.cc-phone-time { font-size: 18px; font-weight: 600; }
+.cc-pace { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; color: var(--muted); }
+.cc-pace b { color: var(--ink); }
+.cc-run { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.cc-calls { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.cc-calls li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; }
+.cc-calls li .cc-call-act { margin-left: auto; display: flex; gap: 6px; }
+@media (max-width: 640px) { .cc-phone { flex-wrap: wrap; } }

@@ -94,6 +94,14 @@ jobs:
           ADMIN_PASSWORD: ${{ secrets.DEV_ADMIN_PASSWORD || secrets.ADMIN_PASSWORD }}
           RESEND_API_KEY: ${{ secrets.DEV_RESEND_API_KEY || secrets.RESEND_API_KEY }}
           EMAIL_FROM: ${{ secrets.DEV_EMAIL_FROM }}
+          # Telefonía (opcional; sin estas el Contact Center usa la telefonía simulada). Ver TELEFONIA.md
+          TWILIO_ACCOUNT_SID: ${{ secrets.DEV_TWILIO_ACCOUNT_SID || secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.DEV_TWILIO_AUTH_TOKEN || secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_API_KEY_SID: ${{ secrets.DEV_TWILIO_API_KEY_SID || secrets.TWILIO_API_KEY_SID }}
+          TWILIO_API_KEY_SECRET: ${{ secrets.DEV_TWILIO_API_KEY_SECRET || secrets.TWILIO_API_KEY_SECRET }}
+          TWILIO_TWIML_APP_SID: ${{ secrets.DEV_TWILIO_TWIML_APP_SID || secrets.TWILIO_TWIML_APP_SID }}
+          TWILIO_CALLER_ID: ${{ secrets.DEV_TWILIO_CALLER_ID || secrets.TWILIO_CALLER_ID }}
+          TELEPHONY_PUBLIC_URL: https://dev.zentekia.com
         run: |
           for v in MASTER_KEY ADMIN_EMAIL ADMIN_PASSWORD; do
             [ -n "${!v}" ] || { echo "::error::Falta el secreto $v en GitHub (Settings → Secrets and variables → Actions)"; exit 1; }
@@ -101,6 +109,8 @@ jobs:
           f=$(mktemp)
           jq -n '{MASTER_KEY: env.MASTER_KEY, ADMIN_EMAIL: env.ADMIN_EMAIL, ADMIN_PASSWORD: env.ADMIN_PASSWORD}
                  + (if (env.RESEND_API_KEY // "") != "" then {RESEND_API_KEY: env.RESEND_API_KEY} else {} end)
-                 + (if (env.EMAIL_FROM // "") != "" then {EMAIL_FROM: env.EMAIL_FROM} else {} end)' > "$f"
+                 + (if (env.EMAIL_FROM // "") != "" then {EMAIL_FROM: env.EMAIL_FROM} else {} end)
+                 + ([ "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_API_KEY_SID", "TWILIO_API_KEY_SECRET", "TWILIO_TWIML_APP_SID", "TWILIO_CALLER_ID", "TELEPHONY_PUBLIC_URL" ]
+                    | map(select((env[.] // "") != "") | {(.): env[.]}) | add // {})' > "$f"
           npx wrangler secret bulk "$f" --config "$WRANGLER_CONFIG" --env dev
           rm -f "$f"

@@ -3,12 +3,15 @@
   (cliente, canal, campaña y desde cuándo), ocupación en vivo, colas, alertas y acciones (forzar estado, mensaje
   al agente, susurro e intervención desde la bandeja). Filtro por proyecto o campaña. Se actualiza cada 5 s.
   Pestaña «Pausas y alertas»: motivos de pausa propios, tiempo máximo por estado y umbrales de las alertas.
-  Escuchar / susurrar / intervenir llamadas de voz llegan con la telefonía (fase 2).
+  Marcador y llamadas (v15): por campaña, ritmo, contestación, abandono contra la meta y llamadas en curso con
+  escuchar / susurrar / intervenir (con Twilio se oyen en el softphone del supervisor; sin Twilio es simulado).
 */
 import { useEffect, useState } from 'preact/hooks'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { InboxConfig } from '../portal/sections/Bandeja.jsx'
 import { Kpi, Modal, can, clock, pct, stateCls, useTick } from './lib.jsx'
+import { useSoftphone } from './Softphone.jsx'
+import { toast } from '../shared/toast.jsx'
 
 export default function Supervision({ api, me, boot, reloadBoot, readOnly }) {
   const [tab, setTab] = useState('live')
@@ -132,8 +135,9 @@ function Live({ api, me, readOnly }) {
                 </tbody>
               </table>
             </div>
-            <p class="small muted" style="margin-bottom:0">Escuchar, susurrar e intervenir: abre la conversación en la Bandeja (pestaña «Todas abiertas»). En llamadas de voz llegan con la telefonía.</p>
+            <p class="small muted" style="margin-bottom:0">Chats: escucha, susurra o interviene desde la Bandeja (pestaña «Todas abiertas»). Llamadas: abajo, en «Marcador y llamadas».</p>
           </div>
+          {d.dialer?.campaigns?.length > 0 && <DialerPanel api={api} me={me} dl={d.dialer} act={act} reload={load} readOnly={readOnly} />}
         </div>
         <div class="col-side">
           <div class="card">
@@ -268,6 +272,68 @@ function PauseSettings({ api, me, readOnly }) {
           {ro && <p class="small muted">Solo quien tiene «Acciones de supervisión» puede cambiar esto.</p>}
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Marcador y llamadas en vivo: ritmo, abandono contra la meta y escuchar / susurrar / intervenir */
+function DialerPanel({ api, me, dl, act, reload, readOnly }) {
+  const sp = useSoftphone(api)
+  const [busy, run] = useAction()
+  const manage = can(me, 'dialer.manage') && !readOnly
+  const monitor = async (c, mode) => {
+    const r = await run(() => api.post(`cc/calls/${c.id}/monitor`, { mode }))
+    if (r) toast(r.simulated ? `Simulado: con Twilio ${mode === 'listen' ? 'escucharías' : mode === 'whisper' ? 'le hablarías solo al asesor' : 'entrarías a'} la llamada en tu softphone` : mode === 'listen' ? 'Escuchando (micrófono silenciado)' : mode === 'whisper' ? 'Susurrando: solo te oye el asesor' : 'Interviniendo la llamada')
+  }
+  return (
+    <div class="card">
+      <div class="card-title">Marcador y llamadas <span class="small muted">· {dl.live ? 'Twilio' : 'telefonía simulada'}{dl.live && sp.error ? ` · softphone: ${sp.error}` : ''}</span></div>
+      {dl.campaigns.map((c) => {
+        const over = c.today.abandon_rate != null && c.today.abandon_rate > c.abandon_target
+        return (
+          <div key={c.campaign_id} class="cc-dialer-camp" style="margin-top:10px">
+            <div class="cc-run" style="margin-top:0">
+              <b>{c.campaign}</b>
+              <span class="cc-tag">{{ preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático' }[c.mode]}</span>
+              <span class={'cc-pill ' + (c.running ? 'st-ok' : 'st-off')}>{c.running ? 'En marcha' : 'En pausa'}</span>
+              {manage && c.mode !== 'preview' && <button class="b b-sm b-outline" disabled={busy} onClick={() => run(() => api.post(`cc/campaigns/${c.campaign_id}/dialer`, { running: !c.running }), c.running ? 'Marcador en pausa' : 'Marcador en marcha').then(reload)}>{c.running ? 'Pausar' : 'Arrancar'}</button>}
+            </div>
+            <div class="cc-pace small">
+              <span>Hoy <b>{c.today.attempts}</b> intentos</span>
+              <span>Contestación <b>{pct(c.today.answer_rate)}</b></span>
+              <span class={over ? 'cc-bad' : ''}>Abandono <b>{pct(c.today.abandon_rate)}</b> (meta {c.abandon_target}%)</span>
+              <span>Buzones <b>{c.today.machines}</b></span>
+              <span>Ritmo <b>{c.pacing.ratio || '—'}</b> por asesor libre</span>
+              <span>Asesores: {c.agents.joined} conectados · {c.agents.free} libres · {c.agents.on_call} en llamada</span>
+              <span class="muted">{c.pacing.reason}</span>
+            </div>
+            {c.calls.length > 0 && (
+              <ul class="cc-calls">
+                {c.calls.map((x) => (
+                  <li key={x.id}>
+                    <span class={'cc-pill ' + (x.status === 'bridged' ? 'st-busy' : x.status === 'waiting' ? 'st-warn' : 'st-info')}>{x.label}</span>
+                    <span class="mono">{x.to}</span>
+                    {x.agent && <span>{x.agent}</span>}
+                    <span class="mono muted">{clock(Date.now() - (x.bridged_at || x.answered_at || x.created_at))}</span>
+                    {act && (
+                      <span class="cc-call-act">
+                        {x.status === 'bridged' && (
+                          <>
+                            <button class="link" disabled={busy} onClick={() => monitor(x, 'listen')}>Escuchar</button>
+                            <button class="link" disabled={busy} onClick={() => monitor(x, 'whisper')}>Susurrar</button>
+                            <button class="link" disabled={busy} onClick={() => monitor(x, 'barge')}>Intervenir</button>
+                          </>
+                        )}
+                        <button class="link link-danger" disabled={busy} onClick={() => confirm('¿Colgar esta llamada?') && run(() => api.post(`cc/calls/${x.id}/hangup`), 'Llamada colgada').then(reload)}>Colgar</button>
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }

@@ -30,6 +30,28 @@ export interface Env {
   /** WhatsApp · solo pruebas locales: URL base de los BSP simulados */
   WA_360_BASE?: string
   WA_YCLOUD_BASE?: string
+
+  /* Telefonía (ver TELEFONIA.md). Sin TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN todo corre en modo simulado. */
+  TWILIO_ACCOUNT_SID?: string
+  /** Secreto: autentica la REST y valida la firma de los webhooks */
+  TWILIO_AUTH_TOKEN?: string
+  /** Llave de API (SK…) y su secreto: tokens del softphone del navegador */
+  TWILIO_API_KEY_SID?: string
+  TWILIO_API_KEY_SECRET?: string
+  /** TwiML App del softphone (AP…) */
+  TWILIO_TWIML_APP_SID?: string
+  /** Número de salida por defecto en formato +52… (cada campaña puede poner el suyo) */
+  TWILIO_CALLER_ID?: string
+  /** Voz de los mensajes (<Say>); por defecto Polly.Mia */
+  TWILIO_VOICE?: string
+  /** Solo pruebas: base de la REST de Twilio */
+  TWILIO_API_BASE?: string
+  /** URL pública con la que Twilio llama los webhooks (por defecto, el origen de la petición) */
+  TELEPHONY_PUBLIC_URL?: string
+  /** "true" = telefonía simulada aunque haya credenciales */
+  TELEPHONY_SIMULATED?: string
+  /** Simulador: milisegundos que «timbra» una llamada (por defecto 4000) */
+  TELEPHONY_SIM_RING_MS?: string
 }
 
 /** owner y editor administran; supervisor y agent trabajan en la bandeja */
