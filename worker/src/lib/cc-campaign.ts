@@ -90,6 +90,45 @@ export const campaignConfigSchema = z.object({
       abandon_target: z.number().min(0).max(100).default(3),
       retries: z.number().int().min(1).max(20).default(4),
       retry_gap_min: z.number().int().min(0).max(10_080).default(120),
+      /* Telefonía (v15): predictivo y automático */
+      /** Tope de llamadas por asesor libre en predictivo */
+      max_ratio: z.number().min(1).max(5).default(2.5),
+      /** Segundos que timbra antes de darla por «no contesta» */
+      ring_sec: z.number().int().min(10).max(60).default(25),
+      /** Detección de buzón de voz (AMD) */
+      amd: z.boolean().default(true),
+      machine_action: z.enum(['hangup', 'message']).default('hangup'),
+      machine_message: z.string().trim().max(500).default(''),
+      /** Segundos que espera una persona que contestó antes de contar como abandono */
+      abandon_wait_sec: z.number().int().min(0).max(10).default(2),
+      abandon_message: z.string().trim().max(500).default('Gracias por contestar. En este momento nuestros asesores están ocupados; le volveremos a llamar en breve.'),
+      /** Número de salida (+52…); vacío = el de la cuenta de telefonía */
+      caller_id: z.string().trim().max(20).regex(/^(\+\d{8,15})?$/, 'usa formato +52…').default(''),
+      record: z.boolean().default(false),
+      /** Horario permitido para llamar (además del horario de la campaña), en la zona de la campaña */
+      legal_hours: z
+        .object({
+          enabled: z.boolean().default(true),
+          weekdays: z.object({ from: hhmm, to: hhmm }).default({ from: '09:00', to: '21:00' }),
+          weekend: z.object({ from: hhmm, to: hhmm }).default({ from: '09:00', to: '18:00' }),
+        })
+        .default({}),
+      /** Máximo de intentos al mismo contacto en un día */
+      daily_max: z.number().int().min(1).max(10).default(3),
+      /** Modo automático: líneas simultáneas y mensaje que escucha quien contesta */
+      auto_lines: z.number().int().min(1).max(100).default(5),
+      auto_message: z.string().trim().max(1000).default(''),
+      /** Tipificación automática por resultado (código del árbol; vacío = la del sistema) */
+      auto_codes: z
+        .object({
+          no_answer: z.string().max(130).default(''),
+          busy: z.string().max(130).default(''),
+          machine: z.string().max(130).default(''),
+          failed: z.string().max(130).default(''),
+          abandoned: z.string().max(130).default(''),
+          delivered: z.string().max(130).default(''),
+        })
+        .default({}),
       template: z
         .object({ channel_id: z.string().max(64).default(''), name: z.string().max(512).default(''), language: z.string().max(15).default('es_MX'), params: z.array(z.string().max(60)).max(20).default([]) })
         .nullable()
@@ -139,6 +178,8 @@ export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactC
     if (f.type === 'list' && !f.options.length) return `El campo «${f.label}» es una lista: agrega sus opciones.`
   }
   for (const d of cfg.schedule.days) if (d.from >= d.to) return 'En el horario, la hora de inicio debe ser antes de la de fin.'
+  for (const [k, v] of Object.entries(cfg.dialer.auto_codes)) if (v && !findDisposition(cfg, v)) return `La tipificación automática «${k}» (${v}) no está en el árbol de tipificaciones.`
+  for (const w of [cfg.dialer.legal_hours.weekdays, cfg.dialer.legal_hours.weekend]) if (w.from >= w.to) return 'En el horario permitido para llamar, la hora de inicio debe ser antes de la de fin.'
   try {
     new Intl.DateTimeFormat('es-MX', { timeZone: cfg.schedule.tz }).format(0)
   } catch {

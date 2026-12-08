@@ -24,6 +24,8 @@ import { whatsappRoutes } from './routes/whatsapp'
 import { handleWaWebhook } from './channels/process'
 import { ccRoutes } from './routes/cc'
 import { sendScheduledReports } from './routes/cc-ops'
+import { telephonyWebhook } from './routes/telephony'
+import { tickAllRunning } from './telephony/dialer'
 import { ccLoginApi, ccLoginExchange, ccLoginPage, ccLoginScript } from './routes/cc-login'
 import { ccDisplayName, productsOf } from './lib/products'
 import { asset } from './assets'
@@ -67,6 +69,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     const wm = path.match(/^\/v1\/wa\/(360dialog|ycloud)\/([0-9a-f-]{36})$/)
     if (wm) return handleWaWebhook(env, request, ctx, wm[1]!, wm[2]!)
   }
+
+  // Webhooks de telefonía (Twilio): POST /v1/tel/twilio/...; la firma se valida con TWILIO_AUTH_TOKEN
+  if ((area.kind === 'combined' || area.kind === 'chat') && path.startsWith('/v1/tel/twilio/')) return telephonyWebhook(env, request, url, ctx, path)
 
   // Widget y API pública
   if (area.kind === 'combined' || area.kind === 'chat') {
@@ -175,7 +180,8 @@ function spaPage(env: Env, url: URL, app: 'admin' | 'portal' | 'cc', data: Recor
     // Muestras de voz (ElevenLabs)
     'media-src https: blob:',
     // WebSocket de la bandeja (mismo host)
-    `connect-src 'self' ${url.origin.replace(/^http/, 'ws')}`,
+    // + Twilio Voice SDK del softphone (señalización y medios)
+    `connect-src 'self' ${url.origin.replace(/^http/, 'ws')} https://*.twilio.com wss://*.twilio.com`,
     `frame-src ${chat}`,
     "frame-ancestors 'none'",
     "base-uri 'none'",
@@ -289,6 +295,8 @@ async function cron(env: Env) {
   await sweepAnalysis(env).catch((e) => console.error('analysis_sweep', e))
   // Contact Center: reportes programados por correo
   await sendScheduledReports(env).catch((e) => console.error('cc_reports', e))
+  // Marcador: un ciclo de las campañas con el marcador corriendo (el ritmo normal lo dan los asesores conectados)
+  await tickAllRunning(env, env.TELEPHONY_PUBLIC_URL || '').catch((e) => console.error('dialer_cron', e))
 }
 
 export { adminCookieName }

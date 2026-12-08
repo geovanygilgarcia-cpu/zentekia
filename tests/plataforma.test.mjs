@@ -1555,3 +1555,219 @@ test('contact center v13: campañas, tipificación, postllamada, supervisión, r
   await own.put(`${pd}/v1/cc/access/settings`, { mfa_required: false, single_session: false, break_alert_min: 10 })
   await s2.put(`${pd}/v1/cc/state`, { state: 'offline' })
 })
+
+test('telefonía v15: ritmo predictivo, firma de Twilio y token del softphone (unidad)', async () => {
+  const { build } = await import('esbuild')
+  const { fileURLToPath } = await import('node:url')
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const r = await build({
+    stdin: { contents: "export * from './worker/src/telephony/pacing.ts'; export { twilioSignature, validTwilioSignature, accessToken } from './worker/src/telephony/twilio.ts'; export * from './worker/src/telephony/twiml.ts'; export { simOutcome } from './worker/src/telephony/simulated.ts'", resolveDir: root, loader: 'ts' },
+    bundle: true, format: 'esm', platform: 'neutral', write: false, logLevel: 'silent',
+  })
+  const m = await import(`data:text/javascript;base64,${Buffer.from(r.outputFiles[0].text).toString('base64')}`)
+  const base = { freeAgents: 2, inFlight: 0, attempts: 100, humans: 50, abandoned: 0, abandonTarget: 3, maxRatio: 3 }
+  assert.equal(m.pacing({ ...base, mode: 'preview' }).lines, 0)
+  assert.equal(m.pacing({ ...base, mode: 'progressive', freeAgents: 3, inFlight: 1 }).lines, 2)
+  assert.equal(m.pacing({ ...base, mode: 'predictive', freeAgents: 0 }).lines, 0, 'sin asesores libres no se marca')
+  const warm = m.pacing({ ...base, mode: 'predictive', attempts: 5, humans: 1 })
+  assert.equal(warm.ratio, 1, 'calentamiento: 1 a 1')
+  assert.equal(warm.lines, 2)
+  const p50 = m.pacing({ ...base, mode: 'predictive', inFlight: 1 })
+  assert.equal(p50.ratio, 2, 'contestación 50 % → 2 por asesor')
+  assert.equal(p50.lines, 3)
+  assert.equal(m.pacing({ ...base, mode: 'predictive', humans: 20 }).ratio, 3, 'tope max_ratio')
+  assert.equal(m.pacing({ ...base, mode: 'predictive', abandoned: 2 }).ratio, 1.5, 'abandono 4 % con meta 3 % frena a 2 × 3/4')
+  assert.equal(m.pacing({ ...base, mode: 'predictive', abandoned: 4 }).ratio, 1, 'abandono al doble de la meta → 1 a 1')
+  assert.equal(m.pacing({ ...base, mode: 'auto', autoLines: 5, inFlight: 2 }).lines, 3)
+  assert.equal(m.withinLegalHours({ enabled: false, weekdays: { from: '09:00', to: '21:00' }, weekend: { from: '09:00', to: '18:00' } }, 'America/Mexico_City'), true)
+  // 12:00 UTC = 06:00 en CDMX: fuera del horario permitido; 20:00 UTC = 14:00: dentro
+  const lh = { enabled: true, weekdays: { from: '09:00', to: '21:00' }, weekend: { from: '09:00', to: '18:00' } }
+  assert.equal(m.withinLegalHours(lh, 'America/Mexico_City', Date.UTC(2026, 11, 8, 12, 0)), false)
+  assert.equal(m.withinLegalHours(lh, 'America/Mexico_City', Date.UTC(2026, 11, 8, 20, 0)), true)
+  // Ejemplo de la documentación de Twilio (X-Twilio-Signature)
+  const params = { CallSid: 'CA1234567890ABCDE', Caller: '+14158675310', Digits: '1234', From: '+14158675310', To: '+18005551212' }
+  assert.equal(await m.twilioSignature('12345', 'https://example.com/myapp.php?foo=1&bar=2', params), 'L/OH5YylLD5NRKLltdqwSvS0BnU=')
+  assert.equal(await m.validTwilioSignature('12345', 'https://example.com/myapp.php?foo=1&bar=2', params, 'L/OH5YylLD5NRKLltdqwSvS0BnU='), true)
+  assert.equal(await m.validTwilioSignature('12345', 'https://example.com/myapp.php?foo=1&bar=2', { ...params, Digits: '9' }, 'L/OH5YylLD5NRKLltdqwSvS0BnU='), false)
+  const jwt = await m.accessToken({ accountSid: 'ACx', keySid: 'SKx', keySecret: 'secreto', appSid: 'APx', identity: 'zk_ag1', ttlSec: 60 })
+  const [h, pl, sig] = jwt.split('.')
+  assert.equal(JSON.parse(Buffer.from(h, 'base64url')).cty, 'twilio-fpa;v=1')
+  const body = JSON.parse(Buffer.from(pl, 'base64url'))
+  assert.equal(body.grants.identity, 'zk_ag1')
+  assert.equal(body.grants.voice.outgoing.application_sid, 'APx')
+  assert.equal(createHmac('sha256', 'secreto').update(`${h}.${pl}`).digest('base64url'), sig)
+  assert.match(m.waitInConference({ room: 'cc-1', record: false }), /<Conference[^>]*startConferenceOnEnter="false"[^>]*>cc-1<\/Conference>/)
+  assert.match(m.messageAndHangup('Hola & adiós'), /Hola &amp; adiós<\/Say><Hangup\/>/)
+  assert.deepEqual(['5512340001', '5512340002', '5512340003', '5512340004', '5512340005', '5512340009'].map(m.simOutcome), ['no_answer', 'busy', 'machine', 'failed', 'human', 'hold'])
+})
+
+test('contact center v15: marcador predictivo simulado, entrega al asesor, abandono, tipificación automática, click-to-call, monitoreo y webhooks de Twilio', async () => {
+  const slug = `tel-${run}`
+  const pd = `/p/${slug}`
+  const ccName = `tel-${run}`
+  const t = await admin.post('/admin/v1/tenants', { name: 'Telefonía', slug, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: 'ClaveDuenoTel1', products: { va: false, cc: true, cc_seats: 4, cc_name: ccName } })
+  assert.equal(t.status, 200, t.text)
+  const login = async (u, pw) => {
+    const br = new Browser()
+    const r = await br.post(`${pd}/v1/auth/login`, { email: u, password: pw })
+    assert.equal(r.status, 200, `${u}: ${r.text}`)
+    br.csrf = r.json.csrf
+    return br
+  }
+  const own = await login(`dueno@${ccName}`, 'ClaveDuenoTel1')
+  const bulk = await own.post(`${pd}/v1/cc/users/bulk`, { rows: [{ username: 'ag1', name: 'Ana', role: 'agent' }, { username: 'ag2', name: 'Luis', role: 'agent' }, { username: 'sup', name: 'Sofía', role: 'supervisor' }] })
+  assert.equal(bulk.status, 200, bulk.text)
+  const pw = Object.fromEntries(bulk.json.created.map((c) => [c.login.split('@')[0], c.password]))
+  const ag1 = await login(`ag1@${ccName}`, pw.ag1)
+  const ag2 = await login(`ag2@${ccName}`, pw.ag2)
+  const sup = await login(`sup@${ccName}`, pw.sup)
+
+  // Telefonía simulada (sin credenciales de Twilio): el softphone no recibe token
+  const st = await ag1.get(`${pd}/v1/cc/tel/status`)
+  assert.equal(st.status, 200, st.text)
+  assert.equal(st.json.provider, 'simulated')
+  assert.equal(st.json.token, null)
+  assert.ok(st.json.missing.includes('TWILIO_ACCOUNT_SID'))
+
+  // Campaña predictiva: siempre abierta, sin horario permitido (la prueba corre a cualquier hora), abandono inmediato
+  const camp = (await own.post(`${pd}/v1/cc/campaigns`, { name: 'Ventas predictivo' })).json.id
+  const base = (await own.get(`${pd}/v1/cc/campaigns/${camp}`)).json.config
+  const dialer = { ...base.dialer, mode: 'predictive', abandon_wait_sec: 0, retries: 3, retry_gap_min: 60, daily_max: 3, amd: true, legal_hours: { ...base.dialer.legal_hours, enabled: false } }
+  const cfg = { ...base, voice: true, schedule: { ...base.schedule, days: [] }, wrap_sec: 0, dialer }
+  const badCode = await own.put(`${pd}/v1/cc/campaigns/${camp}`, { config: { ...cfg, dialer: { ...dialer, auto_codes: { ...dialer.auto_codes, busy: 'no_existe' } } } })
+  assert.equal(badCode.json?.error?.code, 'config', 'la tipificación automática debe existir en el árbol')
+  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${camp}`, { config: { ...cfg, dialer: { ...dialer, auto_codes: { ...dialer.auto_codes, busy: 'no_contacto/no_contesta' } } } })).status, 200)
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${camp}/status`, { status: 'active' })).status, 200)
+  // El resultado simulado sale del último dígito: 1 no contesta, 2 ocupado, 3 buzón, 4 inválido, 5–8 persona, 9 espera webhook
+  const rows = [['No contesta', '5512340001'], ['Ocupado', '5512340002'], ['Buzón', '5512340003'], ['Inválido', '5512340004'], ['Persona A', '5512340005'], ['Persona B', '5512340006'], ['Excluido', '5512340007'], ['Persona C', '5512340008']].map(([name, phone]) => ({ name, phone }))
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${camp}/lists`, { name: 'Prueba', rows })).status, 200)
+  assert.equal((await own.post(`${pd}/v1/cc/exclusions`, { phones: ['5512340007'] })).status, 200)
+
+  // Solo quien maneja el marcador lo arranca
+  assert.equal((await ag1.post(`${pd}/v1/cc/campaigns/${camp}/dialer`, { running: true })).status, 403)
+  assert.equal((await sup.post(`${pd}/v1/cc/campaigns/${camp}/dialer`, { running: true })).status, 200)
+  // Sin asesores conectados no se marca nada
+  const s0 = await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)
+  assert.equal(s0.status, 200, s0.text)
+  assert.equal(s0.json.joined, false)
+  assert.equal(s0.json.running, true)
+  assert.equal((await sup.get(`${pd}/v1/cc/calls?campaign=${camp}`)).json.items.length, 0)
+
+  // Ana se conecta: el marcador descarta no contesta, ocupado, buzón e inválido, y le pasa a Persona A
+  assert.equal((await ag1.put(`${pd}/v1/cc/state`, { state: 'available' })).status, 200)
+  assert.equal((await ag1.post(`${pd}/v1/cc/dialer/join`, { campaign_id: camp })).status, 200)
+  const onCall = await until(async () => {
+    const s = (await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)).json
+    return s.call?.status === 'bridged' ? s : null
+  }, 40_000)
+  assert.ok(onCall, 'Ana nunca recibió una llamada')
+  assert.equal(onCall.contact.name, 'Persona A')
+  assert.equal(onCall.call.to, '+525512340005')
+  assert.equal(onCall.joined, true)
+
+  // Supervisión: la llamada en curso y escuchar (simulado); un asesor no puede escuchar
+  const live = (await sup.get(`${pd}/v1/cc/live?campaign=${camp}`)).json
+  const dc = live.dialer.campaigns.find((c) => c.campaign_id === camp)
+  assert.ok(dc, JSON.stringify(live.dialer))
+  assert.equal(live.dialer.provider, 'simulated')
+  assert.equal(dc.running, true)
+  assert.equal(dc.agents.on_call, 1)
+  const talking = dc.calls.find((c) => c.status === 'bridged')
+  assert.equal(talking.agent, 'Ana')
+  assert.ok(dc.today.attempts >= 5 && dc.today.machines === 1, JSON.stringify(dc.today))
+  assert.equal((await ag2.post(`${pd}/v1/cc/calls/${talking.id}/monitor`, { mode: 'listen' })).status, 403)
+  const mon = await sup.post(`${pd}/v1/cc/calls/${talking.id}/monitor`, { mode: 'whisper' })
+  assert.equal(mon.status, 200, mon.text)
+  assert.equal(mon.json.simulated, true)
+
+  // Ana cuelga y tipifica (el contacto queda en sus manos hasta tipificar)
+  assert.equal((await ag1.post(`${pd}/v1/cc/calls/${onCall.call.id}/hangup`)).status, 200)
+  const after = (await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)).json
+  assert.equal(after.call.status, 'completed')
+  assert.equal(after.contact.name, 'Persona A')
+  assert.equal((await ag1.post(`${pd}/v1/cc/dialer/contacts/${after.contact.id}/result`, { code: 'contacto_efectivo/venta', form: {} })).status, 200)
+
+  // Abandono: Persona B contesta cuando Ana ya no está libre → mensaje, se cuelga y se tipifica sola
+  let ringing = null
+  for (let i = 0; i < 40 && !ringing; i++) {
+    await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)
+    ringing = (await sup.get(`${pd}/v1/cc/calls?campaign=${camp}`)).json.items.find((c) => c.live && c.status === 'ringing')
+    if (!ringing) await sleep(300)
+  }
+  assert.ok(ringing, 'el marcador no lanzó la siguiente llamada')
+  assert.equal(ringing.to, '+525512340006')
+  assert.equal((await ag1.put(`${pd}/v1/cc/state`, { state: 'break' })).status, 200)
+  const abandoned = await until(async () => {
+    await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)
+    return (await sup.get(`${pd}/v1/cc/calls?campaign=${camp}`)).json.items.find((c) => c.id === ringing.id && c.status === 'abandoned')
+  }, 15_000)
+  assert.ok(abandoned, 'la llamada sin asesor libre debió quedar como abandonada')
+  assert.equal(abandoned.abandoned, true)
+  assert.equal(abandoned.auto_code, 'abandoned')
+  const live2 = (await sup.get(`${pd}/v1/cc/live?campaign=${camp}`)).json.dialer.campaigns.find((c) => c.campaign_id === camp)
+  assert.equal(live2.today.abandoned, 1)
+  assert.ok(live2.today.abandon_rate > 0)
+  assert.equal(live2.agents.free, 0)
+
+  // Tipificaciones automáticas y reintentos
+  const contacts = (await own.get(`${pd}/v1/cc/campaigns/${camp}/contacts`)).json.items
+  const by = (n) => contacts.find((c) => c.name === n)
+  assert.equal(by('No contesta').last_code, 'auto_no_contesta')
+  assert.equal(by('No contesta').status, 'pending', 'no contesta vuelve a la lista')
+  assert.ok(by('No contesta').next_at > Date.now() + 50 * 60_000, 'respeta el tiempo mínimo entre intentos')
+  assert.equal(by('Ocupado').last_code, 'no_contacto/no_contesta', 'usa la tipificación elegida en la campaña')
+  assert.equal(by('Buzón').last_code, 'auto_buzon')
+  assert.equal(by('Inválido').status, 'failed')
+  assert.equal(by('Persona B').last_code, 'auto_abandonada')
+  assert.equal(by('Persona B').status, 'pending')
+  assert.equal(by('Excluido').status, 'excluded')
+  assert.equal(by('Excluido').attempts, 0, 'un número excluido nunca se marca')
+  const rep = (await sup.get(`${pd}/v1/cc/reports?from=${Date.now() - 3600_000}&campaign=${camp}`)).json
+  assert.ok(rep.dispositions.some((d) => d.code === 'auto_buzon'), 'las tipificaciones automáticas salen en reportes')
+  assert.equal((await sup.post(`${pd}/v1/cc/campaigns/${camp}/dialer`, { running: false })).status, 200)
+  await ag1.post(`${pd}/v1/cc/dialer/leave`, { campaign_id: camp })
+
+  // Click-to-call (vista previa / manual): Luis pide el siguiente y llama con un clic
+  assert.equal((await ag2.put(`${pd}/v1/cc/state`, { state: 'available' })).status, 200)
+  const nx = await ag2.post(`${pd}/v1/cc/dialer/next`, { campaign_id: camp })
+  assert.equal(nx.json.contact.name, 'Persona C')
+  assert.equal((await ag1.post(`${pd}/v1/cc/calls/manual`, { contact_id: nx.json.contact.id })).status, 404, 'no se llama un contacto ajeno')
+  const mc = await ag2.post(`${pd}/v1/cc/calls/manual`, { contact_id: nx.json.contact.id })
+  assert.equal(mc.status, 200, mc.text)
+  assert.equal((await ag2.post(`${pd}/v1/cc/calls/manual`, { contact_id: nx.json.contact.id })).status, 409, 'una llamada a la vez')
+  const bridged = await until(async () => {
+    const s = (await ag2.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)).json
+    return s.call?.id === mc.json.call.id && s.call.status === 'bridged' ? s : null
+  }, 15_000)
+  assert.ok(bridged, 'la llamada manual no se conectó con Luis')
+  assert.equal((await ag2.post(`${pd}/v1/cc/calls/${mc.json.call.id}/hangup`)).status, 200)
+  assert.equal((await ag2.post(`${pd}/v1/cc/dialer/contacts/${nx.json.contact.id}/result`, { code: 'contacto_efectivo/resuelto', form: {} })).status, 200)
+
+  // Webhooks de Twilio: sin firma se rechazan; con firma (TWILIO_AUTH_TOKEN de prueba) se aplican
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${camp}/lists`, { name: 'Webhook', rows: [{ name: 'Espera webhook', phone: '5512340009' }] })).status, 200)
+  const nw = await ag2.post(`${pd}/v1/cc/dialer/next`, { campaign_id: camp })
+  assert.equal(nw.json.contact.name, 'Espera webhook')
+  const hc = (await ag2.post(`${pd}/v1/cc/calls/manual`, { contact_id: nw.json.contact.id })).json.call
+  const sid = `SIM${hc.id.replace(/-/g, '').slice(0, 31)}`
+  const hook = async (kind, params, sign = true) => {
+    const path = `/v1/tel/twilio/${kind}/${hc.id}`
+    const data = Object.keys(params).sort().map((k) => k + params[k]).join('')
+    const sigv = createHmac('sha1', 'tw_test_token').update(BASE + path + data).digest('base64')
+    const r = await fetch(BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...(sign ? { 'X-Twilio-Signature': sigv } : {}) }, body: new URLSearchParams(params) })
+    return { status: r.status, text: await r.text() }
+  }
+  assert.equal((await hook('status', { CallSid: sid, CallStatus: 'busy' }, false)).status, 403, 'sin firma')
+  assert.equal((await hook('status', { CallSid: 'CAotro', CallStatus: 'busy' })).status, 403, 'otra llamada')
+  const voice = await hook('voice', { CallSid: sid, CallStatus: 'in-progress' })
+  assert.equal(voice.status, 200, voice.text)
+  assert.match(voice.text, new RegExp(`<Conference[^>]*>cc-${hc.id}</Conference>`))
+  const up = await until(async () => ((await ag2.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)).json.call?.status === 'bridged' ? true : null), 8000)
+  assert.ok(up, 'al contestar (webhook) la llamada manual se conecta con quien llamó')
+  assert.equal((await hook('status', { CallSid: sid, CallStatus: 'completed' })).status, 200)
+  const done = (await sup.get(`${pd}/v1/cc/calls?campaign=${camp}`)).json.items.find((c) => c.id === hc.id)
+  assert.equal(done.status, 'completed')
+  assert.match((await hook('voice', { CallSid: sid })).text, /<Hangup\/>/, 'una llamada terminada solo cuelga')
+  await ag2.post(`${pd}/v1/cc/dialer/contacts/${nw.json.contact.id}/result`, { code: 'volver_a_llamar', form: {} })
+  await ag1.put(`${pd}/v1/cc/state`, { state: 'offline' })
+  await ag2.put(`${pd}/v1/cc/state`, { state: 'offline' })
+})

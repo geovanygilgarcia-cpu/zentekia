@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '14'
+const SCHEMA_VERSION = '15'
 
 let ready: Promise<void> | null = null
 
@@ -296,6 +296,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV12(db)
       await migrateV13(db)
       await migrateV14(db)
+      await migrateV15(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -855,6 +856,63 @@ async function migrateV14(db: D1Database) {
       )`,
       'CREATE INDEX IF NOT EXISTS ix_projects_cc ON cc_projects(tenant_id, cc_id, status)',
       'CREATE INDEX IF NOT EXISTS ix_camp_project ON cc_campaigns(tenant_id, project_id)',
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/**
+ * v15: telefonía y marcador predictivo (proveedor intercambiable: Twilio o simulado, ver worker/src/telephony/).
+ *  - cc_calls: cada llamada (saliente del marcador, manual o entrante) con su estado, AMD, asesor, tiempos,
+ *    abandono, grabación y la tipificación automática que le puso el sistema.
+ *  - cc_dialer_agents: asesores conectados al marcador de una campaña (y la llamada que atienden).
+ *  - cc_campaigns.dialer_running / dialer_tick_at: el marcador automático corre o está en pausa; último ciclo.
+ */
+async function migrateV15(db: D1Database) {
+  await addColumns(db, 'cc_campaigns', [['dialer_running', 'INTEGER NOT NULL DEFAULT 0'], ['dialer_tick_at', 'INTEGER NOT NULL DEFAULT 0']])
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_calls (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        campaign_id TEXT,
+        contact_id TEXT,
+        direction TEXT NOT NULL DEFAULT 'out',
+        kind TEXT NOT NULL DEFAULT 'predictive',
+        provider TEXT NOT NULL,
+        provider_sid TEXT,
+        agent_leg_sid TEXT,
+        from_num TEXT,
+        to_num TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        amd TEXT,
+        agent_user_id TEXT,
+        reserved_user_id TEXT,
+        abandoned INTEGER NOT NULL DEFAULT 0,
+        auto_code TEXT,
+        recording_url TEXT,
+        sim_outcome TEXT,
+        sim_at INTEGER,
+        wait_until INTEGER,
+        created_at INTEGER NOT NULL,
+        answered_at INTEGER,
+        bridged_at INTEGER,
+        ended_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_calls_campaign ON cc_calls(tenant_id, campaign_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_calls_cc_status ON cc_calls(tenant_id, cc_id, status)',
+      'CREATE INDEX IF NOT EXISTS ix_calls_sid ON cc_calls(provider_sid)',
+      `CREATE TABLE IF NOT EXISTS cc_dialer_agents (
+        tenant_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        joined_at INTEGER NOT NULL,
+        seen_at INTEGER NOT NULL,
+        call_id TEXT,
+        idle_since INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, campaign_id, user_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_dialer_agents_user ON cc_dialer_agents(tenant_id, user_id)',
     ].map((s) => db.prepare(s)),
   )
 }
