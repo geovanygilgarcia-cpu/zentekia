@@ -1,4 +1,4 @@
-# Telefonía y marcador predictivo (Contact Center v15)
+# Telefonía, marcador predictivo e IVR (Contact Center v16)
 
 Todo el marcador ya está construido. Sin credenciales corre en **modo simulado**: las llamadas «timbran» unos segundos y el resultado sale del último dígito del número. Para pasar a llamadas reales solo hay que cargar las variables de Twilio en el Worker; no se toca código.
 
@@ -77,7 +77,7 @@ npx wrangler secret put TELEPHONY_PUBLIC_URL --config worker/wrangler.toml --env
 2. **Permisos geográficos**: Voice → Settings → Geo permissions → habilita México (y los países a los que vayas a llamar).
 3. **Llave de API**: Account → API keys & tokens → Create API key (Standard). Guarda el SID (`SK…`) y el secreto.
 4. **TwiML App** (softphone): Voice → TwiML Apps → Create. Voice Request URL: `https://dev.zentekia.com/v1/tel/twilio/client` (POST). Guarda el SID (`AP…`).
-5. **Entrantes** (opcional): en el número, «A call comes in» → Webhook POST a la URL que muestra la campaña en *Campañas → Marcador* (`…/v1/tel/twilio/inbound/<cliente>/<contact center>`). La llamada entra al asesor libre conectado al marcador.
+5. **Entrantes** (opcional): ver «IVR de entrada».
 6. Carga las variables y vuelve a publicar dev. En *Campañas → Marcador* debe decir «Telefonía conectada (Twilio)».
 
 ## Cómo fluye una llamada con Twilio
@@ -88,8 +88,58 @@ npx wrangler secret put TELEPHONY_PUBLIC_URL --config worker/wrangler.toml --env
 4. Supervisión agrega al supervisor a la misma conferencia: escuchar (silenciado), susurrar (`Coaching` al asesor) o intervenir.
 5. `/status/:id` cierra la llamada; si nadie la atendió se tipifica sola y el contacto se reprograma.
 
+## IVR de entrada (v16)
+
+Sin IA: menú por teclas y asesores humanos. Se configura en *Contact Center → IVR* (permiso «Editar flujos»).
+
+```
+Llamada → IVR del número → horario → menú / submenús → campaña → cola con música → asesor libre
+```
+
+- **Varios IVR** por Contact Center: cada uno con sus números. El que no tiene números atiende todos los demás.
+- Cada tecla lleva a una **campaña**, a otro **menú** o a un **mensaje** y colgar. Se respeta el horario del IVR y el de la campaña (si la campaña dice «cola» fuera de horario, entra a la cola).
+- **Cola**: mensaje, lugar en la fila, música (la incluida o una URL) y espera máxima. Se reparte en orden de llegada.
+- El asesor se conecta a la campaña en *Marcador* con estado «Disponible». Para campañas que no marcan está el modo **Solo entrantes** (*Campañas → Marcador*). Al colgar, tipifica: quien llamó queda como contacto en la lista «Llamadas entrantes».
+- Si el softphone del asesor no entra en 20 s, el cliente regresa a la cola y ese asesor sale del marcador.
+- **Sin IVR activo**, la llamada va directo al primer asesor libre, como antes.
+- **Probar sin teléfono**: en el editor del IVR. Corre el mismo motor que las llamadas reales.
+
+| Pieza | Dónde |
+|---|---|
+| Motor (no depende del proveedor) | `worker/src/telephony/ivr.ts` |
+| Traducción a TwiML | `worker/src/telephony/twiml.ts` → `renderSteps`, `holdLoop` |
+| Webhooks | `worker/src/routes/telephony.ts` → `inbound`, `ivr`, `hold`, `conf`, `inbound-status` |
+| API y prueba | `worker/src/routes/cc-ivr.ts` |
+| Pantalla | `apps/cc/Ivr.jsx` |
+
+### Conectar un número de Twilio
+
+En el número (Phone Numbers → Active numbers → Voice), las dos con **POST**. Las URL completas están en *IVR → Troncal*:
+
+- «A call comes in» → Webhook: `https://dev.zentekia.com/v1/tel/twilio/inbound/<cliente>/<contact center>`
+- «Call status changes»: `https://dev.zentekia.com/v1/tel/twilio/inbound-status` (avisa cuando cuelgan en el menú)
+
+### Otra troncal
+
+**Opción 1. Otro proveedor SIP o tu servidor Linux, entrando por Twilio.** No necesita código:
+
+1. Twilio → Voice → SIP Domains → crea un dominio (`tu-empresa.sip.twilio.com`).
+2. En el dominio, pon las mismas dos URL de arriba (llamada entrante y Status Callback).
+3. Autoriza la IP de tu proveedor o servidor (IP Access Control List) o un usuario y contraseña (Credential List).
+4. Manda las llamadas a `sip:<número marcado>@tu-empresa.sip.twilio.com`. En Asterisk es un endpoint PJSIP hacia ese dominio.
+
+El IVR toma el número marcado y el de quien llama de las direcciones SIP. Twilio cobra los minutos SIP y los del softphone. Esta opción cubre las entrantes; las salientes del marcador siguen saliendo por Twilio.
+
+**Opción 2. Sin Twilio (Asterisk o FreeSWITCH propio).** El motor ya está separado del proveedor; falta el adaptador:
+
+- Implementar `TelephonyProvider` (`provider.ts`): marcar, unir al asesor, monitorear, colgar.
+- Webhooks propios que llamen a `IvrEngine.start`, `key` y `hold` y traduzcan sus pasos (`say`, `play`, `gather`, `queue`, `hangup`), por ejemplo con ARI en Asterisk.
+- Un softphone WebRTC/SIP en lugar del SDK de Twilio, texto a voz y un servidor con TURN y TLS.
+
 ## Pendiente (siguiente fase)
 
 - Un Durable Object con alarma por campaña para el ritmo cuando no hay asesores conectados (hoy el ciclo lo dan las pantallas de los asesores cada 2 s, los webhooks y el cron cada 10 min).
-- IVR de entrada con los flujos del Contact Center y agente de voz con IA en el modo automático.
+- Agente de voz con IA en el IVR y en el modo automático.
+- Entrantes en los reportes históricos (hoy están en Supervisión y en la bitácora de la pantalla «IVR»).
+- Adaptador para operar sin Twilio (ver «Otra troncal», opción 2).
 - Reproducir grabaciones desde el Contact Center (la URL ya se guarda en `cc_calls.recording_url`).

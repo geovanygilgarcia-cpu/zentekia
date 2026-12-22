@@ -26,6 +26,7 @@ import { ccRoutes } from './routes/cc'
 import { sendScheduledReports } from './routes/cc-ops'
 import { telephonyWebhook } from './routes/telephony'
 import { tickAllRunning } from './telephony/dialer'
+import { holdMusic } from './telephony/hold-music'
 import { ccLoginApi, ccLoginExchange, ccLoginPage, ccLoginScript } from './routes/cc-login'
 import { ccDisplayName, productsOf } from './lib/products'
 import { asset } from './assets'
@@ -61,6 +62,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     const bytes = Uint8Array.from(atob(FAVICON_B64), (c) => c.charCodeAt(0))
     return new Response(bytes, { headers: { 'Content-Type': 'image/x-icon', 'Cache-Control': 'public, max-age=86400', ...SECURITY_HEADERS } })
   }
+
+  // Música de espera del IVR (la pide el proveedor de telefonía; pública)
+  if (path === '/v1/tel/hold.mp3') return new Response(holdMusic(), { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=604800', ...SECURITY_HEADERS } })
 
   await ensureSchema(env.DB)
 

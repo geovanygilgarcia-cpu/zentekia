@@ -7,6 +7,7 @@
     #/supervision            supervisión en vivo, colas y respuestas rápidas
     #/campanas[/<id>/<tab>]  proyectos y campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
     #/flujos[/<id>]          editor de flujos
+    #/ivr[/<id>]             IVR de entrada: menú por teclas, cola de espera, horario y troncal
     #/plantillas             plantillas de WhatsApp (HSM)
     #/reportes               reportería
     #/backoffice[/<id>]      casos derivados
@@ -36,6 +37,7 @@ import Supervision from './Supervision.jsx'
 import Campanas from './Campanas.jsx'
 import Marcador from './Marcador.jsx'
 import Flujos from './Flujos.jsx'
+import Ivr from './Ivr.jsx'
 import Plantillas from './Plantillas.jsx'
 import Reportes from './Reportes.jsx'
 import Backoffice from './Backoffice.jsx'
@@ -62,6 +64,7 @@ const SECTIONS = [
   { id: 'calidad', label: 'Calidad', icon: 'target', perm: 'quality.evaluate', group: 'Gestión' },
   { id: 'campanas', label: 'Proyectos y campañas', icon: 'bolt', perm: 'campaigns.manage', group: 'Configuración' },
   { id: 'flujos', label: 'Flujos', icon: 'compass', perm: 'flows.manage', group: 'Configuración' },
+  { id: 'ivr', label: 'IVR', icon: 'phone', perm: 'flows.manage', group: 'Configuración' },
   { id: 'plantillas', label: 'Plantillas HSM', icon: 'whatsapp', perm: 'templates.manage', group: 'Configuración' },
   { id: 'canales', label: 'Canales', icon: 'chat', roles: ADMIN, group: 'Configuración' },
   { id: 'acceso', label: 'Roles y acceso', icon: 'shield', perm: 'access.manage', group: 'Configuración' },
@@ -153,6 +156,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   else if (s.id === 'supervision') view = <Supervision api={api} me={cme} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
   else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />
+  else if (s.id === 'ivr') view = <Ivr key={r.a || 'list'} api={api} ivrId={r.a} readOnly={readOnly} />
   else if (s.id === 'plantillas') view = <Plantillas api={api} readOnly={readOnly} />
   else if (s.id === 'reportes') view = <Reportes api={api} me={cme} />
   else if (s.id === 'backoffice') view = <Backoffice api={api} readOnly={readOnly} caseId={r.a} />

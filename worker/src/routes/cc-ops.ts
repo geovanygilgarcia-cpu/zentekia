@@ -68,6 +68,7 @@ import {
 } from '../lib/cc-campaign'
 import { buildLive, buildReport } from '../lib/cc-reports'
 import { ccTelRoutes, dialerLive } from './cc-tel'
+import { ccIvrRoutes } from './cc-ivr'
 import { Dialer, dayStartIn } from '../telephony/dialer'
 import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
 import { aiAllowed, closeByUser, InboxError, addNote, inboxEvent, userEvent } from '../inbox/core'
@@ -433,8 +434,9 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return json({ ok: true })
   }
 
-  /* ---------- telefonía: marcador automático, softphone y monitoreo de llamadas (cc-tel.ts) ---------- */
-  const tel = await ccTelRoutes({ env, request, url, tenant, me, cc, perms, need, check: () => void guard(request, env, auth), campaignOr404, audit }, sub)
+  /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) ---------- */
+  const telCtx = { env, request, url, tenant, me, cc, perms, need, check: () => void guard(request, env, auth), campaignOr404, audit }
+  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub))
   if (tel) return tel
 
   /* ---------- marcador: listas, contactos, exclusiones ---------- */

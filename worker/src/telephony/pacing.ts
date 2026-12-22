@@ -5,6 +5,7 @@
     preview      0: el asesor decide cuándo llamar (click-to-call desde «Marcador»)
     progressive  1 llamada por asesor libre (nunca hay abandono)
     predictive   llamadas por asesor libre = 1 ÷ tasa de contestación (personas), con freno por abandono
+    inbound      0: la campaña solo recibe llamadas del IVR
     auto         sin asesores: N líneas simultáneas (mensaje o IVR); el tope lo pone la campaña
 
   Predictivo, paso a paso:
@@ -15,7 +16,7 @@
     4. Líneas = ⌈asesores libres × razón⌉ − llamadas que ya están timbrando o esperando asesor.
 */
 
-export type DialMode = 'preview' | 'progressive' | 'predictive' | 'auto'
+export type DialMode = 'preview' | 'progressive' | 'predictive' | 'auto' | 'inbound'
 
 export interface PacingInput {
   mode: DialMode
@@ -60,6 +61,7 @@ export function pacing(i: PacingInput): PacingResult {
   const out = (lines: number, ratio: number, reason: string): PacingResult => ({ lines: Math.max(0, Math.floor(lines)), ratio: round2(ratio), answerRate: answerRate == null ? null : round2(answerRate), abandonRate: abandonRate == null ? null : round2(abandonRate), reason })
 
   if (i.mode === 'preview') return out(0, 0, 'Vista previa: el asesor llama cuando quiere.')
+  if (i.mode === 'inbound') return out(0, 0, 'Solo entrantes: no marca.')
   if (i.mode === 'auto') {
     const max = Math.max(0, i.autoLines ?? 0)
     return out(max - i.inFlight, 0, `Automático: hasta ${max} líneas simultáneas.`)

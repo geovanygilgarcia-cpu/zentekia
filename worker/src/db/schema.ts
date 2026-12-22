@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '15'
+const SCHEMA_VERSION = '16'
 
 let ready: Promise<void> | null = null
 
@@ -297,6 +297,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV13(db)
       await migrateV14(db)
       await migrateV15(db)
+      await migrateV16(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -913,6 +914,38 @@ async function migrateV15(db: D1Database) {
         PRIMARY KEY (tenant_id, campaign_id, user_id)
       )`,
       'CREATE INDEX IF NOT EXISTS ix_dialer_agents_user ON cc_dialer_agents(tenant_id, user_id)',
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/**
+ * v16: IVR de entrada (menú por teclas, horario y cola de espera; ver worker/src/telephony/ivr.ts).
+ *  - cc_ivrs: los IVR de cada Contact Center (config_json: números, saludo, menús, horario y cola).
+ *  - cc_calls: número marcado (did), IVR y menú donde va, intentos, recorrido legible y cuándo entró a la cola.
+ */
+async function migrateV16(db: D1Database) {
+  await addColumns(db, 'cc_calls', [
+    ['did', 'TEXT'],
+    ['ivr_id', 'TEXT'],
+    ['ivr_menu', 'TEXT'],
+    ['ivr_tries', 'INTEGER NOT NULL DEFAULT 0'],
+    ['ivr_path', 'TEXT'],
+    ['queued_at', 'INTEGER'],
+  ])
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_ivrs (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'paused',
+        config_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_ivrs_cc ON cc_ivrs(tenant_id, cc_id, status)',
+      'CREATE INDEX IF NOT EXISTS ix_calls_inbound ON cc_calls(tenant_id, cc_id, direction, created_at)',
     ].map((s) => db.prepare(s)),
   )
 }

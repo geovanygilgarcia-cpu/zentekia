@@ -1,0 +1,311 @@
+/*
+  IVR de entrada (v16): menú por teclas y cola de espera ANTES del asesor. Solo personas, sin IA.
+
+  Llamada entrante → IVR del número → horario → menú (o submenús) → campaña → cola de espera → asesor libre.
+
+  El motor no sabe nada de Twilio: recibe la tecla y devuelve pasos neutros (VoiceStep) que cada proveedor
+  traduce a lo suyo. Hoy los usan:
+    - Twilio (twiml.ts → renderSteps), desde los webhooks de routes/telephony.ts
+    - el simulador de la pantalla «IVR» (routes/cc-ivr.ts), que corre el mismo motor sin hacer llamadas
+  Otro proveedor SIP o un servidor Linux propio (Asterisk, FreeSWITCH): ver TELEFONIA.md, «Otra troncal».
+
+  El estado de la llamada vive en cc_calls: status 'ivr' (en el menú) → 'waiting' (en cola, ya con campaña) →
+  'bridged' (con asesor). La cola la reparte Dialer.matchWaiting, igual que las llamadas del marcador.
+*/
+import { z } from 'zod'
+import { parseJson } from '../db/types'
+import { phoneKey, type CampaignRow } from '../db/cc-ops-repo'
+import { campaignConfig, inSchedule } from '../lib/cc-campaign'
+import { e164, publicBase, type CallRow, type Dialer } from './dialer'
+
+/* ---------- configuración ---------- */
+
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'usa HH:MM')
+const audioUrl = z.string().trim().max(500).regex(/^(https:\/\/\S+)?$/, 'usa una URL https').default('')
+const prompt = z.object({ text: z.string().trim().max(1000).default(''), audio_url: audioUrl })
+const menuId = z.string().trim().min(1).max(40).regex(/^[a-z0-9_]+$/)
+
+const action = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('campaign'), campaign_id: z.string().max(64) }),
+  z.object({ type: z.literal('menu'), menu_id: menuId }),
+  z.object({ type: z.literal('message'), text: z.string().trim().max(1000) }),
+])
+export type IvrAction = z.infer<typeof action>
+
+const menu = z.object({
+  id: menuId,
+  name: z.string().trim().min(1).max(60),
+  prompt,
+  options: z.array(z.object({ digit: z.string().regex(/^[0-9*#]$/, 'usa 0-9, * o #'), label: z.string().trim().min(1).max(60), action })).max(12).default([]),
+})
+export type IvrMenu = z.infer<typeof menu>
+
+export const ivrConfigSchema = z.object({
+  /** Números (DID) que atiende este IVR; vacío = todos los que no tengan uno propio */
+  numbers: z.array(z.string().trim().regex(/^\+\d{8,15}$/, 'usa formato +52…')).max(50).default([]),
+  greeting: prompt.default({}),
+  /** El primero es el menú principal */
+  menus: z.array(menu).min(1).max(20),
+  timeout_sec: z.number().int().min(2).max(20).default(6),
+  max_tries: z.number().int().min(1).max(5).default(3),
+  invalid_message: z.string().trim().max(300).default('Esa opción no es válida.'),
+  /** Qué hacer si no marca nada válido después de max_tries */
+  on_fail: action,
+  schedule: z
+    .object({
+      tz: z.string().max(60).default('America/Mexico_City'),
+      days: z.array(z.object({ d: z.number().int().min(0).max(6), from: hhmm, to: hhmm })).max(14).default([]),
+      closed_message: z.string().trim().max(500).default('Gracias por llamar. En este momento estamos fuera de horario. Por favor llame más tarde.'),
+    })
+    .default({}),
+  queue: z
+    .object({
+      message: z.string().trim().max(500).default('Todos nuestros asesores están ocupados. Por favor espere en la línea.'),
+      announce_position: z.boolean().default(true),
+      /** Audio que se repite en la espera; vacío = la música incluida */
+      music_url: audioUrl,
+      max_wait_sec: z.number().int().min(15).max(3600).default(300),
+      timeout_message: z.string().trim().max(500).default('No pudimos atenderle en este momento. Por favor intente más tarde.'),
+    })
+    .default({}),
+})
+export type IvrConfig = z.infer<typeof ivrConfigSchema>
+
+export interface IvrRow {
+  id: string
+  tenant_id: string
+  cc_id: string
+  name: string
+  status: 'active' | 'paused'
+  config_json: string
+  created_at: number
+  updated_at: number
+}
+
+export function ivrConfig(row: Pick<IvrRow, 'config_json'> | null | undefined): IvrConfig | null {
+  const r = ivrConfigSchema.safeParse(parseJson<unknown>(row?.config_json, null))
+  return r.success ? r.data : null
+}
+
+/** IVR nuevo: un menú con las primeras campañas activas (para editarlo, no empezar en blanco) */
+export function sampleIvr(ccName: string, campaigns: Array<{ id: string; name: string }>): IvrConfig {
+  const picks = campaigns.slice(0, 3)
+  const first: IvrAction = picks[0] ? { type: 'campaign', campaign_id: picks[0].id } : { type: 'message', text: 'Gracias por llamar.' }
+  return ivrConfigSchema.parse({
+    greeting: { text: `Gracias por llamar a ${ccName}.` },
+    menus: [
+      {
+        id: 'principal',
+        name: 'Menú principal',
+        prompt: { text: picks.length ? picks.map((c, i) => `Para ${c.name}, marque ${i + 1}.`).join(' ') : 'Marque 1 para continuar.' },
+        options: picks.length ? picks.map((c, i) => ({ digit: String(i + 1), label: c.name, action: { type: 'campaign', campaign_id: c.id } })) : [{ digit: '1', label: 'Continuar', action: first }],
+      },
+    ],
+    on_fail: first,
+  })
+}
+
+/** Problema de la configuración que no es de forma (null = se puede activar) */
+export function checkIvr(cfg: IvrConfig, campaignIds: Set<string>): string | null {
+  const ids = new Set<string>()
+  for (const m of cfg.menus) {
+    if (ids.has(m.id)) return `El menú «${m.name}» está repetido.`
+    ids.add(m.id)
+  }
+  const bad = (a: IvrAction): string | null => {
+    if (a.type === 'campaign' && !campaignIds.has(a.campaign_id)) return 'elige una campaña'
+    if (a.type === 'menu' && !ids.has(a.menu_id)) return 'elige un submenú'
+    if (a.type === 'message' && !a.text) return 'escribe el mensaje'
+    return null
+  }
+  for (const m of cfg.menus) {
+    if (!m.prompt.text && !m.prompt.audio_url) return `Al menú «${m.name}» le falta el texto o el audio con las opciones.`
+    if (!m.options.length) return `El menú «${m.name}» no tiene opciones.`
+    const digits = new Set<string>()
+    for (const o of m.options) {
+      if (digits.has(o.digit)) return `En «${m.name}», la tecla ${o.digit} está repetida.`
+      digits.add(o.digit)
+      const b = bad(o.action)
+      if (b) return `En «${m.name}», tecla ${o.digit} (${o.label}): ${b}.`
+    }
+  }
+  if (cfg.on_fail.type === 'menu') return 'Si no marca nada válido, elige una campaña o un mensaje (no un menú: se quedaría dando vueltas).'
+  const f = bad(cfg.on_fail)
+  if (f) return `Si no marca nada válido: ${f}.`
+  for (const d of cfg.schedule.days) if (d.from >= d.to) return 'En el horario, la hora de inicio debe ser antes de la de fin.'
+  try {
+    new Intl.DateTimeFormat('es-MX', { timeZone: cfg.schedule.tz }).format(0)
+  } catch {
+    return 'La zona horaria no es válida.'
+  }
+  return null
+}
+
+/** IVR activo que atiende un número: el que lo tiene en su lista o, si ninguno, el que no tiene lista */
+export function pickIvr<T extends Pick<IvrRow, 'config_json'>>(rows: T[], did: string | null): T | null {
+  const parsed = rows.map((r) => ({ r, cfg: ivrConfig(r) })).filter((x) => x.cfg)
+  const key = phoneKey(did)
+  return (key && parsed.find((x) => x.cfg!.numbers.some((n) => phoneKey(n) === key))?.r) || parsed.find((x) => !x.cfg!.numbers.length)?.r || null
+}
+
+/** Número de un From/To: E.164 o URI SIP (sip:+5255…@dominio). null = privado o sin número */
+export function partyNumber(raw: string | null | undefined): string | null {
+  const user = decodeURIComponentSafe((raw ?? '').trim().replace(/^sips?:/i, '').split(/[@;]/)[0]!)
+  const d = user.replace(/\D/g, '')
+  // +266696687 («anonymous» en el teclado) es como Twilio manda los números privados
+  if (!d || /[a-z]/i.test(user) || d === '266696687') return null
+  return d.length >= 8 ? e164(user) : d
+}
+const decodeURIComponentSafe = (s: string) => {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}
+
+/* ---------- pasos neutros ---------- */
+
+export type VoiceStep =
+  | { do: 'say'; text: string }
+  | { do: 'play'; url: string }
+  /** Espera una tecla (los say/play de prompt se interrumpen al marcar) */
+  | { do: 'gather'; prompt: Array<{ do: 'say'; text: string } | { do: 'play'; url: string }>; timeout_sec: number; hash: boolean }
+  /** Entra a la sala de espera de la llamada; lo que se oye ahí lo da hold() */
+  | { do: 'queue' }
+  | { do: 'hangup' }
+
+const speak = (p: { text: string; audio_url: string }) => (p.audio_url ? [{ do: 'play' as const, url: p.audio_url }] : p.text ? [{ do: 'say' as const, text: p.text }] : [])
+const sayStep = (text: string) => (text ? [{ do: 'say' as const, text }] : [])
+
+export interface IvrResult {
+  steps: VoiceStep[]
+  /** Campaña a la que acaba de entrar en cola: el que llama reparte con Dialer.matchWaiting */
+  queued: CampaignRow | null
+}
+
+/** Tiempo para que el softphone del asesor entre a la llamada antes de devolver al cliente a la cola */
+const AGENT_JOIN_MS = 20_000
+
+export class IvrEngine {
+  /** dry: prueba con telefonía real conectada; llega hasta la campaña pero no entra a la cola ni suena a nadie */
+  constructor(
+    private d: Dialer,
+    private o: { dry?: boolean } = {},
+  ) {}
+  private q(sql: string, ...params: unknown[]) {
+    return this.d.env.DB.prepare(sql).bind(...params)
+  }
+
+  ivr(id: string) {
+    return this.q('SELECT * FROM cc_ivrs WHERE tenant_id = ? AND id = ?', this.d.tenantId, id).first<IvrRow>()
+  }
+  async forNumber(ccId: string, did: string | null) {
+    const rows = await this.q("SELECT * FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? AND status = 'active' ORDER BY created_at", this.d.tenantId, ccId).all<IvrRow>()
+    return pickIvr(rows.results, did)
+  }
+
+  /** Llamada nueva: la registra y contesta con el saludo y el menú (o el aviso de fuera de horario) */
+  async start(i: { ivr: IvrRow; provider: string; sid: string | null; from: string | null; did: string | null; callerId: string | null }): Promise<IvrResult & { call: CallRow }> {
+    const cfg = ivrConfig(i.ivr)!
+    const id = crypto.randomUUID()
+    const t = Date.now()
+    await this.q(
+      `INSERT INTO cc_calls (id, tenant_id, cc_id, direction, kind, provider, provider_sid, from_num, to_num, did, status, ivr_id, ivr_menu, answered_at, created_at)
+       VALUES (?, ?, ?, 'in', 'inbound', ?, ?, ?, ?, ?, 'ivr', ?, ?, ?, ?)`,
+      id, this.d.tenantId, i.ivr.cc_id, i.provider, i.sid, i.callerId, i.from ?? 'privado', i.did, i.ivr.id, cfg.menus[0]!.id, t, t,
+    ).run()
+    const call = (await this.d.call(id))!
+    if (!inSchedule({ schedule: cfg.schedule }, t)) return { call, ...(await this.bye(call, cfg.schedule.closed_message, 'Fuera de horario')) }
+    return { call, steps: [...speak(cfg.greeting), this.gather(cfg, cfg.menus[0]!)], queued: null }
+  }
+
+  /** El cliente marcó una tecla (null = no marcó nada a tiempo) */
+  async key(call: CallRow, digit: string | null): Promise<IvrResult> {
+    const fresh = await this.d.call(call.id)
+    if (!fresh || fresh.ended_at) return { steps: [{ do: 'hangup' }], queued: null }
+    // Reintento del proveedor: ya había pasado a la cola
+    if (fresh.status !== 'ivr') return { steps: [{ do: 'queue' }], queued: null }
+    const cfg = ivrConfig(await this.ivr(fresh.ivr_id ?? ''))
+    if (!cfg) return this.bye(fresh, 'Este número no está disponible.', 'IVR no disponible')
+    const m = cfg.menus.find((x) => x.id === fresh.ivr_menu) ?? cfg.menus[0]!
+    const opt = digit ? m.options.find((o) => o.digit === digit) : null
+    if (opt) return this.run(fresh, cfg, m, opt.action, `${opt.digit} ${opt.label}`)
+    return this.retry(fresh, cfg, m, digit ? cfg.invalid_message : '')
+  }
+
+  /** Lo que se oye en la cola. Se pide otra vez cada vez que termina el audio, mientras no entre el asesor */
+  async hold(call: CallRow): Promise<{ steps: Array<{ do: 'say'; text: string } | { do: 'play'; url: string }>; tick: CampaignRow | null }> {
+    let c = await this.d.call(call.id)
+    if (!c || c.ended_at) return { steps: [], tick: null }
+    // Si el cliente sigue oyendo la espera, el asesor no entró (cerró la pestaña, sin internet…): regresa a la cola
+    if (c.status === 'bridged' && (c.bridged_at ?? 0) < Date.now() - (Number(this.d.env.TELEPHONY_JOIN_MS) || AGENT_JOIN_MS)) {
+      await this.d.requeue(c)
+      c = (await this.d.call(c.id))!
+    }
+    const cfg = ivrConfig(await this.ivr(c.ivr_id ?? ''))
+    const music = { do: 'play' as const, url: cfg?.queue.music_url || `${publicBase(this.d.env, this.d.origin)}/v1/tel/hold.mp3` }
+    if (c.status !== 'waiting') return { steps: [music], tick: null }
+    const steps = [...sayStep(cfg?.queue.message ?? '')]
+    if (cfg?.queue.announce_position) steps.push({ do: 'say', text: `Usted es el número ${await this.position(c)} en la fila.` })
+    return { steps: [...steps, music], tick: c.campaign_id ? await this.d.ops.campaign(null, c.campaign_id) : null }
+  }
+
+  /** Lugar en la cola de su campaña (1 = sigue) */
+  async position(c: CallRow): Promise<number> {
+    const r = await this.q("SELECT COUNT(*) AS n FROM cc_calls WHERE tenant_id = ? AND campaign_id = ? AND kind = 'inbound' AND status = 'waiting' AND queued_at < ?", this.d.tenantId, c.campaign_id, c.queued_at ?? 0).first<{ n: number }>()
+    return (r?.n ?? 0) + 1
+  }
+
+  private gather(cfg: IvrConfig, m: IvrMenu): VoiceStep {
+    return { do: 'gather', prompt: speak(m.prompt), timeout_sec: cfg.timeout_sec, hash: m.options.some((o) => o.digit === '#') }
+  }
+
+  /** Mensaje de despedida y colgar */
+  private async bye(call: CallRow, text: string, path?: string): Promise<IvrResult> {
+    if (path) await this.path(call, path)
+    await this.d.finish(call, 'completed', null)
+    return { steps: [...sayStep(text), { do: 'hangup' }], queued: null }
+  }
+
+  /** Recorrido legible para la bitácora: «2 Soporte › 1 Internet» */
+  private path(call: CallRow, step: string) {
+    return this.q("UPDATE cc_calls SET ivr_path = substr(CASE WHEN ivr_path IS NULL THEN ? ELSE ivr_path || ' › ' || ? END, 1, 400) WHERE tenant_id = ? AND id = ?", step, step, this.d.tenantId, call.id).run()
+  }
+
+  /** Tecla inválida, silencio o campaña cerrada al público: repite el menú hasta max_tries y luego on_fail */
+  private async retry(call: CallRow, cfg: IvrConfig, m: IvrMenu, message: string): Promise<IvrResult> {
+    const tries = call.ivr_tries + 1
+    if (tries >= cfg.max_tries) return this.run(call, cfg, null, cfg.on_fail, 'Sin opción válida')
+    await this.q('UPDATE cc_calls SET ivr_tries = ? WHERE tenant_id = ? AND id = ?', tries, this.d.tenantId, call.id).run()
+    return { steps: [...sayStep(message), this.gather(cfg, m)], queued: null }
+  }
+
+  /** from = menú donde eligió (null = on_fail: si no se puede, se despide en vez de repetir) */
+  private async run(call: CallRow, cfg: IvrConfig, from: IvrMenu | null, a: IvrAction, label: string): Promise<IvrResult> {
+    if (a.type === 'message') return this.bye(call, a.text, label)
+    if (a.type === 'menu') {
+      const next = cfg.menus.find((x) => x.id === a.menu_id)
+      if (!next) return this.bye(call, cfg.queue.timeout_message, label)
+      await this.path(call, label)
+      await this.q('UPDATE cc_calls SET ivr_menu = ?, ivr_tries = 0 WHERE tenant_id = ? AND id = ?', next.id, this.d.tenantId, call.id).run()
+      return { steps: [this.gather(cfg, next)], queued: null }
+    }
+    const camp = await this.d.ops.campaign(call.cc_id, a.campaign_id)
+    if (!camp || camp.status !== 'active') {
+      if (from) return this.retry(call, cfg, from, 'Esa opción no está disponible por el momento.')
+      return this.bye(call, cfg.queue.timeout_message, `${label} › campaña no disponible`)
+    }
+    const cc = campaignConfig(camp)
+    if (!inSchedule(cc) && cc.schedule.off_hours !== 'queue') return this.bye(call, cc.schedule.off_message, `${label} › ${camp.name} fuera de horario`)
+    await this.path(call, label)
+    const t = Date.now()
+    if (this.o.dry) {
+      await this.q('UPDATE cc_calls SET campaign_id = ? WHERE tenant_id = ? AND id = ?', camp.id, this.d.tenantId, call.id).run()
+      await this.d.finish(call, 'completed', null)
+      return { steps: [{ do: 'queue' }], queued: null }
+    }
+    await this.q("UPDATE cc_calls SET status = 'waiting', campaign_id = ?, queued_at = ?, wait_until = ? WHERE tenant_id = ? AND id = ? AND status = 'ivr'", camp.id, t, t + cfg.queue.max_wait_sec * 1000, this.d.tenantId, call.id).run()
+    return { steps: [{ do: 'queue' }], queued: camp }
+  }
+}

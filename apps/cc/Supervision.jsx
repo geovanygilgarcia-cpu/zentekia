@@ -294,16 +294,29 @@ function DialerPanel({ api, me, dl, act, reload, readOnly }) {
           <div key={c.campaign_id} class="cc-dialer-camp" style="margin-top:10px">
             <div class="cc-run" style="margin-top:0">
               <b>{c.campaign}</b>
-              <span class="cc-tag">{{ preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático' }[c.mode]}</span>
-              <span class={'cc-pill ' + (c.running ? 'st-ok' : 'st-off')}>{c.running ? 'En marcha' : 'En pausa'}</span>
-              {manage && c.mode !== 'preview' && <button class="b b-sm b-outline" disabled={busy} onClick={() => run(() => api.post(`cc/campaigns/${c.campaign_id}/dialer`, { running: !c.running }), c.running ? 'Marcador en pausa' : 'Marcador en marcha').then(reload)}>{c.running ? 'Pausar' : 'Arrancar'}</button>}
+              <span class="cc-tag">{{ preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático', inbound: 'Solo entrantes' }[c.mode]}</span>
+              {c.mode !== 'inbound' && <span class={'cc-pill ' + (c.running ? 'st-ok' : 'st-off')}>{c.running ? 'En marcha' : 'En pausa'}</span>}
+              {manage && !['preview', 'inbound'].includes(c.mode) && <button class="b b-sm b-outline" disabled={busy} onClick={() => run(() => api.post(`cc/campaigns/${c.campaign_id}/dialer`, { running: !c.running }), c.running ? 'Marcador en pausa' : 'Marcador en marcha').then(reload)}>{c.running ? 'Pausar' : 'Arrancar'}</button>}
             </div>
             <div class="cc-pace small">
-              <span>Hoy <b>{c.today.attempts}</b> intentos</span>
-              <span>Contestación <b>{pct(c.today.answer_rate)}</b></span>
-              <span class={over ? 'cc-bad' : ''}>Abandono <b>{pct(c.today.abandon_rate)}</b> (meta {c.abandon_target}%)</span>
-              <span>Buzones <b>{c.today.machines}</b></span>
-              <span>Ritmo <b>{c.pacing.ratio || '—'}</b> por asesor libre</span>
+              {c.mode !== 'inbound' && (
+                <>
+                  <span>Hoy <b>{c.today.attempts}</b> intentos</span>
+                  <span>Contestación <b>{pct(c.today.answer_rate)}</b></span>
+                  <span class={over ? 'cc-bad' : ''}>Abandono <b>{pct(c.today.abandon_rate)}</b> (meta {c.abandon_target}%)</span>
+                  <span>Buzones <b>{c.today.machines}</b></span>
+                  <span>Ritmo <b>{c.pacing.ratio || '—'}</b> por asesor libre</span>
+                </>
+              )}
+              {(c.inbound.offered > 0 || c.mode === 'inbound') && (
+                <>
+                  <span>Entrantes hoy <b>{c.inbound.offered}</b></span>
+                  <span>Atendidas <b>{c.inbound.answered}</b></span>
+                  <span class={c.inbound.abandoned ? 'cc-bad' : ''}>Se fueron <b>{c.inbound.abandoned}</b></span>
+                  <span>En espera <b>{c.inbound.waiting}</b></span>
+                  <span>Espera promedio <b>{c.inbound.asa_ms == null ? '—' : clock(c.inbound.asa_ms)}</b></span>
+                </>
+              )}
               <span>Asesores: {c.agents.joined} conectados · {c.agents.free} libres · {c.agents.on_call} en llamada</span>
               <span class="muted">{c.pacing.reason}</span>
             </div>
@@ -313,6 +326,7 @@ function DialerPanel({ api, me, dl, act, reload, readOnly }) {
                   <li key={x.id}>
                     <span class={'cc-pill ' + (x.status === 'bridged' ? 'st-busy' : x.status === 'waiting' ? 'st-warn' : 'st-info')}>{x.label}</span>
                     <span class="mono">{x.to}</span>
+                    {x.direction === 'in' && <span class="small muted">Entrante{x.ivr_path ? ` · ${x.ivr_path}` : ''}</span>}
                     {x.agent && <span>{x.agent}</span>}
                     <span class="mono muted">{clock(Date.now() - (x.bridged_at || x.answered_at || x.created_at))}</span>
                     {act && (

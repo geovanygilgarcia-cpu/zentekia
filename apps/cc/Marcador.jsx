@@ -5,6 +5,8 @@
       Al colgar llena el formulario y tipifica; después de la postllamada recibe la siguiente.
     Manual (vista previa o progresivo manual): pide el siguiente contacto, lo revisa y llama con un clic desde el
       softphone (o desde su teléfono), llena el formulario y tipifica. Los reintentos se programan solos.
+  Entrantes: si un IVR manda llamadas a la campaña, el asesor se conecta y las recibe (también en campañas manuales
+    o de «solo entrantes»).
   Sin Twilio todo funciona con la telefonía simulada (el resultado depende del último dígito del número).
 */
 import { Fragment } from 'preact'
@@ -16,7 +18,7 @@ import { DispositionPicker, FormFields } from './Workspace.jsx'
 import { can } from './lib.jsx'
 import { SoftphoneBar, useSoftphone } from './Softphone.jsx'
 
-const MODE_LABEL = { preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático' }
+const MODE_LABEL = { preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático', inbound: 'Solo entrantes' }
 
 export default function Marcador({ api, me, readOnly }) {
   const active = me.campaigns.filter((c) => c.status === 'active')
@@ -46,7 +48,7 @@ export default function Marcador({ api, me, readOnly }) {
 
 function Session({ api, me, camp, mode, sp, readOnly }) {
   // predictivo y automático solo marcan solos; progresivo puede ser automático o manual; vista previa es manual
-  const [auto, setAuto] = useState(mode === 'predictive' || mode === 'auto')
+  const [auto, setAuto] = useState(mode === 'predictive' || mode === 'auto' || mode === 'inbound')
   const [s, setS] = useState(null)
   const [busy, run] = useAction()
   const timer = useRef(null)
@@ -81,7 +83,10 @@ function Session({ api, me, camp, mode, sp, readOnly }) {
       ) : auto ? (
         <AutoAgent api={api} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} />
       ) : (
-        <Manual api={api} s={s} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
+        <>
+          {s.inbound && <InboundJoin s={s} join={join} busy={busy} readOnly={readOnly} />}
+          <Manual api={api} s={s} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
+        </>
       )}
     </>
   )
@@ -99,6 +104,33 @@ function PaceInfo({ s }) {
       <span>{w.inFlight} timbrando · {w.talking} en llamada</span>
       <span>{s.contacts.pending} pendientes</span>
       <span class="muted">{s.pacing.reason}</span>
+    </div>
+  )
+}
+
+/** Entrantes de la campaña hoy */
+function InboundInfo({ i }) {
+  return (
+    <div class="cc-pace small">
+      <span>Entrantes hoy <b>{i.offered}</b></span>
+      <span>Atendidas <b>{i.answered}</b></span>
+      <span>En espera <b>{i.waiting}</b></span>
+      {!i.ivr && <span class="muted">Ningún IVR activo manda llamadas a esta campaña.</span>}
+    </div>
+  )
+}
+
+/** Marcación manual: recibir también las llamadas que manda el IVR */
+function InboundJoin({ s, join, busy, readOnly }) {
+  return (
+    <div class="card" style="margin-top:12px">
+      <div class="cc-dial-head">
+        <div>
+          <div class="card-title" style="margin:0">{s.joined ? 'Recibiendo llamadas entrantes' : 'Llamadas entrantes'}</div>
+          <InboundInfo i={s.inbound} />
+        </div>
+        {!readOnly && <button class={'b ' + (s.joined ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => join(!s.joined)}>{s.joined ? 'Dejar de recibir' : 'Recibir entrantes'}</button>}
+      </div>
     </div>
   )
 }
@@ -126,19 +158,25 @@ function AutoCampaign({ s, manager, running, busy }) {
 
 function AutoAgent({ api, s, join, running, manager, busy, readOnly, reload }) {
   const c = s.contact
+  const inOnly = s.campaign.dialer.mode === 'inbound'
   return (
     <>
       <div class="card" style="margin-top:12px">
         <div class="cc-dial-head">
           <div>
             <div class="card-title" style="margin:0">{s.joined ? (s.call?.live ? 'En llamada' : c ? 'Tipifica para recibir la siguiente' : 'Esperando llamada…') : 'No estás conectado al marcador'}</div>
-            <p class="small muted" style="margin:4px 0 0">El sistema marca, descarta buzones y no contesta, y te pasa la llamada cuando contesta una persona.</p>
+            <p class="small muted" style="margin:4px 0 0">{inOnly ? 'Te llegan las llamadas de quienes eligen esta campaña en el IVR. Tu estado debe ser «Disponible».' : 'El sistema marca, descarta buzones y no contesta, y te pasa la llamada cuando contesta una persona.'}</p>
           </div>
           {!readOnly && <button class={'b ' + (s.joined ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => join(!s.joined)}>{s.joined ? 'Salir del marcador' : 'Conectarme al marcador'}</button>}
         </div>
-        <RunControl s={s} manager={manager} running={running} busy={busy} />
-        <PaceInfo s={s} />
-        {s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">El marcador está en pausa: no llegarán llamadas hasta que lo arranquen.</div>}
+        {!inOnly && (
+          <>
+            <RunControl s={s} manager={manager} running={running} busy={busy} />
+            <PaceInfo s={s} />
+          </>
+        )}
+        {s.inbound && <InboundInfo i={s.inbound} />}
+        {!inOnly && s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">El marcador está en pausa: {s.inbound ? 'solo llegarán entrantes' : 'no llegarán llamadas'} hasta que lo arranquen.</div>}
       </div>
       {c && <ContactWork api={api} s={s} reload={reload} readOnly={readOnly} />}
     </>
@@ -210,7 +248,7 @@ function ContactWork({ api, s, reload, readOnly, onCall, callBusy, after }) {
             <div>
               <div class="cc-dial-name">{c.name || 'Sin nombre'}</div>
               <div class="mono">{phone}{c.email ? ` · ${c.email}` : ''}</div>
-              <div class="small muted">Intento {c.attempts} de {s.campaign.dialer.retries}{c.last_code ? ` · último: ${c.last_code}` : ''}</div>
+              <div class="small muted">{s.call?.direction === 'in' && s.call.contact_id === c.id ? `Llamada entrante${s.call.ivr_path ? ` · eligió ${s.call.ivr_path}` : ''}` : `Intento ${c.attempts} de ${s.campaign.dialer.retries}`}{c.last_code ? ` · último: ${c.last_code}` : ''}</div>
             </div>
             <div class="cc-dial-actions">
               {onCall && c.phone && !onLine && <button class="b b-primary" disabled={callBusy || readOnly} onClick={onCall}><Icon name="phone" size={14} /> Llamar</button>}
