@@ -29,6 +29,9 @@
   --warn-soft: rgba(251, 191, 36, 0.1);
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.1);
+  --field: rgb(var(--fg) / 0.03);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%239aa3b5' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
+  --field-hover: rgb(var(--fg) / 0.22);
   --radius: 10px;
   --card-radius: 16px;
   --font: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -102,18 +105,47 @@ h3 { margin: 0; font: 700 15px/1.3 var(--display); }
 .nowrap { white-space: nowrap; }
 
 /* formularios */
+/* Base de todo campo y combo, aunque no lleve clase. :where() no suma especificidad: cualquier regla propia la ajusta. */
+:where(input:not([type=checkbox], [type=radio], [type=color], [type=file], [type=range], [type=hidden]), textarea, select) {
+  border: 1px solid var(--line-2); border-radius: var(--radius); padding: 10px 12px; background: var(--field);
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+}
+:where(input, textarea)::placeholder { color: var(--faint); opacity: 1; }
+:where(input:not([type=checkbox], [type=radio], [type=color], [type=file], [type=range], [type=hidden]), textarea, select):where(:hover:not(:disabled)) { border-color: var(--field-hover); }
+:where(input:not([type=checkbox], [type=radio], [type=color], [type=file], [type=range], [type=hidden]), textarea, select):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px rgba(47, 107, 255, 0.18); }
+:where(input, textarea, select):where(:disabled) { opacity: 0.6; cursor: not-allowed; }
 .l { display: block; font-size: 12.5px; font-weight: 600; margin-top: 16px; color: var(--ink-2); }
 .l .hint { display: block; font-weight: 400; font-size: 12px; color: var(--faint); margin-top: 5px; }
 .in, .l input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]):not([type=range]), .l textarea, .l select {
   display: block; width: 100%; margin-top: 7px; border: 1px solid var(--line-2); border-radius: var(--radius);
-  padding: 10px 12px; font-size: 14px; font-weight: 400; background: rgb(var(--fg) / 0.03); color: var(--ink);
-  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+  padding: 10px 12px; font-size: 14px; font-weight: 400; background: var(--field); color: var(--ink);
 }
 .in::placeholder, .l input::placeholder, .l textarea::placeholder { color: var(--faint); }
 .l textarea { resize: vertical; min-height: 84px; line-height: 1.5; }
-.in:hover, .l input:hover, .l textarea:hover, .l select:hover { border-color: rgb(var(--fg) / 0.22); }
+.in:hover, .l input:hover, .l textarea:hover, .l select:hover { border-color: var(--field-hover); }
 .in:focus, .l input:focus, .l textarea:focus, .l select:focus { outline: none; border-color: var(--accent); background: rgba(47, 107, 255, 0.05); box-shadow: 0 0 0 4px rgba(47, 107, 255, 0.18); }
 select option, select optgroup { background: var(--surface-solid); color: var(--ink); }
+/* Lista del combo con el estilo del panel. Donde el navegador no lo soporta queda la lista del sistema. */
+@supports (appearance: base-select) {
+  select, ::picker(select) { appearance: base-select; }
+  select {
+    display: inline-block; min-width: 0; white-space: nowrap; text-align: left; cursor: pointer;
+    /* !important: la flecha y su espacio van en todo combo aunque la pantalla cambie fondo o padding */
+    padding-right: 32px !important; background: var(--field) var(--chevron) no-repeat right 11px center !important;
+    overflow: clip; overflow-clip-margin: content-box; /* el texto largo se corta antes de la flecha */
+  }
+  select::picker-icon { display: none; }
+  ::picker(select) {
+    margin: 6px 0; padding: 5px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface-solid); color: var(--ink);
+    max-width: min(420px, 92vw); max-height: min(320px, 45vh); overflow-y: auto; box-shadow: 0 20px 44px -16px rgb(var(--sh) / 0.8);
+  }
+  select option { display: flex; align-items: center; gap: 10px; min-height: 0; padding: 8px 10px; border-radius: 8px; background: transparent; font-weight: 500; white-space: normal; cursor: pointer; }
+  select option:hover, select option:focus-visible { background: var(--surface-2); outline: none; }
+  select option:checked { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+  select option:checked:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-bright); }
+  select option:disabled { color: var(--faint); cursor: default; }
+  select option::checkmark { order: 1; margin-left: auto; font-size: 12px; }
+}
 input[type=file].in { padding: 8px; }
 input[type=file]::file-selector-button { border: 1px solid var(--line-2); background: var(--surface-2); color: var(--ink); border-radius: 8px; padding: 6px 12px; margin-right: 10px; cursor: pointer; }
 input[type=range] { accent-color: var(--accent); }
@@ -252,6 +284,8 @@ code.snip { display: block; white-space: pre-wrap; word-break: break-all; backgr
   --bg: #f4f6fb;
   --bg-2: #eef1f7;
   --surface-solid: #ffffff;
+  --field: #fff;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%235b6578' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
   --ink: #0f172a;
   --ink-2: #334155;
   --muted: #5b6578;
@@ -281,8 +315,6 @@ code.snip { display: block; white-space: pre-wrap; word-break: break-all; backgr
 }
 :root[data-theme='light'] .card,
 :root[data-theme='light'] .opt:not(.on) { background: #fff; box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 12px 32px -24px rgb(15 23 42 / 0.25); }
-:root[data-theme='light'] .in, :root[data-theme='light'] .l input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]):not([type=range]),
-:root[data-theme='light'] .l textarea, :root[data-theme='light'] .l select { background: #fff; }
 :root[data-theme='light'] ::selection { color: var(--ink); }
 :root[data-theme='light'] .auth .card { box-shadow: 0 30px 70px -40px rgba(47, 107, 255, 0.35), 0 1px 2px rgb(15 23 42 / 0.05); }
 
