@@ -53,8 +53,8 @@ function List({ api, readOnly }) {
       <PageHead title="Proyectos y campañas" sub="Cada proyecto agrupa campañas (por cliente final o línea de negocio). Cada campaña reúne canales, equipo, horario, tipificaciones, formulario, metas y el modo de atención con o sin IA." />
       {!readOnly && (
         <div class="card">
-          <div class="cc-grid2">
-            <form class="cc-row-form" style="margin:0" onSubmit={create}>
+          <div class="row">
+            <form class="cc-row-form" style="flex:1 1 320px;max-width:760px" onSubmit={create}>
               <input value={name} maxLength={80} required placeholder="Campaña nueva (p. ej. Cobranza Q1)" onInput={(e) => setName(e.target.value)} />
               <select value={proj} onChange={(e) => setProj(e.target.value)} aria-label="Proyecto de la campaña nueva">
                 <option value="">Sin proyecto</option>
@@ -62,7 +62,7 @@ function List({ api, readOnly }) {
               </select>
               <button class="b b-primary" disabled={busy || !name.trim()}><Icon name="plus" size={14} /> Crear campaña</button>
             </form>
-            <div style="display:flex;gap:10px;justify-content:flex-end;align-items:center">
+            <div class="right">
               <button type="button" class="b b-outline" onClick={() => setEditProj({})}><Icon name="plus" size={14} /> Nuevo proyecto</button>
             </div>
           </div>

@@ -211,7 +211,7 @@
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 .zw-form:focus-within { border-color: color-mix(in srgb, var(--zw-primary) 70%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--zw-primary) 18%, transparent); }
-.zw-form textarea { flex: 1; border: 0; resize: none; padding: 9px 0; max-height: 110px; font: 400 13.5px/1.4 inherit; font-family: inherit; color: var(--zw-text); background: transparent; outline: none; }
+.zw-form textarea { flex: 1; border: 0; resize: none; padding: 9px 0; max-height: 110px; font: 400 13.5px/1.4 inherit; font-family: inherit; color: var(--zw-text); background: transparent; outline: none; box-shadow: none; }
 .zw-form textarea::placeholder { color: var(--zw-faint); }
 .zw-send {
   width: 36px;

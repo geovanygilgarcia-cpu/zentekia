@@ -27,7 +27,7 @@
 
 /* selector de Contact Center (dueño del cliente) */
 .cc-switch{display:block;padding:0 14px;margin:2px 0 6px}
-.cc-switch select{width:100%;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card,transparent);color:var(--ink);font:inherit;font-weight:600}
+.cc-switch select{width:100%;padding:8px 10px;font:inherit;font-weight:600}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .cc-tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
 .cc-tag.ai{border-color:rgba(47,107,255,.5);color:#5b8cff}
@@ -35,7 +35,7 @@
 /* ================= v13 · operación del Contact Center ================= */
 /* estado del agente */
 .cc-state { display: flex; align-items: center; gap: 8px; width: 100%; }
-.cc-state select { flex: 1; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-weight: 600; }
+.cc-state select { flex: 1; padding: 8px 10px; font: inherit; font-weight: 600; }
 .cc-state-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); flex: none; box-shadow: 0 0 0 3px rgb(var(--fg) / 0.06); }
 .cc-state-dot.st-ok { background: var(--ok); }
 .cc-state-dot.st-wrap { background: #a78bfa; }
@@ -64,7 +64,7 @@
 .cc-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; }
 .cc-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .cc-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
-.cc-inline select, .cc-mini, .cc-toolbar input { padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
+.cc-inline select, .cc-mini, .cc-toolbar input { padding: 7px 10px; font: inherit; font-size: 13px; }
 .cc-row-form { display: flex; gap: 10px; align-items: center; }
 .cc-row-form input { flex: 1; min-width: 0; }
 .cc-click { cursor: pointer; }
@@ -124,8 +124,11 @@
 .cc-title-input { font: 700 22px var(--display); color: var(--strong); background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 4px 8px; margin-left: -8px; min-width: 260px; }
 .cc-title-input:hover:not(:disabled), .cc-title-input:focus { border-color: var(--line-2); outline: none; }
 .cc-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.cc-day { display: grid; grid-template-columns: 80px 1fr 1fr 28px; gap: 6px; align-items: center; margin-bottom: 6px; }
-.cc-day select, .cc-day input, .cc-disp-row input, .cc-disp-row select, .cc-field-row input, .cc-field-row select, .cc-opt input, .cc-opt select { padding: 7px 9px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; min-width: 0; }
+.cc-day { display: grid; grid-template-columns: 66px 1fr 1fr 28px; gap: 6px; align-items: center; margin-bottom: 6px; }
+.cc-day select, .cc-day input, .cc-disp-row input, .cc-disp-row select, .cc-field-row input, .cc-field-row select, .cc-opt input, .cc-opt select { padding: 7px 9px; font: inherit; font-size: 13px; min-width: 0; }
+.cc-day input { padding: 7px 6px; }
+.cc-day select { padding-right: 24px !important; background-position: right 7px center !important; }
+.cc-day input::-webkit-calendar-picker-indicator { margin-left: 0; padding: 0; width: 13px; } /* que quepa a. m. / p. m. */
 .cc-disp { border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin: 10px 0; }
 .cc-disp-row { display: grid; grid-template-columns: minmax(0, 1fr) 160px minmax(80px, 160px) 28px; gap: 8px; align-items: center; margin-bottom: 6px; }
 .cc-disp-children { padding-left: 18px; }
@@ -212,7 +215,7 @@
   .cc-disp-row, .cc-field-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .cc-filter-actions { margin-left: 0; }
 }
-.cc-app .tbl select, .cc-app select.cc-mini { padding: 6px 8px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
+.cc-app .tbl select, .cc-app select.cc-mini { padding: 6px 8px; font: inherit; font-size: 13px; }
 
 /* v14: proyectos, monitoreo y reportes */
 .cc-trend { font-variant-numeric: tabular-nums; }
@@ -268,10 +271,11 @@
 .cc-trunk dd { margin: 0; word-break: break-all; }
 .cc-trunk-how { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
 .cc-ivr-opt { display: grid; grid-template-columns: 58px minmax(0, 1fr) minmax(0, 1.4fr) 28px; gap: 6px; align-items: start; margin-bottom: 8px; }
-.cc-ivr-opt select, .cc-ivr-opt input, .cc-ivr-action select, .cc-ivr-action input, .cc-ivr-name { width: 100%; margin: 0; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; min-width: 0; }
+.cc-ivr-opt select, .cc-ivr-opt input, .cc-ivr-action select, .cc-ivr-action input, .cc-ivr-name { width: 100%; margin: 0; padding: 7px 9px; font: inherit; font-size: 13px; min-width: 0; }
 .cc-ivr-audio { display: block; margin-bottom: 12px; }
 .cc-ivr-action { display: grid; gap: 6px; }
 .l > .cc-ivr-action { margin-top: 6px; }
+.l > .cc-ivr-action select { padding: 10px 12px; font-size: 14px; font-weight: 400; }
 .cc-ivr-name { max-width: 280px; }
 .cc-ivr-log { display: grid; gap: 6px; margin: 12px 0; max-height: 260px; overflow-y: auto; font-size: 13px; }
 .cc-ivr-log div { padding: 7px 10px; border-radius: 10px; background: var(--line); justify-self: start; max-width: 92%; }
