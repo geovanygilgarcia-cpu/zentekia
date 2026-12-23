@@ -268,6 +268,30 @@ export async function portalRoutes(env: Env, request: Request, url: URL, tenant:
     return json({ templates: TEMPLATES.map((t) => ({ ...t, welcome: t.welcome.replace('{negocio}', tenant.name) })) })
   }
 
+  /* ---------- productos ---------- */
+  // Cliente solo con Contact Center: el dueño pide Agentes virtuales desde «Mi cuenta»; Zentekia los activa en el panel
+  if (sub === 'products/request') {
+    owner()
+    const last = await platform.lastAuditAt(tenant.id, 'product.requested')
+    if (m === 'GET') return json({ requested_at: last })
+    if (m === 'POST') {
+      const b = await readJson(request, z.object({ product: z.literal('va'), notes: z.string().trim().max(1500).optional() }))
+      if (productsOf(tenant).va) fail(400, 'has_product', 'Tu cuenta ya tiene Agentes virtuales.')
+      // Una solicitud al día: repetirla no manda otro correo
+      if (last && Date.now() - last < 86_400_000) return json({ requested_at: last })
+      const at = Date.now()
+      await audit('product.requested', b)
+      const to = [...new Set([env.ALERT_EMAIL, env.ADMIN_EMAIL, ...(await platform.superadminEmails())].filter((x): x is string => Boolean(x)))]
+      await sendEmail(
+        env,
+        to,
+        `Solicitud de Agentes virtuales · ${tenant.name}`,
+        [`${ctx!.user.email} (${tenant.name}, ${tenant.slug}) solicitó Agentes virtuales.`, ...(b.notes ? ['', `Notas: ${b.notes}`] : []), '', 'Actívalos en el panel de administración: Clientes → detalle → Productos.'].join('\n'),
+      )
+      return json({ requested_at: at })
+    }
+  }
+
   /* ---------- agentes ---------- */
   // El cliente pide un asistente nuevo; Zentekia lo da de alta (queda en Auditoría y llega por correo)
   if (sub === 'agents/request' && m === 'POST') {

@@ -251,7 +251,7 @@ function RatesModal({ id, name, models, onClose }) {
 function Clientes({ health }) {
   const tenants = useLoad(() => api.get('tenants'))
   const models = useLoad(() => api.get('models'))
-  const [f, setF] = useState({ name: '', slug: '', owner_email: '', owner_mode: 'cc', owner_username: 'admin', owner_password: '', monthly_limit_usd: '', plan_id: 'basico', limit_behavior: 'block', enabled: null, import_prakticall: false, va: true, cc: false, cc_seats: '', cc_seat_price: '', cc_name: '', cc_concurrent: '' })
+  const [f, setF] = useState({ name: '', slug: '', owner_email: '', owner_mode: 'cc', owner_username: 'admin', owner_password: '', monthly_limit_usd: '', plan_id: 'basico', limit_behavior: 'block', enabled: null, import_prakticall: false, va: false, cc: false, cc_seats: '', cc_seat_price: '', cc_name: '', cc_concurrent: '' })
   const [slugTouched, setSlugTouched] = useState(false)
   const [created, setCreated] = useState(null)
   const [detail, setDetail] = useState(null)
@@ -283,7 +283,7 @@ function Clientes({ health }) {
     )
     if (r) {
       setCreated({ ...r, owner_password: ccLoginMode ? f.owner_password : null })
-      setF({ ...f, name: '', slug: '', owner_email: '', owner_password: '', owner_mode: 'cc', monthly_limit_usd: '', import_prakticall: false, va: true, cc: false, cc_seats: '', cc_seat_price: '', cc_name: '', cc_concurrent: '' })
+      setF({ ...f, name: '', slug: '', owner_email: '', owner_password: '', owner_mode: 'cc', monthly_limit_usd: '', import_prakticall: false, va: false, cc: false, cc_seats: '', cc_seat_price: '', cc_name: '', cc_concurrent: '' })
       setSlugTouched(false)
       tenants.reload()
     }
@@ -342,7 +342,7 @@ function Clientes({ health }) {
             <option value="allow">Permitir excedente con aviso</option>
           </select>
         </label>
-        <p class="small muted" style="margin-top:14px">La cuenta nace con un solo asistente: la Guía Zentekia, que explica el portal y ayuda al cliente a crear sus demás asistentes.</p>
+        {f.va && <p class="small muted" style="margin-top:14px">La cuenta nace con un solo asistente: la Guía Zentekia, que explica el portal y ayuda al cliente a crear sus demás asistentes.</p>}
         <button class="b b-primary b-block" style="margin-top:22px" disabled={busy}>{ccLoginMode ? 'Crear cliente' : 'Crear cliente e invitar'}</button>
         {created?.owner_login ? <CcAccessBox r={created} /> : <InviteBox r={created} />}
       </form>
@@ -365,6 +365,7 @@ function Clientes({ health }) {
                       <td>
                         <button class="link" style="color:var(--ink);text-decoration:none;font-weight:600" onClick={() => setDetail(t.id)}>{t.name}</button>
                         {t.open_alerts > 0 && <span class="badge badge-warn" style="margin-left:6px">{t.open_alerts} alerta{t.open_alerts > 1 ? 's' : ''}</span>}
+                        <div class="small muted">{[t.products.va && 'Agentes virtuales', t.products.cc && 'Contact Center'].filter(Boolean).join(' · ')}</div>
                         {!t.onboarded && <div class="small muted">Sin configurar</div>}
                       </td>
                       <td class="small"><a href={t.portal_url} target="_blank" rel="noopener">{t.portal}</a></td>
@@ -627,7 +628,7 @@ function ProductsFields({ f, setF, defaultPrice, used, online, tenantName, edit 
       <fieldset class="prod">
         <legend class="l" style="margin:0">Productos</legend>
         <label class="check"><input type="checkbox" checked={f.va} onChange={(e) => setF({ ...f, va: e.target.checked })} /> <span><b>Agentes virtuales</b> · asistentes de IA (chat, voz, WhatsApp), cobro por uso</span></label>
-        <div class="small muted" style="margin-top:6px">Los Contact Centers del cliente se administran abajo, en «Contact Centers».</div>
+        <div class="small muted" style="margin-top:6px">Sin marcar, el cliente no ve Agentes virtuales en su menú; el dueño puede solicitarlos en «Mi cuenta». Los Contact Centers del cliente se administran abajo, en «Contact Centers».</div>
       </fieldset>
     )
   return (
@@ -680,8 +681,9 @@ function TenantModal({ id, health, models, onClose, onRates }) {
   const [f, setF] = useState(null)
   const [inv, setInv] = useState(null)
   const [busy, run] = useAction()
+  // Solo la primera vez: al guardar un Contact Center se recargan los datos y se perdía lo que aún no se guardaba aquí
   useEffect(() => {
-    if (data) {
+    if (data && !f) {
       const pr = data.tenant.products || { va: true, cc: false, cc_seats: 0, cc_seat_price_micro: null }
       setF({ name: data.tenant.name, plan_id: data.tenant.plan_id, monthly_limit_usd: data.tenant.monthly_limit_micro / 1e6, limit_behavior: data.tenant.limit_behavior, enabled_models: data.tenant.enabled_models, turnstile: Boolean(data.tenant.turnstile), va: pr.va, cc: pr.cc, cc_seats: pr.cc_seats || '', cc_seat_price: pr.cc_seat_price_micro == null ? '' : pr.cc_seat_price_micro / 1e6, cc_name: pr.cc_name || '', cc_concurrent: pr.cc_concurrent ?? '' })
     }

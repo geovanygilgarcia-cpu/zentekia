@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks'
+import { useEffect, useState } from 'preact/hooks'
 import { date } from '../../shared/api.js'
 import Qr from '../../shared/Qr.jsx'
 import { SIZES, useTextSize, useTheme } from '../../shared/Theme.jsx'
@@ -266,7 +266,37 @@ function Preferencias() {
   )
 }
 
-export default function MiCuenta({ api, me, reloadMe, readOnly }) {
+/** Cliente solo con Contact Center: aquí (y no en el menú) el dueño puede pedir Agentes virtuales */
+function OtrosProductos({ api, readOnly }) {
+  const [at, setAt] = useState(undefined) // undefined = cargando
+  const [notes, setNotes] = useState('')
+  const [busy, run] = useAction()
+  useEffect(() => {
+    api.get('products/request').then((r) => setAt(r.requested_at)).catch(() => setAt(null))
+  }, [])
+  const recent = at && Date.now() - at < 86_400_000 // el servidor acepta una solicitud al día
+  const send = async (e) => {
+    e.preventDefault()
+    const r = await run(() => api.post('products/request', { product: 'va', notes: notes.trim() || undefined }), 'Solicitud enviada')
+    if (r) setAt(r.requested_at)
+  }
+  return (
+    <form class="card acc-card" onSubmit={send}>
+      <div class="acc-head"><span class="acc-ic"><Icon name="spark" /></span><div><div class="card-title">Agentes virtuales</div><div class="small muted">Asistentes de IA para chat, voz y WhatsApp. Tu cuenta no los tiene contratados.</div></div></div>
+      {at && <p class="acc-text">Los solicitaste el <b>{date(at)}</b>. Zentekia te contacta para activarlos.</p>}
+      {!recent && (
+        <>
+          <Field label="¿Para qué los quieres? (opcional)">
+            <textarea rows={3} maxLength={1500} value={notes} onInput={(e) => setNotes(e.target.value)} disabled={readOnly} />
+          </Field>
+          {!readOnly && <button class="b b-outline" style="margin-top:16px" disabled={busy || at === undefined}>{at ? 'Volver a solicitar' : 'Solicitar'}</button>}
+        </>
+      )}
+    </form>
+  )
+}
+
+export default function MiCuenta({ api, me, reloadMe, readOnly, offerVa }) {
   return (
     <>
       <PageHead title="Mi cuenta" sub="Tu nombre, tu contraseña, la verificación en dos pasos y el tamaño de letra." />
@@ -274,6 +304,7 @@ export default function MiCuenta({ api, me, reloadMe, readOnly }) {
         <div class="acc-col">
           <Datos api={api} me={me} reload={reloadMe} readOnly={readOnly} />
           <Preferencias />
+          {offerVa && <OtrosProductos api={api} readOnly={readOnly} />}
         </div>
         <div class="acc-col">
           {readOnly ? (

@@ -23,7 +23,7 @@ export class PlatformRepo {
   }
   async listTenants(from: number, to: number) {
     const r = await this.q(
-      `SELECT t.id, t.slug, t.name, t.status, t.plan_id, t.monthly_limit_micro, t.limit_behavior, t.enabled_models, t.created_at, t.onboarded,
+      `SELECT t.id, t.slug, t.name, t.status, t.plan_id, t.monthly_limit_micro, t.limit_behavior, t.enabled_models, t.created_at, t.onboarded, t.products_json,
          t.price_message_micro, t.price_minute_micro, t.msg_included_in, t.msg_included_out,
          COALESCE(u.tin, 0) AS tokens_in, COALESCE(u.tout, 0) AS tokens_out, COALESCE(u.cost, 0) AS cost_micro,
          (SELECT COUNT(*) FROM alerts a WHERE a.tenant_id = t.id AND a.read_at IS NULL) AS open_alerts,
@@ -327,6 +327,11 @@ export class PlatformRepo {
        ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.created_at DESC LIMIT ?`,
       ...vals, f.limit,
     ).all().then((r) => r.results)
+  }
+  /** Última vez que el cliente hizo algo (p. ej. product.requested); null = nunca */
+  async lastAuditAt(tenantId: string, action: string): Promise<number | null> {
+    const r = await this.q('SELECT MAX(created_at) AS at FROM audit_log WHERE tenant_id = ? AND action = ?', tenantId, action).first<{ at: number | null }>()
+    return r?.at ?? null
   }
   tenantAudit(tenantId: string, limit: number) {
     return this.q('SELECT action, actor_email, detail, ip, created_at FROM audit_log WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?', tenantId, limit).all().then((r) => r.results)
