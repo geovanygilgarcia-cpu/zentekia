@@ -91,8 +91,11 @@ const SYSTEM_CODES: Record<AutoKey, { code: string; label: string; outcome: 'no_
 }
 
 const TICK_MS = 1500
-/** Asesor que no consulta su sesión en este tiempo se considera desconectado del marcador */
-const AGENT_STALE_MS = 30_000
+/**
+ * Asesor que no consulta su sesión en este tiempo se considera desconectado del marcador. Mayor a 1 min: con la pestaña
+ * en segundo plano el navegador consulta una vez por minuto (al cerrarla, la app avisa y sale de inmediato).
+ */
+export const AGENT_STALE_MS = 75_000
 /** Ventana de la estadística del ritmo */
 const WINDOW_MS = 60 * 60_000
 

@@ -42,7 +42,7 @@ const ago = (t) => {
 const dur = (ms) => (ms == null ? '—' : ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${(ms / 3_600_000).toFixed(1)} h`)
 const who = (c) => c.contact_name || c.contact_email || c.contact_phone || c.title || 'Visitante'
 
-function beep() {
+export function beep() {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)()
     const o = ctx.createOscillator()

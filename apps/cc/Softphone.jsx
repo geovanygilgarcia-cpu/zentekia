@@ -20,12 +20,18 @@ const loadSdk = () =>
     document.head.appendChild(s)
   }))
 
-/** Estado del softphone: { mode: 'twilio' | 'simulated', ready, error, muted, onCall, mute(), hangup() } */
-export function useSoftphone(api) {
+/** Un solo softphone para toda la app (dos registrados a la vez sonarían doble). Arranca la primera vez que enabled es true.
+ *  Estado: { mode: 'twilio' | 'simulated', ready, error, muted, onCall, mute(), hangup() } */
+export function useSoftphone(api, enabled) {
   const [st, setSt] = useState({ mode: null, ready: false, error: null, muted: false, onCall: false, provider: null })
   const dev = useRef(null)
   const cur = useRef(null)
+  const [on, setOn] = useState(false)
   useEffect(() => {
+    if (enabled) setOn(true)
+  }, [enabled])
+  useEffect(() => {
+    if (!on) return
     let alive = true
     ;(async () => {
       const s = await api.get('cc/tel/status').catch((e) => ({ error: e.message }))
@@ -62,7 +68,7 @@ export function useSoftphone(api) {
       alive = false
       dev.current?.destroy?.()
     }
-  }, [])
+  }, [on])
   return {
     ...st,
     mute: () => {
@@ -93,7 +99,7 @@ export function SoftphoneBar({ sp, call, onHangup, busy }) {
       {live && sp.mode === 'twilio' && (
         <button type="button" class="b b-outline b-sm" onClick={sp.mute} aria-pressed={sp.muted}>{sp.muted ? 'Activar micrófono' : 'Silenciar'}</button>
       )}
-      {live && <button type="button" class="b b-danger b-sm" disabled={busy} onClick={() => (sp.hangupLocal(), onHangup())}>Colgar</button>}
+      {live && <button type="button" class="b b-danger b-sm" disabled={busy} onClick={onHangup}>Colgar</button>}
     </div>
   )
 }

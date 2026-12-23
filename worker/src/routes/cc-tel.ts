@@ -21,7 +21,7 @@ import { fail, json, readJson } from '../lib/http'
 import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import type { Perm } from '../lib/cc-perms'
-import { CALL_LABEL, dayStartIn, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
+import { AGENT_STALE_MS, CALL_LABEL, dayStartIn, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
 import { stateOf } from '../inbox/cc-runtime'
 import { identityOf, telephonyStatus } from '../telephony/provider'
 import { WARMUP } from '../telephony/pacing'
@@ -237,7 +237,7 @@ export async function dialerLive(env: Env, tenantId: string, ccId: string, origi
       },
       inbound,
       pacing: pace,
-      agents: { joined: agents.filter((a) => a.seen_at > Date.now() - 30_000).length, free: free.length, on_call: agents.filter((a) => a.call_id).length },
+      agents: { joined: agents.filter((a) => a.seen_at > Date.now() - AGENT_STALE_MS).length, free: free.length, on_call: agents.filter((a) => a.call_id).length },
       calls: live.map((x) => ({ ...publicCall(x), agent: name(x.agent_user_id) })),
     })
   }

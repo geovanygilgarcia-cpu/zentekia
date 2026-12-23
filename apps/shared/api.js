@@ -41,6 +41,8 @@ export function createApi(base) {
     base,
     get: (p) => req('GET', p),
     post: (p, b) => req('POST', p, b ?? {}),
+    /** Aviso al cerrar la página: el navegador lo entrega aunque la pestaña ya no exista */
+    postOnExit: (p, b) => void fetch(`${base}/${p}`, { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { ...extra, 'Content-Type': 'application/json', ...(csrf ? { 'X-CSRF': csrf } : {}) }, body: JSON.stringify(b ?? {}) }).catch(() => {}),
     put: (p, b) => req('PUT', p, b ?? {}),
     del: (p) => req('DELETE', p),
     setCsrf: (c) => (csrf = c),
