@@ -27,7 +27,7 @@ import { sendScheduledReports } from './routes/cc-ops'
 import { telephonyWebhook } from './routes/telephony'
 import { tickAllRunning } from './telephony/dialer'
 import { holdMusic } from './telephony/hold-music'
-import { ccLoginApi, ccLoginExchange, ccLoginPage, ccLoginScript } from './routes/cc-login'
+import { ccForgotApi, ccLoginApi, ccLoginExchange, ccLoginPage, ccLoginScript } from './routes/cc-login'
 import { ccDisplayName, productsOf } from './lib/products'
 import { asset } from './assets'
 import { FAVICON_B64 } from './favicon'
@@ -88,7 +88,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
   if (area.kind === 'admin' || (area.kind === 'combined' && (path === '/admin' || path.startsWith('/admin/')))) {
     const rest = area.kind === 'admin' ? path : path.slice('/admin'.length) || '/'
     if (area.kind === 'combined' && path === '/admin') return Response.redirect(`${url.origin}/admin/`, 302)
-    if (rest.startsWith('/v1/auth/')) return authRoutes(env, request, 'admin', null, rest.slice('/v1/auth/'.length))
+    if (rest.startsWith('/v1/auth/')) return authRoutes(env, request, 'admin', null, rest.slice('/v1/auth/'.length), ctx)
     if (rest.startsWith('/v1/')) return adminRoutes(env, request, url, rest.slice('/v1/'.length))
     if (request.method === 'GET') return spaPage(env, url, 'admin', { base: area.kind === 'admin' ? '/v1' : '/admin/v1' })
   }
@@ -101,6 +101,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     if (r === '/' && request.method === 'GET') return ccLoginPage(`${ccLoginBase}/v1`)
     if (r === '/v1/login.js' && request.method === 'GET') return ccLoginScript(`${ccLoginBase}/v1`)
     if (r === '/v1/login' && request.method === 'POST') return ccLoginApi(env, request, url)
+    if (r === '/v1/forgot' && request.method === 'POST') return ccForgotApi(env, request, url, ctx)
     return json({ error: { code: 'not_found', message: 'No encontrado.' } }, 404)
   }
 
@@ -134,7 +135,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     // Página de prueba del chat (demos): un «sitio» del cliente con la burbuja ya instalada. El portal siempre es
     // un dominio permitido del widget, así que funciona sin configurar nada. La llave del widget es pública.
     if (request.method === 'GET' && rest.startsWith('/prueba/')) return demoPage(env, url, tenant, rest.slice('/prueba/'.length))
-    if (rest.startsWith('/v1/auth/')) return authRoutes(env, request, 'portal', tenant, rest.slice('/v1/auth/'.length))
+    if (rest.startsWith('/v1/auth/')) return authRoutes(env, request, 'portal', tenant, rest.slice('/v1/auth/'.length), ctx)
     if (rest.startsWith('/v1/inbox/')) return inboxRoutes(env, request, url, tenant, rest.slice('/v1/inbox/'.length), ctx)
     if (rest.startsWith('/v1/whatsapp/')) return whatsappRoutes(env, request, url, tenant, rest.slice('/v1/whatsapp/'.length))
     if (rest.startsWith('/v1/cc/')) return ccRoutes(env, request, url, tenant, rest.slice('/v1/cc/'.length), ctx)

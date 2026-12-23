@@ -2,6 +2,7 @@
   Entrada única del Contact Center (v12): una sola pantalla para todos los clientes.
     GET  /cc/                 (dev: dev.zentekia.com/cc/ · producción: cc.zentekia.com/)
     POST /cc/v1/login         { login: 'asesor1@nieves', password } → { redirect }
+    POST /cc/v1/forgot        { login }  → { ok, email_enabled }; la liga llega al correo de recuperación (auth/recovery.ts)
   Por «nieves» se sabe el Contact Center y su cliente. Si la contraseña es correcta se crea un token de un solo uso
   (60 s) y el navegador va a <portal del cliente>/cc/entrar?t=…, que lo cambia por la sesión en ese portal.
   Así funciona igual con rutas (/p/<slug>/) o con subdominios (<slug>.zentekia.com), donde la cookie es de otro host.
@@ -11,6 +12,7 @@ import type { Env } from '../env'
 import { verifyPassword } from '../auth/crypto'
 import { createSession, portalCookieName, sessionCookieMaxAge, setCookie, totpNeeded } from '../auth/session'
 import { accountKey, accountLocked, attemptOk, LOGIN_IP_MAX, LOGIN_MAX, tooManyAttempts } from '../auth/attempts'
+import { sendResetLink } from '../auth/recovery'
 import { ContactCenterRepo } from '../db/cc-repo'
 import { PlatformRepo } from '../db/platform-repo'
 import type { TenantRow } from '../db/types'
@@ -52,6 +54,20 @@ export async function ccLoginApi(env: Env, request: Request, url: URL): Promise<
   return json({ redirect: `${portal}/cc/entrar?t=${encodeURIComponent(t)}` })
 }
 
+/** Olvidé mi contraseña desde la entrada única. Contesta lo mismo exista o no el usuario. */
+export async function ccForgotApi(env: Env, request: Request, url: URL, exec: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
+  const ip = clientIp(request)
+  const { login } = await readJson(request, z.object({ login: z.string().trim().toLowerCase().min(3).max(200) }))
+  const at = login.lastIndexOf('@')
+  if (at < 1) fail(400, 'format', 'Escribe tu usuario completo, por ejemplo admin@nieves.')
+  if ((await tooManyAttempts(env.DB, `forgot:${login}`, 3)) || (await tooManyAttempts(env.DB, `forgot-ip:${ip}`, 10))) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+  const platform = new PlatformRepo(env.DB)
+  const cc = await new ContactCenterRepo(env.DB).byName(login.slice(at + 1))
+  const tenant = cc && (await platform.tenantById(cc.tenant_id))
+  if (tenant) exec.waitUntil(platform.tenantUserByEmail(tenant.id, login).then((user) => sendResetLink(env, url, user, 'portal', tenant, ip)))
+  return json({ ok: true, email_enabled: Boolean(env.RESEND_API_KEY) })
+}
+
 /** <portal>/cc/entrar?t=… : cambia el token de la entrada única por la sesión del portal */
 export async function ccLoginExchange(env: Env, request: Request, url: URL, tenant: TenantRow, base: string): Promise<Response> {
   const platform = new PlatformRepo(env.DB)
@@ -79,14 +95,16 @@ export function ccLoginPage(apiPath: string): Response {
 h1{font-size:18px;margin:24px 0 4px}p{margin:0 0 18px;color:var(--muted);font-size:14px}
 label{display:block;font-size:13px;color:var(--muted);margin-top:14px}input{width:100%;margin-top:6px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--ink);font:inherit}
 input:focus{outline:2px solid var(--blue);outline-offset:1px}button{width:100%;margin-top:20px;padding:12px;border:0;border-radius:12px;background:var(--blue);color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer}button:disabled{opacity:.6}
+.link{width:auto;margin:14px auto 0;display:block;padding:4px;background:none;color:var(--blue);font-size:14px}.ok{margin-top:14px;padding:10px 12px;border-radius:10px;background:rgba(47,107,255,.12);font-size:14px}[hidden]{display:none!important}
 .err{margin-top:14px;padding:10px 12px;border-radius:10px;background:rgba(239,68,68,.12);color:#f87171;font-size:14px;display:none}
 </style></head><body><main class="c">
 <div class="logo">zentekia<b>.</b><small>CONTACT CENTER</small></div>
-<h1>Entrar</h1><p>Usa tu usuario del Contact Center, por ejemplo <b>asesor1@nieves</b>.</p>
+<h1 id="h">Entrar</h1><p id="d">Usa tu usuario del Contact Center, por ejemplo <b>asesor1@nieves</b>.</p>
 <form id="f" autocomplete="on">
 <label>Usuario<input id="u" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="asesor1@nieves" required></label>
-<label>Contraseña<input id="p" name="password" type="password" autocomplete="current-password" required></label>
-<button id="b">Entrar</button><div class="err" id="e" role="alert"></div>
+<label id="pl">Contraseña<input id="p" name="password" type="password" autocomplete="current-password" required></label>
+<button id="b">Entrar</button><div class="err" id="e" role="alert"></div><div class="ok" id="o" role="status" hidden></div>
+<button type="button" class="link" id="x">¿Olvidaste tu contraseña?</button>
 </form></main>
 <script src="${apiPath}/login.js"></script></body></html>`
   const csp = ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "img-src 'self'", "connect-src 'self'", "form-action 'none'", "frame-ancestors 'none'", "base-uri 'none'"].join('; ')
@@ -95,14 +113,28 @@ input:focus{outline:2px solid var(--blue);outline-offset:1px}button{width:100%;m
 
 /** Script de la pantalla (archivo aparte: la CSP no permite scripts en línea) */
 export function ccLoginScript(apiPath: string): Response {
-  const js = `(function(){var f=document.getElementById('f'),b=document.getElementById('b'),e=document.getElementById('e');
-var last=localStorage.getItem('zk_cc_user');if(last)document.getElementById('u').value=last;
-f.addEventListener('submit',function(ev){ev.preventDefault();e.style.display='none';b.disabled=true;b.textContent='Entrando…';
-var u=document.getElementById('u').value.trim().toLowerCase(),p=document.getElementById('p').value;
-fetch(${JSON.stringify(apiPath)}+'/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({login:u,password:p})})
+  const js = `(function(){
+var $=function(i){return document.getElementById(i)},f=$('f'),u=$('u'),p=$('p'),b=$('b'),e=$('e'),o=$('o'),x=$('x'),forgot=false;
+var texts=[$('h').textContent,$('d').innerHTML];
+var last=null;try{last=localStorage.getItem('zk_cc_user')}catch(_){}if(last)u.value=last;
+function label(){return forgot?'Mandar liga':'Entrar'}
+function fail(m){e.textContent=m;e.style.display='block'}
+function done(){b.disabled=false;b.textContent=label()}
+x.addEventListener('click',function(){forgot=!forgot;e.style.display='none';o.hidden=true;b.hidden=false;
+$('pl').hidden=forgot;p.required=!forgot;
+$('h').textContent=forgot?'Recuperar contraseña':texts[0];
+if(forgot)$('d').textContent='Si eres administrador, te mandamos una liga a tu correo de recuperación. Si eres asesor o supervisor, pide a tu administrador que te la restablezca.';else $('d').innerHTML=texts[1];
+x.textContent=forgot?'Volver a entrar':'¿Olvidaste tu contraseña?';done();u.focus()});
+f.addEventListener('submit',function(ev){ev.preventDefault();e.style.display='none';o.hidden=true;b.disabled=true;x.disabled=true;b.textContent=forgot?'Mandando…':'Entrando…';
+var user=u.value.trim().toLowerCase(),wasForgot=forgot;
+fetch(${JSON.stringify(apiPath)}+(wasForgot?'/forgot':'/login'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(wasForgot?{login:user}:{login:user,password:p.value})})
 .then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j}})})
-.then(function(x){if(x.ok&&x.j.redirect){try{localStorage.setItem('zk_cc_user',u)}catch(_){}location.href=x.j.redirect;return}
-e.textContent=(x.j&&x.j.error&&x.j.error.message)||'No se pudo entrar.';e.style.display='block';b.disabled=false;b.textContent='Entrar'})
-.catch(function(){e.textContent='Sin conexión. Intenta de nuevo.';e.style.display='block';b.disabled=false;b.textContent='Entrar'})})})();`
+.then(function(r){x.disabled=false;
+if(r.ok&&r.j.redirect){try{localStorage.setItem('zk_cc_user',user)}catch(_){}location.href=r.j.redirect;return}
+done();
+if(!r.ok)return fail((r.j&&r.j.error&&r.j.error.message)||'No se pudo completar. Intenta de nuevo.');
+if(!r.j.email_enabled)return fail('El envío de correos no está configurado en este ambiente, así que no se pudo mandar la liga.');
+o.textContent='Si '+user+' es administrador y tiene un correo de recuperación, le llegará una liga que vence en 30 minutos. Si no registraste un correo, pide a Zentekia que te ponga una contraseña nueva.';o.hidden=false;b.hidden=true})
+.catch(function(){x.disabled=false;done();fail('Sin conexión. Intenta de nuevo.')})})})();`
   return new Response(js, { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS } })
 }

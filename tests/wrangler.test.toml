@@ -36,3 +36,6 @@ TELEPHONY_SIMULATED = "true"
 TELEPHONY_SIM_RING_MS = "300"
 TELEPHONY_JOIN_MS = "1500"
 TWILIO_AUTH_TOKEN = "tw_test_token"
+# Correo simulado que levanta la prueba de recuperación en el puerto 8798
+RESEND_API_KEY = "re_test"
+RESEND_BASE = "http://127.0.0.1:8798"

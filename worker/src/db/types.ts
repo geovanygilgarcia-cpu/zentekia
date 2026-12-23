@@ -43,6 +43,8 @@ export interface UserRow {
   cc_id?: string | null
   /** Rol personalizado del Contact Center (permisos por encima del rol base) */
   cc_role_id?: string | null
+  /** Correo confirmado al que llega la liga para recuperar la contraseña (administradores) */
+  recovery_email?: string | null
 }
 
 export interface ContactCenterRow {

@@ -1070,11 +1070,13 @@ export async function portalRoutes(env: Env, request: Request, url: URL, tenant:
     await audit('team.user_created', { login, role: b.role, cc: cc!.name })
     return json({ id, login })
   }
-  // Cambiar la contraseña de un usuario@contactcenter (no tienen correo para recuperarla) y cerrar sus sesiones
+  // Restablecer la contraseña de alguien del Contact Center y cerrar sus sesiones
   if ((p = match('team/:id/password', sub)) && m === 'POST') {
     owner()
     const u = await repo.user(p.id!)
     if (!u || !u.cc_id || !sameCc(u) || (cc && u.cc_id !== cc.id)) fail(404, 'not_found', 'Solo puedes cambiar la contraseña de los usuarios de tu Contact Center.')
+    // La propia se cambia en «Mi cuenta», que pide la contraseña actual
+    if (u!.id === ctx!.user.id) fail(400, 'self', 'Tu contraseña se cambia en «Mi cuenta».')
     const b = await readJson(request, z.object({ password: z.string().max(200) }))
     const pol = passwordPolicy(b.password)
     if (pol) fail(400, 'weak_password', pol)

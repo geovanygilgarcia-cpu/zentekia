@@ -8,7 +8,7 @@ import type { Env } from '../env'
 export async function sendEmail(env: Env, to: string[], subject: string, text: string): Promise<boolean> {
   if (!env.RESEND_API_KEY || !to.length) return false
   try {
-    const r = await fetch('https://api.resend.com/emails', {
+    const r = await fetch(`${env.RESEND_BASE || 'https://api.resend.com'}/emails`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from: env.EMAIL_FROM || 'Zentekia <no-reply@zentekia.com>', to, subject, text }),
