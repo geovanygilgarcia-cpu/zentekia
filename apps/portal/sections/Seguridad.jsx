@@ -41,6 +41,7 @@ const ACTIONS = {
   'auth.totp_disabled': 'Verificación en dos pasos desactivada',
   'auth.profile_updated': 'Nombre actualizado',
   'agent.requested': 'Solicitud de asistente o canal',
+  'product.requested': 'Solicitud de Agentes virtuales',
   'provider_key.saved': 'API key guardada',
   'provider_key.deleted': 'API key borrada',
   'widget.updated': 'Widget actualizado',

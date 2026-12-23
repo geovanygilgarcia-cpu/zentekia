@@ -110,8 +110,8 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
   /* ---------- clientes ---------- */
   if (sub === 'tenants' && m === 'GET') {
     const [from, to] = periodRange(periodOf(Date.now()))
-    const rows = (await platform.listTenants(from, to)) as Array<Record<string, unknown> & { slug: string }>
-    return json({ tenants: rows.map((r) => ({ ...r, portal: portalHostLabel(env, url, r.slug), portal_url: portalUrl(env, url, r.slug) })) })
+    const rows = (await platform.listTenants(from, to)) as Array<Record<string, unknown> & { slug: string; products_json: string | null }>
+    return json({ tenants: rows.map(({ products_json, ...r }) => ({ ...r, products: productsOf({ products_json }), portal: portalHostLabel(env, url, r.slug), portal_url: portalUrl(env, url, r.slug) })) })
   }
   if (sub === 'tenants' && m === 'POST') {
     const b = await readJson(

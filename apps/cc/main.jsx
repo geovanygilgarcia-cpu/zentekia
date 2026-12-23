@@ -182,7 +182,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   else if (s.id === 'canales') view = <Canales key={boot.cc.id} {...props} cc={boot.cc} channelId={r.a} tab={r.b} />
   else if (s.id === 'equipo') view = <Equipo key={boot.cc.id} {...props} />
   else if (s.id === 'seguridad') view = <Seguridad {...props} />
-  else view = <MiCuenta {...props} />
+  else view = <MiCuenta {...props} offerVa={!HAS_VA && role === 'owner'} />
 
   let lastGroup
   return (

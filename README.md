@@ -98,6 +98,9 @@ uno, otro o los dos (`tenants.products_json`, migración v11):
   - **Página de prueba** `<portal>/prueba/<widget_key>`: sitio de ejemplo con la burbuja del canal (liga y QR en Canales).
   - **Canales sin IA**: chat web y WhatsApp que entran directo a la cola (por dentro son asistentes con `mode: 'human'`, así
     reutilizan widget, instalación, WhatsApp y bandeja). Un cliente solo con Contact Center nace con el canal «Chat web».
+  - **Cliente solo con Contact Center**: el menú de `/cc/` no muestra Agentes virtuales. El dueño los puede solicitar en
+    «Mi cuenta» (`products/request`, una vez al día): queda en Auditoría y llega por correo a Zentekia. Al crear un cliente
+    ningún producto viene marcado; hay que elegirlo.
   - Sin agentes virtuales la IA nunca contesta ni se cobra (tampoco el resumen automático: se usa el análisis básico).
 - La bandeja y el traspaso IA → persona requieren el Contact Center. Los clientes existentes quedan solo con Agentes
   virtuales hasta que se les active.
