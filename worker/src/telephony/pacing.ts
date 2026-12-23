@@ -47,6 +47,8 @@ export interface PacingResult {
   answerRate: number | null
   /** Abandono de la ventana en % o null sin datos */
   abandonRate: number | null
+  /** No marca porque nadie está libre */
+  no_agents?: boolean
   /** Por qué se decidió así (se muestra en Supervisión) */
   reason: string
 }
@@ -66,7 +68,7 @@ export function pacing(i: PacingInput): PacingResult {
     const max = Math.max(0, i.autoLines ?? 0)
     return out(max - i.inFlight, 0, `Automático: hasta ${max} líneas simultáneas.`)
   }
-  if (i.freeAgents <= 0) return out(0, 0, 'Sin asesores libres.')
+  if (i.freeAgents <= 0) return { ...out(0, 0, 'Sin asesores libres.'), no_agents: true }
   if (i.mode === 'progressive') return out(i.freeAgents - i.inFlight, 1, 'Progresivo: una llamada por asesor libre.')
 
   // Predictivo

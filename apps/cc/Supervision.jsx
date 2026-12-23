@@ -11,10 +11,9 @@ import { serverNow } from '../shared/api.js'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { InboxConfig } from '../portal/sections/Bandeja.jsx'
 import { Kpi, Modal, can, clock, pct, stateCls, useTick } from './lib.jsx'
-import { useSoftphone } from './Softphone.jsx'
 import { toast } from '../shared/toast.jsx'
 
-export default function Supervision({ api, me, boot, reloadBoot, readOnly }) {
+export default function Supervision({ api, me, sp, boot, reloadBoot, readOnly }) {
   const [tab, setTab] = useState('live')
   return (
     <>
@@ -24,14 +23,14 @@ export default function Supervision({ api, me, boot, reloadBoot, readOnly }) {
         <button role="tab" aria-selected={tab === 'pauses'} class={tab === 'pauses' ? 'on' : ''} onClick={() => setTab('pauses')}>Pausas y alertas</button>
         <button role="tab" aria-selected={tab === 'config'} class={tab === 'config' ? 'on' : ''} onClick={() => setTab('config')}>Colas, equipo y respuestas</button>
       </div>
-      {tab === 'live' && <Live api={api} me={me} readOnly={readOnly} />}
+      {tab === 'live' && <Live api={api} me={me} sp={sp} readOnly={readOnly} />}
       {tab === 'pauses' && <PauseSettings api={api} me={me} readOnly={readOnly} />}
       {tab === 'config' && <InboxConfig api={api} boot={boot} reloadBoot={reloadBoot} readOnly={readOnly} />}
     </>
   )
 }
 
-function Live({ api, me, readOnly }) {
+function Live({ api, me, sp, readOnly }) {
   const [camp, setCamp] = useState('')
   const [proj, setProj] = useState('')
   const [d, setD] = useState(null)
@@ -138,7 +137,7 @@ function Live({ api, me, readOnly }) {
             </div>
             <p class="small muted" style="margin-bottom:0">Chats: escucha, susurra o interviene desde la Bandeja (pestaña «Todas abiertas»). Llamadas: abajo, en «Marcador y llamadas».</p>
           </div>
-          {d.dialer?.campaigns?.length > 0 && <DialerPanel api={api} me={me} dl={d.dialer} act={act} reload={load} readOnly={readOnly} />}
+          {d.dialer?.campaigns?.length > 0 && <DialerPanel api={api} me={me} sp={sp} dl={d.dialer} act={act} reload={load} readOnly={readOnly} />}
         </div>
         <div class="col-side">
           <div class="card">
@@ -278,8 +277,7 @@ function PauseSettings({ api, me, readOnly }) {
 }
 
 /** Marcador y llamadas en vivo: ritmo, abandono contra la meta y escuchar / susurrar / intervenir */
-function DialerPanel({ api, me, dl, act, reload, readOnly }) {
-  const sp = useSoftphone(api)
+function DialerPanel({ api, me, sp, dl, act, reload, readOnly }) {
   const [busy, run] = useAction()
   const manage = can(me, 'dialer.manage') && !readOnly
   const monitor = async (c, mode) => {

@@ -7,23 +7,22 @@
       softphone (o desde su teléfono), llena el formulario y tipifica. Los reintentos se programan solos.
   Entrantes: si un IVR manda llamadas a la campaña, el asesor se conecta y las recibe (también en campañas manuales
     o de «solo entrantes»).
+  La conexión, la llamada y el borrador viven en dialer.jsx: siguen vivos al cambiar de sección.
   Sin Twilio todo funciona con la telefonía simulada (el resultado depende del último dígito del número).
 */
 import { Fragment } from 'preact'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useState } from 'preact/hooks'
 import { toast } from '../shared/toast.jsx'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import { DispositionPicker, FormFields } from './Workspace.jsx'
 import { can } from './lib.jsx'
-import { SoftphoneBar, useSoftphone } from './Softphone.jsx'
+import { SoftphoneBar } from './Softphone.jsx'
 
 const MODE_LABEL = { preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático', inbound: 'Solo entrantes' }
 
-export default function Marcador({ api, me, readOnly }) {
-  const active = me.campaigns.filter((c) => c.status === 'active')
-  const [camp, setCamp] = useState(active[0]?.id || '')
-  const sp = useSoftphone(api)
+export default function Marcador({ api, me, dialer, readOnly }) {
+  const { active, camp, pick, s } = dialer
   if (!active.length)
     return (
       <>
@@ -38,35 +37,25 @@ export default function Marcador({ api, me, readOnly }) {
       <div class="cc-toolbar">
         <label class="cc-inline">
           Campaña
-          <select value={camp} onChange={(e) => setCamp(e.target.value)}>{active.map((x) => <option key={x.id} value={x.id}>{x.name} · {MODE_LABEL[x.dialer] || x.dialer}</option>)}</select>
+          <select value={camp} disabled={s?.call?.live} title={s?.call?.live ? 'Termina la llamada para cambiar de campaña' : undefined} onChange={(e) => pick(e.target.value)}>{active.map((x) => <option key={x.id} value={x.id}>{x.name} · {MODE_LABEL[x.dialer] || x.dialer}</option>)}</select>
         </label>
       </div>
-      <Session key={camp} api={api} me={me} camp={camp} mode={mode} sp={sp} readOnly={readOnly} />
+      <Session key={camp} api={api} me={me} camp={camp} mode={mode} dialer={dialer} readOnly={readOnly} />
     </>
   )
 }
 
-function Session({ api, me, camp, mode, sp, readOnly }) {
+function Session({ api, me, camp, mode, dialer, readOnly }) {
   // predictivo y automático solo marcan solos; progresivo puede ser automático o manual; vista previa es manual
-  const [auto, setAuto] = useState(mode === 'predictive' || mode === 'auto' || mode === 'inbound')
-  const [s, setS] = useState(null)
-  const [busy, run] = useAction()
-  const timer = useRef(null)
-  const load = () => api.get(`cc/dialer/session?campaign=${camp}`).then(setS).catch(() => null)
-  useEffect(() => {
-    load()
-    timer.current = setInterval(load, 2000)
-    return () => clearInterval(timer.current)
-  }, [camp])
-  // Al salir de la pantalla, el asesor deja el marcador (si no tiene una llamada)
-  useEffect(() => () => void api.post('cc/dialer/leave', { campaign_id: camp }).catch(() => null), [camp])
-  const join = async (on) => {
-    if (await run(() => api.post(on ? 'cc/dialer/join' : 'cc/dialer/leave', { campaign_id: camp }), on ? 'Conectado al marcador' : 'Saliste del marcador')) load()
+  const { s, load, hangup, busy, run, sp, draft, tab, setTab } = dialer
+  const auto = mode === 'progressive' ? (tab ? tab === 'auto' : Boolean(s?.joined)) : mode !== 'preview'
+  const join = (on) => {
+    setTab(auto ? 'auto' : 'manual')
+    dialer.join(on)
   }
   const running = async (on) => {
     if (await run(() => api.post(`cc/campaigns/${camp}/dialer`, { running: on }), on ? 'Marcador en marcha' : 'Marcador en pausa')) load()
   }
-  const hangup = () => s?.call && run(() => api.post(`cc/calls/${s.call.id}/hangup`)).then(load)
   if (!s) return <div class="loading">Cargando…</div>
   const manager = can(me, 'dialer.manage') && !readOnly
   return (
@@ -74,22 +63,32 @@ function Session({ api, me, camp, mode, sp, readOnly }) {
       <SoftphoneBar sp={sp} call={s.call?.live ? s.call : null} onHangup={hangup} busy={busy} />
       {mode === 'progressive' && (
         <div class="tabs" role="tablist" style="margin-top:12px">
-          <button role="tab" aria-selected={auto} class={auto ? 'on' : ''} onClick={() => setAuto(true)}>Marcación automática</button>
-          <button role="tab" aria-selected={!auto} class={!auto ? 'on' : ''} onClick={() => setAuto(false)}>Manual</button>
+          <button role="tab" aria-selected={auto} class={auto ? 'on' : ''} onClick={() => setTab('auto')}>Marcación automática</button>
+          <button role="tab" aria-selected={!auto} class={!auto ? 'on' : ''} onClick={() => setTab('manual')}>Manual</button>
         </div>
       )}
       {mode === 'auto' ? (
         <AutoCampaign s={s} manager={manager} running={running} busy={busy} />
       ) : auto ? (
-        <AutoAgent api={api} me={me} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} />
+        <AutoAgent api={api} me={me} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} draft={draft} />
       ) : (
         <>
           {s.inbound && <InboundJoin api={api} me={me} s={s} join={join} busy={busy} readOnly={readOnly} reload={load} />}
-          <Manual api={api} s={s} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
+          <Manual api={api} s={s} draft={draft} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
         </>
       )}
     </>
   )
+}
+
+/** Por qué no te llega una llamada ahora, desde tu lugar (null = nada que explicar) */
+function myReason(s) {
+  if (!s.joined) return 'No estás conectado al marcador.'
+  if (s.call?.live) return 'Estás en llamada.'
+  if (s.contact) return 'Falta guardar el resultado de la llamada anterior.'
+  if (s.state === 'wrap') return 'Estás en postllamada.'
+  if (s.state !== 'available') return 'No estás «Disponible».'
+  return 'Terminando tu postllamada.'
 }
 
 /** Indicadores del ritmo (los mismos que ve Supervisión) */
@@ -103,7 +102,8 @@ function PaceInfo({ s }) {
       <span class={ab != null && ab > s.campaign.dialer.abandon_target ? 'cc-bad' : ''}>Abandono <b>{ab == null ? '—' : `${ab}%`}</b> (meta {s.campaign.dialer.abandon_target}%)</span>
       <span>{w.inFlight} timbrando · {w.talking} en llamada</span>
       <span>{s.contacts.pending} pendientes</span>
-      <span class="muted">{s.pacing.reason}</span>
+      {/* Sin asesores libres: se dice qué le falta a esta persona, no a la campaña */}
+      <span class="muted">{s.pacing.no_agents ? myReason(s) : s.pacing.reason}</span>
     </div>
   )
 }
@@ -175,7 +175,7 @@ function AutoCampaign({ s, manager, running, busy }) {
   )
 }
 
-function AutoAgent({ api, me, s, join, running, manager, busy, readOnly, reload }) {
+function AutoAgent({ api, me, s, join, running, manager, busy, readOnly, reload, draft }) {
   const c = s.contact
   const inOnly = s.campaign.dialer.mode === 'inbound'
   return (
@@ -196,14 +196,19 @@ function AutoAgent({ api, me, s, join, running, manager, busy, readOnly, reload 
         )}
         {s.inbound && <InboundInfo i={s.inbound} />}
         <NotAvailable api={api} me={me} s={s} reload={reload} readOnly={readOnly} />
+        {s.joined && c && !s.call?.live && (
+          <div class="alert alert-warn small" style="margin-top:10px" role="status">
+            {s.inbound?.waiting ? `${s.inbound.waiting === 1 ? 'Hay 1 llamada' : `Hay ${s.inbound.waiting} llamadas`} en espera. ` : ''}Elige la tipificación y guarda el resultado para recibir la siguiente llamada.
+          </div>
+        )}
         {!inOnly && s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">El marcador está en pausa: {s.inbound ? 'solo llegarán entrantes' : 'no llegarán llamadas'} hasta que lo arranquen.</div>}
       </div>
-      {c && <ContactWork api={api} s={s} reload={reload} readOnly={readOnly} />}
+      {c && <ContactWork api={api} s={s} draft={draft} reload={reload} readOnly={readOnly} />}
     </>
   )
 }
 
-function Manual({ api, s, camp, mode, readOnly, reload }) {
+function Manual({ api, s, draft, camp, mode, readOnly, reload }) {
   const [busy, run] = useAction()
   const [autoNext, setAutoNext] = useState(true)
   const next = async () => {
@@ -229,31 +234,31 @@ function Manual({ api, s, camp, mode, readOnly, reload }) {
           <button class="b b-primary" disabled={busy || readOnly} onClick={next}>Siguiente contacto</button>
         </div>
       ) : (
-        <ContactWork api={api} s={s} reload={reload} readOnly={readOnly} onCall={call} callBusy={busy} after={(r) => autoNext && mode !== 'preview' && setTimeout(next, (r.wrap_sec || 0) * 1000 + 300)} />
+        <ContactWork api={api} s={s} draft={draft} reload={reload} readOnly={readOnly} onCall={call} callBusy={busy} after={(r) => autoNext && mode !== 'preview' && setTimeout(next, (r.wrap_sec || 0) * 1000 + 300)} />
       )}
     </>
   )
 }
 
 /** Contacto en curso: datos, botón de llamar (manual), formulario y tipificación */
-function ContactWork({ api, s, reload, readOnly, onCall, callBusy, after }) {
+function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after }) {
   const c = s.contact
-  const [form, setForm] = useState({})
-  const [code, setCode] = useState('')
-  const [note, setNote] = useState('')
-  const [cb, setCb] = useState('')
+  // Lo que lleva escrito se conserva al ir a otra sección y volver
+  const blank = { id: c.id, form: {}, code: '', note: '', cb: '' }
+  const [f, setF] = useState(() => (draft.current?.id === c.id ? draft.current : blank))
+  const { form, code, note, cb } = f
+  const set = (patch) => setF((x) => (draft.current = { ...x, ...patch }))
+  const setForm = (v) => setF((x) => (draft.current = { ...x, form: typeof v === 'function' ? v(x.form) : v }))
   const [busy, run] = useAction()
   useEffect(() => {
-    setForm({})
-    setCode('')
-    setNote('')
-    setCb('')
+    if (f.id !== c.id) setF(blank)
   }, [c.id])
   const outcome = code ? s.campaign.dispositions.find((d) => d.code === code.split('/')[0])?.outcome : null
   const save = async (e) => {
     e.preventDefault()
     const r = await run(() => api.post(`cc/dialer/contacts/${c.id}/result`, { code, form, note: note || undefined, callback_at: outcome === 'callback' && cb ? new Date(cb).getTime() : undefined }), 'Resultado guardado')
     if (r) {
+      draft.current = null
       reload()
       after?.(r)
     }
@@ -294,9 +299,9 @@ function ContactWork({ api, s, reload, readOnly, onCall, callBusy, after }) {
         <form class="card" onSubmit={save}>
           <div class="card-title">Formulario y tipificación</div>
           <FormFields fields={s.campaign.form} values={form} set={setForm} disabled={readOnly} />
-          <DispositionPicker tree={s.campaign.dispositions} value={code} onChange={setCode} disabled={readOnly} />
-          {outcome === 'callback' && <Field label="Volver a llamar el"><input type="datetime-local" value={cb} onInput={(e) => setCb(e.target.value)} /></Field>}
-          <Field label="Nota"><input value={note} maxLength={2000} onInput={(e) => setNote(e.target.value)} /></Field>
+          <DispositionPicker tree={s.campaign.dispositions} value={code} onChange={(v) => set({ code: v })} disabled={readOnly} />
+          {outcome === 'callback' && <Field label="Volver a llamar el"><input type="datetime-local" value={cb} onInput={(e) => set({ cb: e.target.value })} /></Field>}
+          <Field label="Nota"><input value={note} maxLength={2000} onInput={(e) => set({ note: e.target.value })} /></Field>
           <button class="b b-primary" style="margin-top:14px" disabled={busy || readOnly || !code}>Guardar resultado</button>
         </form>
       </div>

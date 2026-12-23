@@ -25,6 +25,8 @@ import { Toasts, toast } from '../shared/toast.jsx'
 import UserMenu from '../shared/UserMenu.jsx'
 import { ThemeSwitch, ThemeToggle } from '../shared/Theme.jsx'
 import { stackTablesOnMobile } from '../shared/tableStack.js'
+import { DialerDock, useDialer } from './dialer.jsx'
+import { useSoftphone } from './Softphone.jsx'
 import { Inbox, Presence, useInboxSocket } from '../portal/sections/Bandeja.jsx'
 import Equipo from '../portal/sections/Equipo.jsx'
 import Seguridad from '../portal/sections/Seguridad.jsx'
@@ -83,6 +85,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   const [boot, setBoot] = useState(null)
   const [ccMe, setCcMe] = useState(null)
   const [error, setError] = useState(null)
+  const [dialerOn, setDialerOn] = useState(false)
   const role = me.impersonating ? 'owner' : me.user.role
   const readOnly = Boolean(me.read_only)
   const ccKey = `zk_cc_${root.dataset.slug}`
@@ -105,7 +108,8 @@ function ContactCenter({ me, logout, reloadMe }) {
       })
       .then(loadMe)
       .catch((e) => setError(e.message))
-  const switchCc = (id) => {
+  const switchCc = async (id) => {
+    await dialer.quit()
     try {
       localStorage.setItem(ccKey, id)
     } catch {}
@@ -128,6 +132,14 @@ function ContactCenter({ me, logout, reloadMe }) {
       clearInterval(t)
     }
   }, [])
+  const cme = boot && ccMe ? { ...ccMe, user_id: boot.me.id, lead: boot.me.lead } : null
+  const allowed = (s) => (s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
+  const sections = cme ? SECTIONS.filter(allowed) : []
+  const s = sections.find((x) => x.id === r.section) || sections[0]
+  // El marcador y el softphone viven aquí para que el asesor siga conectado (y en su llamada) al cambiar de sección
+  const softphone = useSoftphone(api, s?.id === 'marcador' || s?.id === 'supervision' || dialerOn)
+  const dialer = useDialer({ api, campaigns: cme?.campaigns || [], enabled: can(cme, 'workspace'), visible: s?.id === 'marcador', storageKey: `zk_dialer_${root.dataset.slug}`, sp: softphone })
+  useEffect(() => setDialerOn(Boolean(dialer.s?.joined)), [dialer.s?.joined])
   // Un solo WebSocket para toda la app: si dependiera de la bandeja, el asesor quedaría «Desconectado» al pasar al Marcador
   const listener = useRef(null)
   const live = useInboxSocket(
@@ -154,23 +166,24 @@ function ContactCenter({ me, logout, reloadMe }) {
       loadMe()
       loadBoot()
     }
+    if (ev.type === 'dialer.call') dialer.load()
     // Al reconectar pudo haber quedado «Desconectado» por el corte
     if (ev.type === 'reconnected' || (ev.type === 'presence.changed' && ev.user_id === boot?.me.id)) loadMe()
   }
-  if (!boot || !ccMe) return <div class="loading" style="padding:40px">{error || 'Cargando el Contact Center…'}</div>
+  if (!cme) return <div class="loading" style="padding:40px">{error || 'Cargando el Contact Center…'}</div>
 
-  const cme = { ...ccMe, user_id: boot.me.id, lead: boot.me.lead }
-  const allowed = (s) => (s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
-  const sections = SECTIONS.filter(allowed)
-  const s = sections.find((x) => x.id === r.section) || sections[0]
   const roleLabel = me.impersonating ? 'Soporte · solo lectura' : ROLE_LABEL[role] || role
   const go = (id) => (location.hash = `#/${id}`)
   const props = { api, me, readOnly, reloadMe, go }
+  const signOut = async () => {
+    await dialer.quit()
+    await logout()
+  }
   let view
   if (s.id === 'bandeja')
     view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} d={d} reload={reload} readOnly={readOnly} />} />
-  else if (s.id === 'marcador') view = <Marcador api={api} me={cme} readOnly={readOnly} />
-  else if (s.id === 'supervision') view = <Supervision api={api} me={cme} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
+  else if (s.id === 'marcador') view = <Marcador api={api} me={cme} dialer={dialer} readOnly={readOnly} />
+  else if (s.id === 'supervision') view = <Supervision api={api} me={cme} sp={softphone} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
   else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />
   else if (s.id === 'ivr') view = <Ivr key={r.a || 'list'} api={api} ivrId={r.a} readOnly={readOnly} />
@@ -204,7 +217,7 @@ function ContactCenter({ me, logout, reloadMe }) {
           {boot.cc.domain && <div class="small muted mono" style="padding:0 18px;margin-top:-4px">@{boot.cc.domain}</div>}
           <div class="side-acct">
             <ThemeToggle />
-            <UserMenu variant="icon" user={me.user} roleLabel={roleLabel} onLogout={logout} onAccount={() => go('cuenta')} />
+            <UserMenu variant="icon" user={me.user} roleLabel={roleLabel} onLogout={signOut} onAccount={() => go('cuenta')} />
           </div>
           <div class="cc-presence">
             {can(cme, 'workspace') ? <StateSelect api={api} me={cme} reload={() => { loadMe(); loadBoot() }} readOnly={readOnly} /> : role !== 'backoffice' && <Presence api={api} boot={boot} reload={loadBoot} readOnly={readOnly} />}
@@ -235,7 +248,7 @@ function ContactCenter({ me, logout, reloadMe }) {
           </nav>
           <div class="foot">
             <ThemeSwitch />
-            <UserMenu variant="card" user={me.user} roleLabel={roleLabel} onLogout={logout} onAccount={() => go('cuenta')} />
+            <UserMenu variant="card" user={me.user} roleLabel={roleLabel} onLogout={signOut} onAccount={() => go('cuenta')} />
           </div>
         </aside>
         <main class="main" id="main">
@@ -245,6 +258,7 @@ function ContactCenter({ me, logout, reloadMe }) {
               <span class="small muted">{boot.me.name || boot.me.email} · {roleLabel}{cme.campaigns.filter((c) => c.status === 'active').length ? ` · Campañas: ${cme.campaigns.filter((c) => c.status === 'active').map((c) => c.name).join(', ')}` : ''}</span>
             </div>
           )}
+          {s.id !== 'marcador' && <DialerDock dialer={dialer} me={cme} go={go} readOnly={readOnly} />}
           {view}
         </main>
       </div>
