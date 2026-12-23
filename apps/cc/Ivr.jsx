@@ -84,9 +84,16 @@ function Trunk({ tel }) {
         <dd><span class="mono">{tel.inbound_url}</span> <Copy text={tel.inbound_url} /></dd>
         <dt>Cuando termina</dt>
         <dd><span class="mono">{tel.inbound_status_url}</span> <Copy text={tel.inbound_status_url} /></dd>
+        {tel.trial_url && (
+          <>
+            <dt>Número de prueba</dt>
+            <dd><span class="mono">{tel.trial_url}</span> <Copy text={tel.trial_url} /></dd>
+          </>
+        )}
       </dl>
       <ul class="small muted cc-trunk-how">
         <li><b>Número de Twilio:</b> en el número, pega la primera en «A call comes in» y la segunda en «Call status changes», las dos con POST.</li>
+        {tel.trial_url && <li><b>Número de prueba de Twilio (solo en dev):</b> en Try out Voice → Receive a call → Custom, pega la URL «Número de prueba» con POST. Oyes el menú y la cola, y al asesor le aparece la llamada, pero sin audio. Esa URL lleva una clave: no la compartas.</li>}
         <li><b>Otro proveedor SIP o tu servidor Linux (Asterisk, FreeSWITCH):</b> crea un dominio SIP en Twilio con esas mismas URL, autoriza la IP de tu proveedor o servidor y manda ahí las llamadas.</li>
       </ul>
     </div>
@@ -107,7 +114,7 @@ function Calls({ api }) {
           <tbody>
             {data.items.map((c) => (
               <tr key={c.id}>
-                <td><span class="mono">{c.to}</span><div class="small muted">{date(c.created_at)}{c.test ? ' · prueba' : ''}</div></td>
+                <td><span class="mono">{c.to}</span><div class="small muted">{date(c.created_at)}{c.test ? ' · prueba' : c.trial ? ' · número de prueba' : ''}</div></td>
                 <td>{c.ivr_path || '—'}</td>
                 <td>{c.campaign || '—'}</td>
                 <td class="mono">{c.queued_at ? clock((c.bridged_at || c.ended_at || serverNow()) - c.queued_at) : '—'}</td>

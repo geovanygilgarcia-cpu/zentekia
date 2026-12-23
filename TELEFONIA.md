@@ -56,6 +56,7 @@ El resultado depende del último dígito del teléfono:
 | `TELEPHONY_PUBLIC_URL` | variable | URL pública de los webhooks. En dev: `https://dev.zentekia.com`. En producción, si no se pone, se usa `https://chat.zentekia.com` |
 | `TELEPHONY_COUNTRIES` | opcional | Países a los que se puede llamar: prefijos sin `+`, separados por coma (`52,1`). Si no se pone, solo México (`52`). Un contacto de otro país no se marca: queda como excluido |
 | `TWILIO_VOICE` | opcional | Voz de los mensajes (por defecto `Polly.Mia`) |
+| `TELEPHONY_TRIAL_NUMBER` | solo dev | `true` acepta el número de prueba de Twilio con una clave en la URL. Está en `[env.dev.vars]`; **no se pone en producción** |
 | `TELEPHONY_SIMULATED` | opcional | `true` obliga al modo simulado aunque haya credenciales |
 
 En dev, el workflow `deploy-dev.yml` ya las carga si existen estos secretos del repositorio (GitHub → Settings → Secrets and variables → Actions): `DEV_TWILIO_ACCOUNT_SID`, `DEV_TWILIO_AUTH_TOKEN`, `DEV_TWILIO_API_KEY_SID`, `DEV_TWILIO_API_KEY_SECRET`, `DEV_TWILIO_TWIML_APP_SID`, `DEV_TWILIO_CALLER_ID` (o los mismos sin `DEV_`). También pone `TELEPHONY_PUBLIC_URL=https://dev.zentekia.com`.
@@ -119,6 +120,19 @@ En el número (Phone Numbers → Active numbers → Voice), las dos con **POST**
 
 - «A call comes in» → Webhook: `https://dev.zentekia.com/v1/tel/twilio/inbound/<cliente>/<contact center>`
 - «Call status changes»: `https://dev.zentekia.com/v1/tel/twilio/inbound-status` (avisa cuando cuelgan en el menú)
+
+### Número de prueba de Twilio (solo en dev)
+
+La cuenta de prueba usa un número compartido que es de Twilio, no tuyo, así que sus llamadas no pasan la validación de firma. En dev se aceptan con una clave en la URL (una por Contact Center, derivada del Auth Token; cambia si cambias el token):
+
+1. *IVR → Troncal → Número de prueba* → **Copiar**.
+2. En Twilio: *Try out Voice → Receive a call → Custom*, pega la URL con **POST** y guarda.
+3. Llama desde tu número verificado.
+
+- Se oye el menú y la cola, y al asesor le aparece la llamada, **sin audio**: Twilio bloquea el softphone en cuentas de prueba.
+- No avisa si quien llama cuelga: el asesor cierra la llamada con «Colgar», o se abandona al cumplirse la espera máxima.
+- La cuenta de prueba corta la llamada tras 10 pasos (teclas y vueltas de la música).
+- La clave solo sirve para el IVR de ese Contact Center. Los demás webhooks siguen exigiendo la firma.
 
 ### Otra troncal
 

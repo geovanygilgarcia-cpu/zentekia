@@ -239,7 +239,7 @@ export class IvrEngine {
     let c = await this.d.call(call.id)
     if (!c || c.ended_at) return { steps: [], tick: null }
     // Si el cliente sigue oyendo la espera, el asesor no entró (cerró la pestaña, sin internet…): regresa a la cola
-    if (c.status === 'bridged' && (c.bridged_at ?? 0) < Date.now() - (Number(this.d.env.TELEPHONY_JOIN_MS) || AGENT_JOIN_MS)) {
+    if (c.status === 'bridged' && c.provider !== 'trial' && (c.bridged_at ?? 0) < Date.now() - (Number(this.d.env.TELEPHONY_JOIN_MS) || AGENT_JOIN_MS)) {
       await this.d.requeue(c)
       c = (await this.d.call(c.id))!
     }
@@ -249,6 +249,18 @@ export class IvrEngine {
     const steps = [...sayStep(cfg?.queue.message ?? '')]
     if (cfg?.queue.announce_position) steps.push({ do: 'say', text: `Usted es el número ${await this.position(c)} en la fila.` })
     return { steps: [...steps, music], tick: c.campaign_id ? await this.d.ops.campaign(null, c.campaign_id) : null }
+  }
+
+  /** Lo mismo con el número de prueba de Twilio: explica que no hay audio con el asesor, y al cerrarse la llamada cuelga */
+  async trialHold(call: CallRow): Promise<{ steps: VoiceStep[]; tick: CampaignRow | null }> {
+    const c = await this.d.call(call.id)
+    if (!c || c.ended_at) {
+      const cfg = ivrConfig(await this.ivr(c?.ivr_id ?? ''))
+      return { steps: [...sayStep(c?.status === 'abandoned' ? (cfg?.queue.timeout_message ?? '') : 'La llamada terminó. Gracias.'), { do: 'hangup' }], tick: null }
+    }
+    const r = await this.hold(c)
+    const note = c.status === 'bridged' ? sayStep('Un asesor ya tiene su llamada en pantalla. El número de prueba no permite conectar el audio.') : []
+    return { steps: [...note, ...r.steps, { do: 'queue' }], tick: r.tick }
   }
 
   /** Lugar en la cola de su campaña (1 = sigue) */

@@ -79,6 +79,9 @@ export const CALL_LABEL: Record<CallStatus, string> = {
   delivered: 'Mensaje entregado',
 }
 
+/** Llegó por el número de prueba compartido de Twilio (no es de esta cuenta: no se puede controlar por su API) */
+export const isTrial = (c: { provider?: string }) => c.provider === 'trial'
+
 type AutoKey = 'no_answer' | 'busy' | 'machine' | 'failed' | 'abandoned' | 'delivered'
 /** Tipificaciones del sistema cuando la campaña no eligió una de su árbol */
 const SYSTEM_CODES: Record<AutoKey, { code: string; label: string; outcome: 'no_contact' | 'callback' | 'effective' }> = {
@@ -218,7 +221,10 @@ export class Dialer {
   async pace(campaignId: string, cfg: CampaignConfig): Promise<PacingResult> {
     const s = await this.windowStats(campaignId)
     const free = cfg.dialer.mode === 'auto' ? 0 : (await this.freeAgents(campaignId)).length
-    return pacing({ mode: cfg.dialer.mode, freeAgents: free, inFlight: s.inFlight, attempts: s.attempts, humans: s.humans, abandoned: s.abandoned, abandonTarget: cfg.dialer.abandon_target, maxRatio: cfg.dialer.max_ratio, autoLines: cfg.dialer.auto_lines })
+    const p = pacing({ mode: cfg.dialer.mode, freeAgents: free, inFlight: s.inFlight, attempts: s.attempts, humans: s.humans, abandoned: s.abandoned, abandonTarget: cfg.dialer.abandon_target, maxRatio: cfg.dialer.max_ratio, autoLines: cfg.dialer.auto_lines })
+    // Con Twilio y sin número de salida cada intento fallaría y gastaría la lista: no se marca
+    if (p.lines > 0 && this.tel.live && !(cfg.dialer.caller_id || this.env.TWILIO_CALLER_ID)) return { ...p, lines: 0, reason: 'No se marca: falta el número de salida (en la campaña o en TWILIO_CALLER_ID).' }
+    return p
   }
 
   async windowStats(campaignId: string, since = Date.now() - WINDOW_MS) {
@@ -375,7 +381,7 @@ export class Dialer {
       await this.finish(call, 'abandoned', 'abandoned')
       const ivr = call.ivr_id ? await this.q('SELECT config_json FROM cc_ivrs WHERE tenant_id = ? AND id = ?', this.tenantId, call.ivr_id).first<{ config_json: string }>() : null
       const msg = parseJson<{ queue?: { timeout_message?: string } }>(ivr?.config_json, {}).queue?.timeout_message ?? ''
-      if (call.provider_sid) await this.tel.playAndHangup(call.provider_sid, msg).catch(() => null)
+      if (call.provider_sid && !isTrial(call)) await this.tel.playAndHangup(call.provider_sid, msg).catch(() => null)
       return
     }
     if (call.provider_sid) await this.tel.playAndHangup(call.provider_sid, cfg?.dialer.abandon_message ?? '').catch(() => null)
@@ -398,8 +404,9 @@ export class Dialer {
       await this.q('UPDATE cc_dialer_agents SET call_id = NULL WHERE tenant_id = ? AND user_id = ? AND call_id = ?', this.tenantId, userId, call.id).run()
       return false
     }
+    // Número de prueba de Twilio: el asesor ve la llamada, pero Twilio no permite conectar su audio
     try {
-      const leg = await this.tel.connectAgent(call, identityOf(this.tenantId, userId), { record: Boolean(cfg?.dialer.record), recordingCallback: hookUrls(this.env, this.origin, call.id).recording })
+      const leg = isTrial(call) ? { legSid: null } : await this.tel.connectAgent(call, identityOf(this.tenantId, userId), { record: Boolean(cfg?.dialer.record), recordingCallback: hookUrls(this.env, this.origin, call.id).recording })
       await this.q('UPDATE cc_calls SET agent_leg_sid = ? WHERE tenant_id = ? AND id = ?', leg.legSid, this.tenantId, call.id).run()
     } catch (e) {
       console.error(JSON.stringify({ level: 'error', msg: 'connect_agent', error: e instanceof Error ? e.message : String(e) }))
@@ -493,13 +500,14 @@ export class Dialer {
 
   /** El asesor (o supervisión) cuelga */
   async hangupByUser(call: CallRow) {
-    if (call.provider_sid) await this.tel.hangup(call.provider_sid).catch(() => null)
+    if (call.provider_sid && !isTrial(call)) await this.tel.hangup(call.provider_sid).catch(() => null)
     if (call.status === 'bridged' || call.status === 'ivr') return this.finish(call, 'completed', null)
     if (call.kind === 'inbound') await this.q('UPDATE cc_calls SET abandoned = 1 WHERE tenant_id = ? AND id = ?', this.tenantId, call.id).run()
     return this.finish(call, call.status === 'waiting' ? 'abandoned' : 'no_answer', call.kind === 'manual' ? null : call.status === 'waiting' ? 'abandoned' : 'no_answer')
   }
 
   async monitor(call: CallRow, supervisorId: string, mode: MonitorMode) {
+    if (isTrial(call)) throw new DialerError(400, 'trial', 'Las llamadas del número de prueba de Twilio no tienen audio.')
     return this.tel.monitor(call, identityOf(this.tenantId, supervisorId), mode)
   }
 
