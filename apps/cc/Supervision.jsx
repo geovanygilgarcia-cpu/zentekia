@@ -7,6 +7,7 @@
   escuchar / susurrar / intervenir (con Twilio se oyen en el softphone del supervisor; sin Twilio es simulado).
 */
 import { useEffect, useState } from 'preact/hooks'
+import { serverNow } from '../shared/api.js'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { InboxConfig } from '../portal/sections/Bandeja.jsx'
 import { Kpi, Modal, can, clock, pct, stateCls, useTick } from './lib.jsx'
@@ -103,7 +104,7 @@ function Live({ api, me, readOnly }) {
                 <thead><tr><th>Agente</th><th>Estado</th><th>Tiempo</th><th>Qué atiende</th><th>Carga</th>{act && <th>Acciones</th>}</tr></thead>
                 <tbody>
                   {d.agents.map((u) => {
-                    const inState = u.state === 'offline' || !u.since ? null : Date.now() - u.since
+                    const inState = u.state === 'offline' || !u.since ? null : serverNow() - u.since
                     const over = inState != null && u.limit_min && inState > u.limit_min * 60_000
                     return (
                     <tr key={u.id}>
@@ -114,7 +115,7 @@ function Live({ api, me, readOnly }) {
                         {u.conversations.length === 0 ? (u.state === 'available' ? 'Libre · todos los canales' : '—') : (
                           <ul class="cc-convs">
                             {u.conversations.map((c) => (
-                              <li key={c.id}><b>{c.customer}</b><span>{c.channel}</span>{c.campaign && <span>{c.campaign}</span>}{c.since && <span class="mono">{clock(Date.now() - c.since)}</span>}</li>
+                              <li key={c.id}><b>{c.customer}</b><span>{c.channel}</span>{c.campaign && <span>{c.campaign}</span>}{c.since && <span class="mono">{clock(serverNow() - c.since)}</span>}</li>
                             ))}
                           </ul>
                         )}
@@ -152,7 +153,7 @@ function Live({ api, me, readOnly }) {
                     <tr key={q.id || 'g'}>
                       <td>{q.name}</td>
                       <td>{q.waiting}</td>
-                      <td class={'mono' + (q.max_wait_ms > d.goals.sl_sec * 1000 ? ' cc-bad' : '')}>{q.waiting ? clock(q.max_wait_ms + (Date.now() - d.at)) : '—'}</td>
+                      <td class={'mono' + (q.max_wait_ms > d.goals.sl_sec * 1000 ? ' cc-bad' : '')}>{q.waiting ? clock(q.max_wait_ms + (serverNow() - d.at)) : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -328,7 +329,7 @@ function DialerPanel({ api, me, dl, act, reload, readOnly }) {
                     <span class="mono">{x.to}</span>
                     {x.direction === 'in' && <span class="small muted">Entrante{x.ivr_path ? ` · ${x.ivr_path}` : ''}</span>}
                     {x.agent && <span>{x.agent}</span>}
-                    <span class="mono muted">{clock(Date.now() - (x.bridged_at || x.answered_at || x.created_at))}</span>
+                    <span class="mono muted">{clock(serverNow() - (x.bridged_at || x.answered_at || x.created_at))}</span>
                     {act && (
                       <span class="cc-call-act">
                         {x.status === 'bridged' && (

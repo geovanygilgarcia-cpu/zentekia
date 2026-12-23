@@ -6,7 +6,7 @@
   Exporta a Excel, CSV o PDF (impresión) y programa envíos por correo (diario, semanal o mensual).
 */
 import { useEffect, useState } from 'preact/hooks'
-import { date } from '../shared/api.js'
+import { date, serverNow } from '../shared/api.js'
 import { Field, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { BarChart, Funnel, Kpi, Modal, clock, dayStart, hms, isoDay, pct } from './lib.jsx'
 
@@ -14,11 +14,11 @@ const PRESETS = { today: 'Hoy', yesterday: 'Ayer', d7: '7 días', d30: '30 días
 const OUTCOME = { effective: 'Efectivo', no_contact: 'No contacto', callback: 'Volver a llamar', other: 'Otro' }
 
 function range(preset, from, to) {
-  const t0 = dayStart(isoDay(Date.now()))
-  if (preset === 'today') return [t0, Date.now()]
+  const t0 = dayStart(isoDay(serverNow()))
+  if (preset === 'today') return [t0, serverNow()]
   if (preset === 'yesterday') return [t0 - 86_400_000, t0]
-  if (preset === 'd7') return [t0 - 6 * 86_400_000, Date.now()]
-  if (preset === 'd30') return [t0 - 29 * 86_400_000, Date.now()]
+  if (preset === 'd7') return [t0 - 6 * 86_400_000, serverNow()]
+  if (preset === 'd30') return [t0 - 29 * 86_400_000, serverNow()]
   return [dayStart(from), dayStart(to) + 86_400_000]
 }
 
@@ -28,8 +28,8 @@ export default function Reportes({ api, me }) {
   const [channel, setChannel] = useState('')
   const [iv, setIv] = useState(30)
   const [preset, setPreset] = useState('today')
-  const [from, setFrom] = useState(isoDay(Date.now() - 6 * 86_400_000))
-  const [to, setTo] = useState(isoDay(Date.now()))
+  const [from, setFrom] = useState(isoDay(serverNow() - 6 * 86_400_000))
+  const [to, setTo] = useState(isoDay(serverNow()))
   const [d, setD] = useState(null)
   const [err, setErr] = useState(null)
   const [sched, setSched] = useState(false)

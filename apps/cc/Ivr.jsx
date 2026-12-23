@@ -6,7 +6,7 @@
     #/ivr/<id>     editor y prueba
 */
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { date } from '../shared/api.js'
+import { date, serverNow } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
@@ -110,7 +110,7 @@ function Calls({ api }) {
                 <td><span class="mono">{c.to}</span><div class="small muted">{date(c.created_at)}{c.test ? ' · prueba' : ''}</div></td>
                 <td>{c.ivr_path || '—'}</td>
                 <td>{c.campaign || '—'}</td>
-                <td class="mono">{c.queued_at ? clock((c.bridged_at || c.ended_at || Date.now()) - c.queued_at) : '—'}</td>
+                <td class="mono">{c.queued_at ? clock((c.bridged_at || c.ended_at || serverNow()) - c.queued_at) : '—'}</td>
                 <td>{c.agent || '—'}</td>
                 <td><span class={'cc-pill ' + callCls(c)}>{c.label}</span></td>
               </tr>

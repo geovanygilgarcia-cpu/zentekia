@@ -1,6 +1,7 @@
 /* Piezas compartidas del Contact Center: estados del agente, KPIs, tiempos, modales y gráficas simples */
 import { createContext } from 'preact'
 import { useContext, useEffect, useState } from 'preact/hooks'
+import { serverNow } from '../shared/api.js'
 import { useAction } from '../portal/sections/common.jsx'
 
 /** Datos de la persona en este Contact Center (permisos, estado, campañas): cc/me */
@@ -40,11 +41,11 @@ export function useTick(ms = 1000) {
 export function StateSelect({ api, me, reload, readOnly }) {
   const [busy, run] = useAction()
   useTick(1000)
-  const left = me.wrap_until ? me.wrap_until - Date.now() : null
+  const left = me.wrap_until ? me.wrap_until - serverNow() : null
   // Al terminar la postllamada se vuelve a «Disponible» (el servidor también lo hace en el siguiente reparto)
   useEffect(() => {
     if (me.state !== 'wrap' || !me.wrap_until) return
-    const t = setTimeout(() => api.put('cc/state', { state: 'available' }).catch(() => {}).finally(reload), Math.max(0, me.wrap_until - Date.now()) + 300)
+    const t = setTimeout(() => api.put('cc/state', { state: 'available' }).catch(() => {}).finally(reload), Math.max(0, me.wrap_until - serverNow()) + 300)
     return () => clearTimeout(t)
   }, [me.state, me.wrap_until])
   if (!can(me, 'workspace')) return null
