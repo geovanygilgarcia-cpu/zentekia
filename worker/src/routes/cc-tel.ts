@@ -21,10 +21,9 @@ import { fail, json, readJson } from '../lib/http'
 import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import type { Perm } from '../lib/cc-perms'
-import { AGENT_STALE_MS, CALL_LABEL, isTrial, dayStartIn, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
+import { AGENT_STALE_MS, CALL_LABEL, dayStartIn, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
 import { stateOf } from '../inbox/cc-runtime'
 import { identityOf, telephonyStatus } from '../telephony/provider'
-import { TRIAL_PATH, trialKey } from '../telephony/twilio'
 import { WARMUP } from '../telephony/pacing'
 
 export interface TelCtx {
@@ -36,6 +35,8 @@ export interface TelCtx {
   cc: ContactCenterRow
   perms: Set<Perm>
   need: (p: Perm) => void
+  /** Propietario o administrador (o soporte): los roles personalizados no cuentan */
+  isAdmin: boolean
   /** guard sin permiso específico (sesión válida) */
   check: () => void
   campaignOr404: (id: string) => Promise<CampaignRow>
@@ -53,7 +54,8 @@ export const publicCall = (c: CallRow) => ({
   to: c.to_num,
   did: c.did,
   ivr_path: c.ivr_path,
-  trial: isTrial(c),
+  // Históricas: entraron en dev por el número de prueba de Twilio, que ya no se acepta
+  trial: c.provider === 'trial',
   queued_at: c.queued_at,
   status: c.status,
   label: CALL_LABEL[c.status] ?? c.status,
@@ -96,10 +98,9 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
   if (sub === 'tel/status' && m === 'GET') {
     x.check()
     const d = dialer()
-    const trial = x.perms.has('flows.manage') ? await trialKey(env, tenant.id, cc.id) : null
     const identity = identityOf(tenant.id, me.id)
-    const hooks = x.perms.has('dialer.manage') || x.perms.has('flows.manage') ? { inbound_url: `${publicBase(env, url.origin)}/v1/tel/twilio/inbound/${tenant.id}/${cc.id}`, inbound_status_url: `${publicBase(env, url.origin)}/v1/tel/twilio/inbound-status`, client_url: `${publicBase(env, url.origin)}/v1/tel/twilio/client` } : {}
-    return json({ ...telephonyStatus(env), ...hooks, ...(trial ? { trial_url: `${publicBase(env, url.origin)}${TRIAL_PATH}${trial}/inbound/${tenant.id}/${cc.id}` } : {}), identity, token: x.perms.has('workspace') || x.perms.has('supervision.act') ? await d.tel.agentToken(identity) : null })
+    const hooks = x.isAdmin ? { inbound_url: `${publicBase(env, url.origin)}/v1/tel/twilio/inbound/${tenant.id}/${cc.id}`, inbound_status_url: `${publicBase(env, url.origin)}/v1/tel/twilio/inbound-status`, client_url: `${publicBase(env, url.origin)}/v1/tel/twilio/client` } : {}
+    return json({ ...telephonyStatus(env), ...hooks, identity, token: x.perms.has('workspace') || x.perms.has('supervision.act') ? await d.tel.agentToken(identity) : null })
   }
 
   if ((sub === 'dialer/join' || sub === 'dialer/leave') && m === 'POST') {

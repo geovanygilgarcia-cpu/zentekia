@@ -12,10 +12,6 @@
     POST /v1/tel/twilio/hold/:callId            qué se oye en la cola de espera
     POST /v1/tel/twilio/conf/:callId            alguien salió de la sala o se cerró
 
-  Número de prueba de Twilio («Try out Voice», solo dev: TELEPHONY_TRIAL_NUMBER). Es compartido y no firma con el token
-  de la cuenta: se admite con la clave de la URL, y solo para el IVR.
-    POST /v1/tel/twilio/prueba/:clave/{inbound/:tenantId/:ccId | ivr/:callId | hold/:callId}
-
   Lo pesado (conectar al asesor, abandonar, siguiente ciclo) corre después de contestar (ctx.waitUntil) para que
   Twilio reciba su TwiML de inmediato.
 */
@@ -24,14 +20,13 @@ import { json } from '../lib/http'
 import { campaignConfig } from '../lib/cc-campaign'
 import { CcOpsRepo } from '../db/cc-ops-repo'
 import { Dialer, publicBase, type CallRow } from '../telephony/dialer'
-import { roomOf, TRIAL_PATH, validTrialKey, validTwilioSignature } from '../telephony/twilio'
+import { validTwilioSignature, roomOf } from '../telephony/twilio'
 import { IvrEngine, partyNumber } from '../telephony/ivr'
-import { emptyResponse, holdLoop, messageAndHangup, renderSteps, renderTrial, sayOnly, waitInConference } from '../telephony/twiml'
+import { emptyResponse, holdLoop, messageAndHangup, renderSteps, sayOnly, waitInConference } from '../telephony/twiml'
 
 const xml = (body: string, status = 200) => new Response(body, { status, headers: { 'Content-Type': 'text/xml; charset=utf-8', 'Cache-Control': 'no-store' } })
 
 export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx: ExecutionContext, path: string): Promise<Response> {
-  if (path.startsWith(TRIAL_PATH)) return trialWebhook(env, request, url, ctx, path.slice(TRIAL_PATH.length))
   if (request.method !== 'POST') return json({ error: { code: 'method', message: 'Solo POST.' } }, 405)
   if (!env.TWILIO_AUTH_TOKEN) return json({ error: { code: 'not_configured', message: 'La telefonía no está configurada.' } }, 503)
   const text = await request.text()
@@ -116,44 +111,6 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
     }
   }
   return json({ ok: true })
-}
-
-/** Llamadas del número de prueba de Twilio: el mismo IVR y la misma cola, sin audio con el asesor */
-async function trialWebhook(env: Env, request: Request, url: URL, ctx: ExecutionContext, rest: string): Promise<Response> {
-  const denied = () => json({ error: { code: 'key', message: 'Clave inválida.' } }, 403)
-  const m = rest.match(/^([0-9a-f]{40})\/(?:(inbound)\/([0-9a-f-]{36})\/([0-9a-f-]{36})|(ivr|hold)\/([0-9a-f-]{36}))$/)
-  if (!m) return denied()
-  if (request.method !== 'POST') return json({ error: { code: 'method', message: 'Solo POST.' } }, 405)
-  const text = await request.text()
-  if (text.length > 20_000) return json({ error: { code: 'too_large', message: 'Demasiado grande.' } }, 413)
-  const params = Object.fromEntries(new URLSearchParams(text))
-  const base = `${publicBase(env, url.origin)}${TRIAL_PATH}${m[1]}`
-  const urls = (id: string) => ({ key: `${base}/ivr/${id}`, hold: `${base}/hold/${id}`, voice: env.TWILIO_VOICE })
-
-  if (m[2]) {
-    const [tenantId, ccId] = [m[3]!, m[4]!]
-    if (!(await validTrialKey(env, tenantId, ccId, m[1]!))) return denied()
-    const cc = await env.DB.prepare("SELECT id FROM contact_centers WHERE tenant_id = ? AND id = ? AND status = 'active'").bind(tenantId, ccId).first()
-    const engine = new IvrEngine(new Dialer(env, tenantId, url.origin))
-    const did = partyNumber(params.To)
-    const ivr = cc ? await engine.forNumber(ccId, did) : null
-    if (!ivr) return xml(sayOnly('No hay un IVR activo que atienda este número.', env.TWILIO_VOICE))
-    const r = await engine.start({ ivr, provider: 'trial', sid: params.CallSid ?? null, from: partyNumber(params.From), did, callerId: null })
-    return xml(renderTrial(r.steps, urls(r.call.id)))
-  }
-
-  const call = await env.DB.prepare("SELECT * FROM cc_calls WHERE id = ? AND provider = 'trial'").bind(m[6]!).first<CallRow>()
-  if (!call || !(await validTrialKey(env, call.tenant_id, call.cc_id, m[1]!))) return denied()
-  const d = new Dialer(env, call.tenant_id, url.origin)
-  const engine = new IvrEngine(d)
-  if (m[5] === 'ivr') {
-    const r = await engine.key(call, params.Digits || null)
-    if (r.queued) ctx.waitUntil(d.matchWaiting(r.queued, campaignConfig(r.queued)).catch((e) => console.error('tel_webhook', e)))
-    return xml(renderTrial(r.steps, urls(call.id)))
-  }
-  const r = await engine.trialHold(call)
-  if (r.tick) ctx.waitUntil(d.matchWaiting(r.tick, campaignConfig(r.tick)).catch((e) => console.error('tel_webhook', e)))
-  return xml(renderTrial(r.steps, urls(call.id)))
 }
 
 /** URLs de los webhooks del IVR para una llamada */
