@@ -3,6 +3,8 @@
   Voz por defecto: Polly en español de México; se cambia con TWILIO_VOICE.
 */
 
+import type { VoiceStep } from './ivr'
+
 export const esc = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!)
 
 const DEFAULT_VOICE = 'Polly.Mia'
@@ -29,5 +31,33 @@ export function pauseAndRedirect(sec: number, url: string) {
 
 /** Llamada entrante sin asesor libre / fuera de horario */
 export const sayOnly = (text: string, voice?: string) => messageAndHangup(text, voice)
+
+const play = (url: string) => `<Play>${esc(url)}</Play>`
+
+/** Pasos del IVR → TwiML. key: a dónde manda la tecla · hold: qué se oye en la cola · conf: avisos de la sala */
+export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; hold: string; conf: string; voice?: string }) {
+  const one = (s: VoiceStep): string => {
+    switch (s.do) {
+      case 'say':
+        return say(s.text, o.voice)
+      case 'play':
+        return play(s.url)
+      case 'gather':
+        // actionOnEmptyResult: si no marca nada también avisa (Digits vacío). «#» termina la captura salvo que sea una opción
+        return `<Gather input="dtmf" numDigits="1" timeout="${s.timeout_sec}"${s.hash ? ' finishOnKey=""' : ''} action="${esc(o.key)}" method="POST" actionOnEmptyResult="true">${s.prompt.map(one).join('')}</Gather>`
+      case 'queue':
+        return `<Dial><Conference beep="false" startConferenceOnEnter="false" endConferenceOnExit="true" waitUrl="${esc(o.hold)}" waitMethod="POST" statusCallback="${esc(o.conf)}" statusCallbackMethod="POST" statusCallbackEvent="end leave">${esc(o.room)}</Conference></Dial>`
+      case 'hangup':
+        return '<Hangup/>'
+    }
+  }
+  return doc(steps.map(one).join(''))
+}
+
+/** Espera en la cola: mensaje y música, y al terminar vuelve a preguntar (waitUrl solo admite Say, Play, Pause y Redirect) */
+export function holdLoop(steps: Array<{ do: 'say'; text: string } | { do: 'play'; url: string }>, again: string, voice?: string) {
+  if (!steps.length) return doc('<Pause length="5"/>')
+  return doc(`${steps.map((s) => (s.do === 'say' ? say(s.text, voice) : play(s.url))).join('')}<Redirect method="POST">${esc(again)}</Redirect>`)
+}
 
 export const emptyResponse = () => doc('')

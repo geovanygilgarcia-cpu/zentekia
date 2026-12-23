@@ -1,0 +1,152 @@
+/*
+  API del IVR de entrada (v16) · /v1/cc/...   (la llama routes/cc-ops.ts; permiso «Editar flujos»)
+
+    GET    ivrs                        lista, campañas para los destinos y URL de la troncal
+    POST   ivrs                        { name }  nace en pausa con un menú de ejemplo
+    GET    ivrs/:id · PUT · DELETE     { name, status, config }  activo = atiende llamadas en cuanto se guarda
+    GET    ivr-calls                   bitácora de entrantes (menú elegido, espera, asesor)
+  Prueba sin teléfono (mismo motor que las llamadas reales; ver telephony/ivr.ts)
+    POST   ivrs/:id/test               { from?, did? }
+    POST   ivr-test/:callId/key        { digit }  null = no marcó nada
+    GET    ivr-test/:callId            en qué va; mientras espera, corre la cola
+    POST   ivr-test/:callId/hangup
+  Con la telefonía simulada la prueba entra a la cola y le llega a un asesor conectado. Con Twilio conectado llega
+  hasta la campaña y ahí termina (no hay audio que conectar).
+*/
+import { z } from 'zod'
+import { fail, json, readJson } from '../lib/http'
+import { match } from '../lib/router'
+import { campaignConfig } from '../lib/cc-campaign'
+import { Dialer, type CallRow } from '../telephony/dialer'
+import { phoneKey } from '../db/cc-ops-repo'
+import { checkIvr, IvrEngine, ivrConfig, ivrConfigSchema, partyNumber, sampleIvr, type IvrResult, type IvrRow } from '../telephony/ivr'
+import { publicCall, type TelCtx } from './cc-tel'
+
+const MAX_IVRS = 20
+
+export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | null> {
+  if (!/^(ivrs|ivr-calls|ivr-test)(\/|$)/.test(sub)) return null
+  const { env, request, url, tenant, cc } = x
+  const m = request.method
+  const d = new Dialer(env, tenant.id, url.origin)
+  const q = (sql: string, ...v: unknown[]) => env.DB.prepare(sql).bind(...v)
+  const list = () => q('SELECT * FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? ORDER BY created_at', tenant.id, cc.id).all<IvrRow>().then((r) => r.results)
+  const ivrOr404 = async (id: string) => (await q('SELECT * FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? AND id = ?', tenant.id, cc.id, id).first<IvrRow>()) ?? fail(404, 'not_found', 'IVR no encontrado.')
+  const campaigns = async () => (await d.ops.campaigns(cc.id)).filter((c) => c.status !== 'archived')
+  let p: Record<string, string> | null
+
+  if (sub === 'ivrs' && m === 'GET') {
+    x.need('flows.manage')
+    const [rows, camps] = await Promise.all([list(), campaigns()])
+    return json({
+      items: rows.map((r) => {
+        const c = ivrConfig(r)
+        return { id: r.id, name: r.name, status: r.status, numbers: c?.numbers ?? [], menus: c?.menus.length ?? 0, updated_at: r.updated_at }
+      }),
+      campaigns: camps.map((c) => ({ id: c.id, name: c.name, status: c.status })),
+    })
+  }
+  if (sub === 'ivrs' && m === 'POST') {
+    x.need('flows.manage')
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80) }))
+    if ((await list()).length >= MAX_IVRS) fail(400, 'limit', `Máximo ${MAX_IVRS} IVR por Contact Center.`)
+    const id = crypto.randomUUID()
+    const t = Date.now()
+    const cfg = sampleIvr(tenant.name, (await campaigns()).filter((c) => c.status === 'active'))
+    await q("INSERT INTO cc_ivrs (id, tenant_id, cc_id, name, status, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'paused', ?, ?, ?)", id, tenant.id, cc.id, b.name, JSON.stringify(cfg), t, t).run()
+    await x.audit('cc.ivr_created', { ivr_id: id })
+    return json({ id })
+  }
+  if ((p = match('ivrs/:id', sub))) {
+    x.need('flows.manage')
+    const r = await ivrOr404(p.id!)
+    if (m === 'GET') return json({ id: r.id, name: r.name, status: r.status, config: ivrConfig(r) ?? sampleIvr(tenant.name, []), campaigns: (await campaigns()).map((c) => ({ id: c.id, name: c.name, status: c.status })) })
+    if (m === 'PUT') {
+      const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80), status: z.enum(['active', 'paused']), config: ivrConfigSchema }))
+      const problem = checkIvr(b.config, new Set((await campaigns()).map((c) => c.id)))
+      // En pausa se puede guardar a medias; activo contesta llamadas reales, así que debe estar completo
+      if (b.status === 'active') {
+        if (problem) fail(400, 'config', problem)
+        for (const o of (await list()).filter((i) => i.id !== r.id && i.status === 'active')) {
+          const c = ivrConfig(o)
+          if (!c) continue
+          if (!c.numbers.length && !b.config.numbers.length) fail(400, 'default', `«${o.name}» ya atiende todos los números. Ponle números a uno de los dos.`)
+          const dup = b.config.numbers.find((n) => c.numbers.some((k) => phoneKey(k) === phoneKey(n)))
+          if (dup) fail(400, 'number', `El número ${dup} ya lo atiende «${o.name}».`)
+        }
+      }
+      await q('UPDATE cc_ivrs SET name = ?, status = ?, config_json = ?, updated_at = ? WHERE tenant_id = ? AND id = ?', b.name, b.status, JSON.stringify(b.config), Date.now(), tenant.id, r.id).run()
+      await x.audit('cc.ivr_saved', { ivr_id: r.id, status: b.status })
+      return json({ ok: true, problem })
+    }
+    if (m === 'DELETE') {
+      if (r.status === 'active') fail(400, 'active', 'Pausa el IVR antes de borrarlo.')
+      await q('DELETE FROM cc_ivrs WHERE tenant_id = ? AND id = ?', tenant.id, r.id).run()
+      await x.audit('cc.ivr_deleted', { ivr_id: r.id })
+      return json({ ok: true })
+    }
+    return null
+  }
+
+  if (sub === 'ivr-calls' && m === 'GET') {
+    x.need('flows.manage')
+    const rows = await q(
+      `SELECT k.*, c.name AS campaign, COALESCE(u.name, u.email) AS agent, i.name AS ivr FROM cc_calls k
+         LEFT JOIN cc_campaigns c ON c.tenant_id = k.tenant_id AND c.id = k.campaign_id
+         LEFT JOIN users u ON u.tenant_id = k.tenant_id AND u.id = k.agent_user_id
+         LEFT JOIN cc_ivrs i ON i.tenant_id = k.tenant_id AND i.id = k.ivr_id
+       WHERE k.tenant_id = ? AND k.cc_id = ? AND k.direction = 'in' ORDER BY k.created_at DESC LIMIT 50`,
+      tenant.id, cc.id,
+    ).all<CallRow & { campaign: string | null; agent: string | null; ivr: string | null }>()
+    return json({ items: rows.results.map((r) => ({ ...publicCall(r), campaign: r.campaign, agent: r.agent, ivr: r.ivr, test: r.provider === 'simulated' })) })
+  }
+
+  /* ---------- prueba sin teléfono ---------- */
+  const engine = new IvrEngine(d, { dry: d.tel.live })
+  const testCall = async (id: string) => {
+    const c = await d.call(id)
+    if (!c || c.cc_id !== cc.id || c.direction !== 'in' || c.provider !== 'simulated') fail(404, 'not_found', 'Prueba no encontrada.')
+    return c!
+  }
+  const state = async (id: string, r: Pick<IvrResult, 'steps'>) => {
+    const c = (await d.call(id))!
+    const [camp, agent] = await Promise.all([
+      c.campaign_id ? d.ops.campaign(cc.id, c.campaign_id) : null,
+      c.agent_user_id ? q('SELECT COALESCE(name, email) AS n FROM users WHERE tenant_id = ? AND id = ?', tenant.id, c.agent_user_id).first<{ n: string }>() : null,
+    ])
+    return json({ call: publicCall(c), steps: r.steps, campaign: camp?.name ?? null, agent: agent?.n ?? null, position: c.status === 'waiting' ? await engine.position(c) : null, dry: d.tel.live })
+  }
+  if ((p = match('ivrs/:id/test', sub)) && m === 'POST') {
+    x.need('flows.manage')
+    const r = await ivrOr404(p.id!)
+    const cfg = ivrConfig(r)
+    const problem = cfg ? checkIvr(cfg, new Set((await campaigns()).map((c) => c.id))) : 'La configuración no es válida.'
+    if (problem) fail(400, 'config', problem)
+    const b = await readJson(request, z.object({ from: z.string().trim().max(40).default('') }))
+    const o = await engine.start({ ivr: r, provider: 'simulated', sid: null, from: partyNumber(b.from), did: cfg!.numbers[0] ?? null, callerId: null })
+    return state(o.call.id, o)
+  }
+  if ((p = match('ivr-test/:id/key', sub)) && m === 'POST') {
+    x.need('flows.manage')
+    const c = await testCall(p.id!)
+    const b = await readJson(request, z.object({ digit: z.string().regex(/^[0-9*#]$/).nullable() }))
+    if (c.status !== 'ivr') fail(400, 'not_menu', 'La llamada ya no está en el menú.')
+    const r = await engine.key(c, b.digit)
+    if (r.queued) await d.matchWaiting(r.queued, campaignConfig(r.queued))
+    return state(c.id, r)
+  }
+  if ((p = match('ivr-test/:id/hangup', sub)) && m === 'POST') {
+    x.need('flows.manage')
+    const c = await testCall(p.id!)
+    if (!c.ended_at) await d.onEnded(c, 'completed', null)
+    return state(c.id, { steps: [] })
+  }
+  if ((p = match('ivr-test/:id', sub)) && m === 'GET') {
+    x.need('flows.manage')
+    const c = await testCall(p.id!)
+    const camp = c.status === 'waiting' && c.campaign_id ? await d.ops.campaign(cc.id, c.campaign_id) : null
+    if (camp) await d.matchWaiting(camp, campaignConfig(camp))
+    return state(c.id, { steps: [] })
+  }
+  return null
+}

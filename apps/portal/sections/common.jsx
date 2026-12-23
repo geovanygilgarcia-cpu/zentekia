@@ -18,6 +18,7 @@ const EYEBROW = {
   Canales: 'Contact Center · Entradas',
   Campañas: 'Contact Center · Operación',
   Flujos: 'Contact Center · Automatización',
+  IVR: 'Contact Center · Entrantes',
   'Plantillas de WhatsApp': 'Contact Center · HSM',
   Backoffice: 'Contact Center · Casos',
   Calidad: 'Contact Center · Evaluación',

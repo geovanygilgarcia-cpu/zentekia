@@ -539,7 +539,7 @@ function TabDialer({ api, c, cfg, up, ro, me, reload }) {
       <div class="col-side">
         <div class="card">
           <div class="card-title">Marcador</div>
-          {[['preview', 'Vista previa', 'El asesor ve el contacto y llama con un clic cuando quiere.'], ['progressive', 'Progresivo', 'Una llamada por asesor libre: nunca hay abandono.'], ['predictive', 'Predictivo', 'Marca varias por asesor libre según la contestación y frena si el abandono pasa la meta.'], ['auto', 'Automático (mensaje)', 'Sin asesores: quien contesta escucha un mensaje.']].map(([k, t, s]) => (
+          {[['preview', 'Vista previa', 'El asesor ve el contacto y llama con un clic cuando quiere.'], ['progressive', 'Progresivo', 'Una llamada por asesor libre: nunca hay abandono.'], ['predictive', 'Predictivo', 'Marca varias por asesor libre según la contestación y frena si el abandono pasa la meta.'], ['auto', 'Automático (mensaje)', 'Sin asesores: quien contesta escucha un mensaje.'], ['inbound', 'Solo entrantes', 'No marca: los asesores se conectan y reciben las llamadas que manda el IVR.']].map(([k, t, s]) => (
             <label key={k} class="check cc-check">
               <input type="radio" name="dialer" checked={d.mode === k} disabled={ro} onChange={() => set({ mode: k })} />
               <span><b>{t}</b><div class="small muted">{s}</div></span>

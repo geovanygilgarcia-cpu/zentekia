@@ -8,6 +8,9 @@
                número (ver simulated.ts). Sirve para probar todo el Contact Center en dev sin gastar minutos.
 
   TELEPHONY_SIMULATED = "true" obliga al simulado aunque haya credenciales (pruebas).
+
+  El IVR de entrada tampoco depende de Twilio: ivr.ts devuelve pasos neutros y cada proveedor los traduce (en Twilio,
+  twiml.ts). Un proveedor nuevo implementa TelephonyProvider + sus webhooks; ver TELEFONIA.md, «Otra troncal».
 */
 import type { Env } from '../env'
 import { TwilioProvider, twilioReady } from './twilio'

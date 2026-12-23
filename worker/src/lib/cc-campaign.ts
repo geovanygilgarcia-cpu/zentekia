@@ -85,7 +85,7 @@ export const campaignConfigSchema = z.object({
     .default({}),
   dialer: z
     .object({
-      mode: z.enum(['preview', 'progressive', 'predictive', 'auto']).default('progressive'),
+      mode: z.enum(['preview', 'progressive', 'predictive', 'auto', 'inbound']).default('progressive'),
       channel: z.enum(['phone', 'whatsapp']).default('phone'),
       abandon_target: z.number().min(0).max(100).default(3),
       retries: z.number().int().min(1).max(20).default(4),
@@ -205,7 +205,7 @@ export function aiCapable(tenant: Pick<TenantRow, 'products_json'>, cc: Pick<Con
 /* ---------- horario ---------- */
 const dayIdx: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
 /** ¿Está abierta la campaña en este momento? Sin días configurados = siempre abierta. */
-export function inSchedule(cfg: CampaignConfig, at = Date.now()): boolean {
+export function inSchedule(cfg: { schedule: Pick<CampaignConfig['schedule'], 'tz' | 'days'> }, at = Date.now()): boolean {
   if (!cfg.schedule.days.length) return true
   const p = Object.fromEntries(
     new Intl.DateTimeFormat('en-US', { timeZone: cfg.schedule.tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })

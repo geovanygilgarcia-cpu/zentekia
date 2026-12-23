@@ -34,4 +34,5 @@ WA_YCLOUD_BASE = "http://127.0.0.1:8799/yc"
 # Telefonía simulada y rápida; el token solo sirve para firmar los webhooks de prueba de Twilio
 TELEPHONY_SIMULATED = "true"
 TELEPHONY_SIM_RING_MS = "300"
+TELEPHONY_JOIN_MS = "1500"
 TWILIO_AUTH_TOKEN = "tw_test_token"

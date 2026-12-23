@@ -1771,3 +1771,240 @@ test('contact center v15: marcador predictivo simulado, entrega al asesor, aband
   await ag1.put(`${pd}/v1/cc/state`, { state: 'offline' })
   await ag2.put(`${pd}/v1/cc/state`, { state: 'offline' })
 })
+
+test('ivr v16: números de la troncal, elección de IVR, revisión de la configuración y TwiML (unidad)', async () => {
+  const { build } = await import('esbuild')
+  const { fileURLToPath } = await import('node:url')
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const r = await build({
+    stdin: { contents: "export { checkIvr, ivrConfigSchema, partyNumber, pickIvr, sampleIvr } from './worker/src/telephony/ivr.ts'; export { renderSteps, holdLoop } from './worker/src/telephony/twiml.ts'", resolveDir: root, loader: 'ts' },
+    bundle: true, format: 'esm', platform: 'neutral', mainFields: ['module', 'main'], external: ['cloudflare:workers'], write: false, logLevel: 'silent',
+  })
+  const m = await import(`data:text/javascript;base64,${Buffer.from(r.outputFiles[0].text.replace(/import .* from "cloudflare:workers";?/g, 'class DurableObject {}')).toString('base64')}`)
+  // Número normal, URI SIP de otro proveedor o de un Asterisk, extensión y privados
+  assert.equal(m.partyNumber('+525512345678'), '+525512345678')
+  assert.equal(m.partyNumber('sip:5512345678@mi-troncal.sip.twilio.com'), '+525512345678')
+  assert.equal(m.partyNumber('sip:%2B525512345678@10.0.0.1:5060;transport=udp'), '+525512345678')
+  assert.equal(m.partyNumber('sip:101@pbx.local'), '101')
+  for (const x of ['anonymous', '+266696687', 'sip:anonymous@anonymous.invalid', '', undefined]) assert.equal(m.partyNumber(x), null)
+
+  const cfg = m.sampleIvr('Acme', [{ id: 'c1', name: 'Ventas' }, { id: 'c2', name: 'Soporte' }])
+  assert.equal(m.checkIvr(cfg, new Set(['c1', 'c2'])), null)
+  assert.match(m.checkIvr(cfg, new Set(['c1'])), /tecla 2 \(Soporte\): elige una campaña/)
+  const withMenu = (opts) => ({ ...cfg, menus: [{ ...cfg.menus[0], options: opts }] })
+  const ok = cfg.menus[0].options[0]
+  assert.match(m.checkIvr(withMenu([ok, ok]), new Set(['c1', 'c2'])), /tecla 1 está repetida/)
+  assert.match(m.checkIvr(withMenu([]), new Set(['c1'])), /no tiene opciones/)
+  assert.match(m.checkIvr({ ...cfg, on_fail: { type: 'menu', menu_id: 'principal' } }, new Set(['c1', 'c2'])), /dando vueltas/)
+
+  const row = (id, numbers) => ({ id, config_json: JSON.stringify({ ...cfg, numbers }) })
+  const rows = [row('todos', []), row('propio', ['+525500000001'])]
+  assert.equal(m.pickIvr(rows, '+525500000001').id, 'propio')
+  assert.equal(m.pickIvr(rows, '+525500000009').id, 'todos')
+  assert.equal(m.pickIvr([rows[1]], '+525500000009'), null)
+
+  const u = { room: 'cc-1', key: 'https://x/ivr/1', hold: 'https://x/hold/1', conf: 'https://x/conf/1' }
+  const g = m.renderSteps([{ do: 'say', text: 'Hola & bienvenido' }, { do: 'gather', prompt: [{ do: 'play', url: 'https://x/a.mp3?a=1&b=2' }], timeout_sec: 6, hash: false }], u)
+  assert.match(g, /Hola &amp; bienvenido<\/Say><Gather input="dtmf" numDigits="1" timeout="6" action="https:\/\/x\/ivr\/1" method="POST" actionOnEmptyResult="true"><Play>https:\/\/x\/a\.mp3\?a=1&amp;b=2<\/Play><\/Gather>/)
+  assert.match(m.renderSteps([{ do: 'gather', prompt: [], timeout_sec: 6, hash: true }], u), /finishOnKey=""/, 'con «#» como opción no debe terminar la captura')
+  assert.match(m.holdLoop([{ do: 'play', url: 'https://x/m.mp3' }], u.hold), /<Play>https:\/\/x\/m\.mp3<\/Play><Redirect method="POST">https:\/\/x\/hold\/1<\/Redirect>/)
+})
+
+test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola, asesor, horario, abandono y webhooks firmados)', async () => {
+  const slug = `ivr-${run}`
+  const pd = `/p/${slug}`
+  const ccName = `ivr-${run}`
+  const t = await admin.post('/admin/v1/tenants', { name: 'Línea', slug, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: 'ClaveDuenoIvr1', products: { va: false, cc: true, cc_seats: 4, cc_name: ccName } })
+  assert.equal(t.status, 200, t.text)
+  const login = async (u, pw) => {
+    const br = new Browser()
+    const r = await br.post(`${pd}/v1/auth/login`, { email: u, password: pw })
+    assert.equal(r.status, 200, `${u}: ${r.text}`)
+    br.csrf = r.json.csrf
+    return br
+  }
+  const own = await login(`dueno@${ccName}`, 'ClaveDuenoIvr1')
+  const bulk = await own.post(`${pd}/v1/cc/users/bulk`, { rows: [{ username: 'ag1', name: 'Ana', role: 'agent' }, { username: 'ag2', name: 'Luis', role: 'agent' }] })
+  const pw = Object.fromEntries(bulk.json.created.map((c) => [c.login.split('@')[0], c.password]))
+  const ag1 = await login(`ag1@${ccName}`, pw.ag1)
+  const ag2 = await login(`ag2@${ccName}`, pw.ag2)
+
+  // Dos campañas de solo entrantes y una cerrada por horario
+  const campaign = async (name, patch = {}) => {
+    const id = (await own.post(`${pd}/v1/cc/campaigns`, { name })).json.id
+    const c = (await own.get(`${pd}/v1/cc/campaigns/${id}`)).json.config
+    const put = await own.put(`${pd}/v1/cc/campaigns/${id}`, { config: { ...c, voice: true, wrap_sec: 0, schedule: { ...c.schedule, days: [] }, dialer: { ...c.dialer, mode: 'inbound' }, ...patch } })
+    assert.equal(put.status, 200, put.text)
+    assert.equal((await own.post(`${pd}/v1/cc/campaigns/${id}/status`, { status: 'active' })).status, 200)
+    return id
+  }
+  const ventas = await campaign('Ventas')
+  const soporte = await campaign('Soporte')
+  const otroDia = (new Date().getUTCDay() + 3) % 7
+  const cerrada = await campaign('Cobranza', { schedule: { tz: 'America/Mexico_City', days: [{ d: otroDia, from: '09:00', to: '10:00' }], off_hours: 'message', off_message: 'Cobranza abre otro día.' } })
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${ventas}/dialer`, { running: true })).status, 400, 'solo entrantes no marca')
+
+  // Alta: nace en pausa con las campañas activas; un asesor no lo configura
+  assert.equal((await ag1.get(`${pd}/v1/cc/ivrs`)).status, 403)
+  const ivr = (await own.post(`${pd}/v1/cc/ivrs`, { name: 'Línea principal' })).json.id
+  const got = (await own.get(`${pd}/v1/cc/ivrs/${ivr}`)).json
+  assert.equal(got.status, 'paused')
+  assert.equal(got.config.menus[0].options.length, 3)
+  const camp = (id) => ({ type: 'campaign', campaign_id: id })
+  const config = {
+    ...got.config,
+    greeting: { text: 'Gracias por llamar a Línea.', audio_url: '' },
+    menus: [
+      { id: 'principal', name: 'Menú principal', prompt: { text: 'Ventas, 1. Soporte, 2. Cobranza, 3.', audio_url: '' }, options: [{ digit: '1', label: 'Ventas', action: camp(ventas) }, { digit: '2', label: 'Soporte', action: { type: 'menu', menu_id: 'soporte' } }, { digit: '3', label: 'Cobranza', action: camp(cerrada) }] },
+      { id: 'soporte', name: 'Soporte', prompt: { text: 'Internet, 1. Volver, 9.', audio_url: '' }, options: [{ digit: '1', label: 'Internet', action: camp(soporte) }, { digit: '9', label: 'Volver', action: { type: 'menu', menu_id: 'principal' } }] },
+    ],
+    max_tries: 2,
+    on_fail: { type: 'message', text: 'No recibimos su opción. Hasta luego.' },
+    queue: { ...got.config.queue, max_wait_sec: 15, timeout_message: 'Llame más tarde.' },
+  }
+  const save = (status, c = config, id = ivr) => own.put(`${pd}/v1/cc/ivrs/${id}`, { name: 'Línea principal', status, config: c })
+  const broken = { ...config, menus: [config.menus[0]] }
+  assert.match((await save('paused', broken)).json.problem, /elige un submenú/, 'en pausa se guarda a medias y avisa')
+  assert.equal((await save('active', broken)).status, 400, 'incompleto no se activa')
+  assert.equal((await save('active')).status, 200)
+  const ivr2 = (await own.post(`${pd}/v1/cc/ivrs`, { name: 'Otro' })).json.id
+  assert.equal((await save('active', config, ivr2)).json.error.code, 'default', 'dos IVR no pueden atender todos los números')
+  assert.equal((await save('active', { ...config, numbers: ['+525500000077'] }, ivr2)).status, 200)
+  assert.equal((await own.del(`${pd}/v1/cc/ivrs/${ivr2}`)).status, 400, 'activo no se borra')
+
+  // ---- Prueba sin teléfono: submenú → Soporte → cola → Ana ----
+  const start = await own.post(`${pd}/v1/cc/ivrs/${ivr}/test`, { from: '55 1111 2222' })
+  assert.equal(start.status, 200, start.text)
+  const cid = start.json.call.id
+  assert.equal(start.json.call.to, '+525511112222')
+  assert.equal(start.json.steps[0].text, 'Gracias por llamar a Línea.')
+  assert.equal(start.json.steps[1].do, 'gather')
+  const press = (id, digit) => own.post(`${pd}/v1/cc/ivr-test/${id}/key`, { digit })
+  const bad = (await press(cid, '7')).json
+  assert.match(bad.steps[0].text, /no es válida/)
+  assert.equal((await press(cid, '2')).json.steps[0].prompt[0].text, 'Internet, 1. Volver, 9.')
+  const queued = (await press(cid, '1')).json
+  assert.equal(queued.call.status, 'waiting')
+  assert.equal(queued.campaign, 'Soporte')
+  assert.equal(queued.position, 1)
+  // Ana está en Ventas: la llamada de Soporte no le llega
+  await ag1.put(`${pd}/v1/cc/state`, { state: 'available' })
+  await ag1.post(`${pd}/v1/cc/dialer/join`, { campaign_id: ventas })
+  const sv = (await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${ventas}`)).json
+  assert.equal(sv.call, null)
+  assert.equal(sv.inbound.ivr, true)
+  assert.equal((await own.get(`${pd}/v1/cc/ivr-test/${cid}`)).json.call.status, 'waiting')
+  // Pasa a Soporte y la recibe, con el recorrido y su contacto para tipificar
+  await ag1.post(`${pd}/v1/cc/dialer/join`, { campaign_id: soporte })
+  const s1 = await until(async () => {
+    const s = (await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${soporte}`)).json
+    return s.call?.status === 'bridged' && s.contact ? s : null
+  }, 10_000)
+  assert.ok(s1, 'Ana no recibió la entrante')
+  assert.equal(s1.call.direction, 'in')
+  assert.equal(s1.call.ivr_path, '2 Soporte › 1 Internet')
+  assert.equal(s1.contact.phone, '525511112222')
+  assert.equal((await own.get(`${pd}/v1/cc/ivr-test/${cid}`)).json.agent, 'Ana')
+  const lv = (await own.get(`${pd}/v1/cc/live?campaign=${soporte}`)).json.dialer.campaigns.find((c) => c.campaign_id === soporte)
+  assert.deepEqual([lv.inbound.offered, lv.inbound.answered, lv.today.attempts], [1, 1, 0], 'las entrantes no cuentan como intentos del marcador')
+  assert.equal((await ag1.post(`${pd}/v1/cc/calls/${cid}/hangup`)).status, 200)
+  assert.equal((await ag1.post(`${pd}/v1/cc/dialer/contacts/${s1.contact.id}/result`, { code: 'contacto_efectivo/resuelto', form: {} })).status, 200)
+
+  // Campaña fuera de horario y sin marcar nada
+  const c2 = (await own.post(`${pd}/v1/cc/ivrs/${ivr}/test`, {})).json.call
+  assert.equal(c2.to, 'privado')
+  const closed = (await press(c2.id, '3')).json
+  assert.deepEqual(closed.steps, [{ do: 'say', text: 'Cobranza abre otro día.' }, { do: 'hangup' }])
+  assert.equal(closed.call.live, false)
+  const c3 = (await own.post(`${pd}/v1/cc/ivrs/${ivr}/test`, {})).json.call
+  assert.equal((await press(c3.id, null)).json.steps[0].do, 'gather', 'primer silencio: repite el menú')
+  assert.equal((await press(c3.id, null)).json.steps[0].text, 'No recibimos su opción. Hasta luego.')
+
+  // ---- Webhooks firmados, como los manda Twilio ----
+  const ccId = (await own.get(`${pd}/v1/cc/tel/status`)).json.inbound_url.split('/').pop()
+  const tid = (await own.get(`${pd}/v1/cc/tel/status`)).json.inbound_url.split('/').at(-2)
+  const hook = async (path, params, sign = true) => {
+    const p = `/v1/tel/twilio/${path}`
+    const data = Object.keys(params).sort().map((k) => k + params[k]).join('')
+    const sig = createHmac('sha1', 'tw_test_token').update(BASE + p + data).digest('base64')
+    const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...(sign ? { 'X-Twilio-Signature': sig } : {}) }, body: new URLSearchParams(params) })
+    return { status: r.status, text: await r.text() }
+  }
+  const inboundPath = `inbound/${tid}/${ccId}`
+  const idIn = (xml) => xml.match(/\/ivr\/([0-9a-f-]{36})/)?.[1]
+  const callOf = async (id) => (await own.get(`${pd}/v1/cc/ivr-calls`)).json.items.find((c) => c.id === id)
+  assert.equal((await hook(inboundPath, { CallSid: 'CA1', From: '+525533334444', To: '+525500000001' }, false)).status, 403, 'sin firma')
+  const w1 = await hook(inboundPath, { CallSid: 'CA1', From: '+525533334444', To: '+525500000001' })
+  assert.match(w1.text, /Gracias por llamar a Línea\.<\/Say><Gather /)
+  const id1 = idIn(w1.text)
+  assert.equal(idIn((await hook(inboundPath, { CallSid: 'CA1', From: '+525533334444', To: '+525500000001' })).text), id1, 'un reintento no duplica la llamada')
+  assert.equal((await hook(`ivr/${id1}`, { CallSid: 'CAotro', Digits: '1' })).status, 403, 'otra llamada')
+  const q1 = await hook(`ivr/${id1}`, { CallSid: 'CA1', Digits: '1' })
+  assert.match(q1.text, new RegExp(`<Conference [^>]*waitUrl="[^"]*/hold/${id1}"[^>]*>cc-${id1}</Conference>`))
+  // Segunda en la fila, por troncal SIP de otro proveedor
+  const w2 = await hook(inboundPath, { CallSid: 'CA2', From: 'sip:5533335555@10.0.0.1', To: 'sip:+525500000001@linea.sip.twilio.com' })
+  const id2 = idIn(w2.text)
+  await hook(`ivr/${id2}`, { CallSid: 'CA2', Digits: '1' })
+  const h2 = await hook(`hold/${id2}`, { CallSid: 'CA2' })
+  assert.match(h2.text, /número 2 en la fila\.<\/Say><Play>[^<]*\/v1\/tel\/hold\.mp3<\/Play><Redirect/)
+  assert.equal((await callOf(id2)).to, '+525533335555')
+  const mp3 = await fetch(`${BASE}/v1/tel/hold.mp3`)
+  assert.equal(mp3.headers.get('content-type'), 'audio/mpeg')
+  assert.ok((await mp3.arrayBuffer()).byteLength > 50_000)
+  // La segunda cuelga en la fila: abandonada, una sola vez
+  await hook(`conf/${id2}`, { StatusCallbackEvent: 'participant-leave', CallSid: 'CA2' })
+  await hook('inbound-status', { CallSid: 'CA2', CallStatus: 'completed' })
+  assert.deepEqual([(await callOf(id2)).status, (await callOf(id2)).abandoned], ['abandoned', true])
+
+  // Luis la toma pero nunca entra (se le cerró la pestaña): vuelve a la cola y la atiende Ana
+  await ag1.post(`${pd}/v1/cc/dialer/leave`, { campaign_id: soporte })
+  await ag2.put(`${pd}/v1/cc/state`, { state: 'available' })
+  await ag2.post(`${pd}/v1/cc/dialer/join`, { campaign_id: ventas })
+  const took = await until(async () => ((await ag2.get(`${pd}/v1/cc/dialer/session?campaign=${ventas}`)).json.call?.id === id1 ? true : null), 8000)
+  assert.ok(took, 'Luis no recibió la entrante')
+  await sleep(1700)
+  assert.match((await hook(`hold/${id1}`, { CallSid: 'CA1' })).text, /número 1 en la fila/)
+  const l2 = (await ag2.get(`${pd}/v1/cc/dialer/session?campaign=${ventas}`)).json
+  assert.deepEqual([l2.joined, l2.call, l2.contact], [false, null, null], 'Luis sale y no se queda con el contacto')
+  await ag1.post(`${pd}/v1/cc/dialer/join`, { campaign_id: ventas })
+  const a2 = await until(async () => {
+    const s = (await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${ventas}`)).json
+    return s.call?.id === id1 && s.contact ? s : null
+  }, 8000)
+  assert.ok(a2, 'Ana no recibió la llamada devuelta a la cola')
+  assert.equal(a2.contact.phone, '525533334444')
+  // El supervisor o el asesor que sale de la sala no la cierra; la sala cerrada sí
+  await hook(`conf/${id1}`, { StatusCallbackEvent: 'participant-leave', CallSid: 'CAsupervisor' })
+  assert.equal((await callOf(id1)).status, 'bridged')
+  await hook(`conf/${id1}`, { StatusCallbackEvent: 'conference-end' })
+  assert.equal((await callOf(id1)).status, 'completed')
+  assert.equal((await ag1.post(`${pd}/v1/cc/dialer/contacts/${a2.contact.id}/result`, { code: 'volver_a_llamar', form: {} })).json.status, 'pending')
+  await ag1.post(`${pd}/v1/cc/dialer/leave`, { campaign_id: ventas })
+
+  // Cuelga en el menú · espera máxima cumplida sin nadie conectado
+  const id3 = idIn((await hook(inboundPath, { CallSid: 'CA3', From: '+525533336666', To: '+525500000001' })).text)
+  await hook('inbound-status', { CallSid: 'CA3', CallStatus: 'completed' })
+  assert.equal((await callOf(id3)).status, 'completed')
+  const id4 = idIn((await hook(inboundPath, { CallSid: 'CA4', From: '+525533337777', To: '+525500000001' })).text)
+  await hook(`ivr/${id4}`, { CallSid: 'CA4', Digits: '1' })
+  await sleep(15_200)
+  await hook(`hold/${id4}`, { CallSid: 'CA4' })
+  const gone = await until(async () => ((await callOf(id4)).status === 'abandoned' ? true : null), 5000)
+  assert.ok(gone, 'cumplida la espera máxima se despide y cuelga')
+
+  // Fuera de horario del IVR · IVR en pausa: vuelve al reparto directo de antes
+  assert.equal((await save('active', { ...config, schedule: { ...config.schedule, days: [{ d: otroDia, from: '09:00', to: '10:00' }], closed_message: 'Cerrado por hoy.' } })).status, 200)
+  assert.match((await hook(inboundPath, { CallSid: 'CA5', From: '+525533338888', To: '+525500000001' })).text, /Cerrado por hoy\.<\/Say><Hangup\/>/)
+  assert.equal((await save('paused')).status, 200)
+  assert.match((await hook(inboundPath, { CallSid: 'CA6', From: '+525533339999', To: '+525500000001' })).text, /asesores están ocupados/)
+
+  // Otro cliente no ve ni prueba este IVR
+  const o = await admin.post('/admin/v1/tenants', { name: 'Ajeno', slug: `ivrx-${run}`, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: 'ClaveDuenoIvr2', products: { va: false, cc: true, cc_seats: 1, cc_name: `ivrx-${run}` } })
+  assert.equal(o.status, 200, o.text)
+  const other = new Browser()
+  other.csrf = (await other.post(`/p/ivrx-${run}/v1/auth/login`, { email: `dueno@ivrx-${run}`, password: 'ClaveDuenoIvr2' })).json.csrf
+  assert.equal((await other.get(`/p/ivrx-${run}/v1/cc/ivrs/${ivr}`)).status, 404)
+  assert.equal((await other.post(`/p/ivrx-${run}/v1/cc/ivrs/${ivr}/test`, {})).status, 404)
+  await ag1.put(`${pd}/v1/cc/state`, { state: 'offline' })
+  await ag2.put(`${pd}/v1/cc/state`, { state: 'offline' })
+})

@@ -21,7 +21,7 @@ import { fail, json, readJson } from '../lib/http'
 import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import type { Perm } from '../lib/cc-perms'
-import { CALL_LABEL, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
+import { CALL_LABEL, dayStartIn, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
 import { identityOf, telephonyStatus } from '../telephony/provider'
 import { WARMUP } from '../telephony/pacing'
 
@@ -49,6 +49,9 @@ export const publicCall = (c: CallRow) => ({
   kind: c.kind,
   direction: c.direction,
   to: c.to_num,
+  did: c.did,
+  ivr_path: c.ivr_path,
+  queued_at: c.queued_at,
   status: c.status,
   label: CALL_LABEL[c.status] ?? c.status,
   amd: c.amd,
@@ -91,7 +94,7 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
     x.check()
     const d = dialer()
     const identity = identityOf(tenant.id, me.id)
-    const hooks = x.perms.has('dialer.manage') ? { inbound_url: `${publicBase(env, url.origin)}/v1/tel/twilio/inbound/${tenant.id}/${cc.id}`, client_url: `${publicBase(env, url.origin)}/v1/tel/twilio/client` } : {}
+    const hooks = x.perms.has('dialer.manage') || x.perms.has('flows.manage') ? { inbound_url: `${publicBase(env, url.origin)}/v1/tel/twilio/inbound/${tenant.id}/${cc.id}`, inbound_status_url: `${publicBase(env, url.origin)}/v1/tel/twilio/inbound-status`, client_url: `${publicBase(env, url.origin)}/v1/tel/twilio/client` } : {}
     return json({ ...telephonyStatus(env), ...hooks, identity, token: x.perms.has('workspace') || x.perms.has('supervision.act') ? await d.tel.agentToken(identity) : null })
   }
 
@@ -124,6 +127,8 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
       .first<CallRow>()
     const fresh = await x.campaignOr404(c.id)
     const stats = await d.windowStats(c.id)
+    // ¿Algún IVR activo manda llamadas a esta campaña? (el asesor puede conectarse aunque el marcador sea manual)
+    const ivr = await env.DB.prepare("SELECT 1 FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? AND status = 'active' AND instr(config_json, ?) > 0 LIMIT 1").bind(tenant.id, cc.id, c.id).first()
     return json({
       joined,
       running: Boolean(fresh.dialer_running),
@@ -133,6 +138,7 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
       campaign: { id: c.id, name: c.name, status: c.status, dispositions: cfg.dispositions, form: cfg.form, dialer: cfg.dialer, wrap_sec: cfg.wrap_sec },
       pacing: pace ?? (await d.pace(c.id, cfg)),
       window: { ...stats, warmup: WARMUP },
+      inbound: ivr || cfg.dialer.mode === 'inbound' ? { ivr: Boolean(ivr), ...(await d.inboundStats(c.id, dayStartIn(cfg.schedule.tz))) } : null,
       contacts: await d.ops.contactStats(c.id),
     })
   }
@@ -144,6 +150,7 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
     const cfg = campaignConfig(c)
     if (b.running) {
       if (c.status !== 'active') fail(400, 'inactive', 'Activa la campaña antes de arrancar el marcador.')
+      if (cfg.dialer.mode === 'inbound') fail(400, 'mode', 'Esta campaña es solo de entrantes: no marca.')
       if (cfg.dialer.mode === 'preview') fail(400, 'mode', 'En vista previa no hay marcador automático: los asesores llaman desde «Marcador».')
       if (cfg.dialer.mode === 'auto' && !cfg.dialer.auto_message) fail(400, 'auto_message', 'El modo automático necesita el mensaje que escucha quien contesta.')
     }
@@ -205,8 +212,8 @@ export async function dialerLive(env: Env, tenantId: string, ccId: string, origi
   const out = []
   for (const c of campaigns) {
     const cfg = campaignConfig(c)
-    const [today, agents, live] = await Promise.all([d.windowStats(c.id, from), d.agents(c.id), d.liveCalls(ccId, c.id)])
-    if (!c.dialer_running && !today.attempts && !agents.length && !live.length) continue
+    const [today, agents, live, inbound] = await Promise.all([d.windowStats(c.id, from), d.agents(c.id), d.liveCalls(ccId, c.id), d.inboundStats(c.id, from)])
+    if (!c.dialer_running && !today.attempts && !agents.length && !live.length && !inbound.offered) continue
     const free = await d.freeAgents(c.id)
     const pace = await d.pace(c.id, cfg)
     const name = (id: string | null) => (id ? (team.find((u) => u.id === id)?.name || team.find((u) => u.id === id)?.email || 'Asesor') : null)
@@ -224,6 +231,7 @@ export async function dialerLive(env: Env, tenantId: string, ccId: string, origi
         answer_rate: today.attempts ? Math.round((today.humans / today.attempts) * 1000) / 10 : null,
         abandon_rate: today.humans ? Math.round((today.abandoned / today.humans) * 1000) / 10 : null,
       },
+      inbound,
       pacing: pace,
       agents: { joined: agents.filter((a) => a.seen_at > Date.now() - 30_000).length, free: free.length, on_call: agents.filter((a) => a.call_id).length },
       calls: live.map((x) => ({ ...publicCall(x), agent: name(x.agent_user_id) })),

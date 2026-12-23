@@ -261,3 +261,25 @@
 .cc-calls li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; }
 .cc-calls li .cc-call-act { margin-left: auto; display: flex; gap: 6px; }
 @media (max-width: 640px) { .cc-phone { flex-wrap: wrap; } }
+
+/* ---------- IVR de entrada (v16) ---------- */
+.cc-trunk { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 12px 0; }
+.cc-trunk dt { color: var(--muted); }
+.cc-trunk dd { margin: 0; word-break: break-all; }
+.cc-trunk-how { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.cc-ivr-opt { display: grid; grid-template-columns: 58px minmax(0, 1fr) minmax(0, 1.4fr) 28px; gap: 6px; align-items: start; margin-bottom: 8px; }
+.cc-ivr-opt select, .cc-ivr-opt input, .cc-ivr-action select, .cc-ivr-action input, .cc-ivr-name { width: 100%; margin: 0; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; min-width: 0; }
+.cc-ivr-audio { display: block; margin-bottom: 12px; }
+.cc-ivr-action { display: grid; gap: 6px; }
+.l > .cc-ivr-action { margin-top: 6px; }
+.cc-ivr-name { max-width: 280px; }
+.cc-ivr-log { display: grid; gap: 6px; margin: 12px 0; max-height: 260px; overflow-y: auto; font-size: 13px; }
+.cc-ivr-log div { padding: 7px 10px; border-radius: 10px; background: var(--line); justify-self: start; max-width: 92%; }
+.cc-ivr-log .me { justify-self: end; background: var(--accent-soft); color: var(--accent-ink); }
+.cc-ivr-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; max-width: 220px; }
+.cc-ivr-pad .b { justify-content: center; font: 600 16px var(--mono); }
+@media (max-width: 640px) {
+  .cc-trunk { grid-template-columns: 1fr; }
+  .cc-ivr-opt { grid-template-columns: 58px minmax(0, 1fr) 28px; }
+  .cc-ivr-opt .cc-ivr-action { grid-column: 1 / -1; grid-row: 2; }
+}
