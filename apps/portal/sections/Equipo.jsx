@@ -63,11 +63,20 @@ export default function Equipo({ api, readOnly }) {
           <div class="card">
             <div class="tbl-wrap">
               <table class="tbl">
-                <thead><tr><th>Persona</th><th>Rol</th><th>Estado</th><th>Último acceso</th><th /></tr></thead>
+                <thead><tr><th>Persona</th><th>Rol</th><th>Estado</th><th>Último acceso</th></tr></thead>
                 <tbody>
                   {data.users.map((u) => (
                     <tr key={u.id}>
-                      <td>{u.name || u.email}{u.name && <div class="small muted">{u.email}</div>}</td>
+                      <td>
+                        {u.name || u.email}{u.name && <div class="small muted">{u.email}</div>}
+                        {u.id !== data.me && !readOnly && (
+                          <div class="row small" style="gap:4px 12px;margin-top:4px">
+                            {u.cc_id && (u.status === 'active' || isCcLogin(u)) && <button class="link" style="text-align:left" onClick={() => resetPw(u)}>Restablecer contraseña</button>}
+                            {u.status !== 'active' && !isCcLogin(u) && <button class="link" onClick={() => run(() => api.post('team/invite', { email: u.email, role: u.role })).then((r) => r && setLink(r))}>Reenviar</button>}
+                            <button class="link link-danger" onClick={() => confirm(`¿Quitar el acceso de ${u.email}?`) && run(() => api.del(`team/${u.id}`), 'Acceso quitado').then(reload)}>Quitar</button>
+                          </div>
+                        )}
+                      </td>
                       <td>
                         {u.id === data.me || readOnly ? ROLE[u.role] : (
                           <select class="in" style="margin-top:0;padding:6px 8px;width:auto" value={u.role} onChange={(e) => run(() => api.put(`team/${u.id}`, { role: e.target.value }), 'Rol actualizado').then(reload)} aria-label={`Rol de ${u.email}`}>
@@ -77,15 +86,6 @@ export default function Equipo({ api, readOnly }) {
                       </td>
                       <td><span class={'badge ' + (u.status === 'active' ? 'badge-ok' : 'badge-warn')}>{u.status === 'active' ? 'Activo' : 'Invitado'}</span>{u.totp_enabled ? <span class="badge" style="margin-left:4px">2FA</span> : null}</td>
                       <td class="small">{u.last_login_at ? date(u.last_login_at) : '—'}</td>
-                      <td class="nowrap">
-                        {u.id !== data.me && !readOnly && (
-                          <>
-                            {isCcLogin(u) && <button class="link" onClick={() => resetPw(u)}>Contraseña</button>}
-                            {u.status !== 'active' && !isCcLogin(u) && <button class="link" onClick={() => run(() => api.post('team/invite', { email: u.email, role: u.role })).then((r) => r && setLink(r))}>Reenviar</button>}
-                            <button class="link link-danger" style="margin-left:10px" onClick={() => confirm(`¿Quitar el acceso de ${u.email}?`) && run(() => api.del(`team/${u.id}`), 'Acceso quitado').then(reload)}>Quitar</button>
-                          </>
-                        )}
-                      </td>
                     </tr>
                   ))}
                 </tbody>

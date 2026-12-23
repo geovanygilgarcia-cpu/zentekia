@@ -120,12 +120,17 @@ export class PlatformRepo {
   }
   async setPassword(uid: string, hash: string) {
     await this.q("UPDATE users SET password_hash = ?, status = 'active' WHERE id = ?", hash, uid).run()
+    // Las ligas de recuperación pendientes ya no sirven
+    await this.dropOneTime(uid, 'reset')
   }
   async setTotp(uid: string, secretEnc: string | null, enabled: boolean) {
     await this.q('UPDATE users SET totp_secret_enc = ?, totp_enabled = ? WHERE id = ?', secretEnc, enabled ? 1 : 0, uid).run()
   }
   async setName(uid: string, name: string) {
     await this.q('UPDATE users SET name = ? WHERE id = ?', name, uid).run()
+  }
+  async setRecoveryEmail(uid: string, email: string) {
+    await this.q('UPDATE users SET recovery_email = ? WHERE id = ?', email, uid).run()
   }
   async touchLogin(uid: string) {
     await this.q('UPDATE users SET last_login_at = ? WHERE id = ?', Date.now(), uid).run()
@@ -162,6 +167,9 @@ export class PlatformRepo {
     return this.q('SELECT * FROM one_time_tokens WHERE token_hash = ? AND kind = ? AND used_at IS NULL AND expires_at > ?', hash, kind, Date.now()).first<{
       token_hash: string; kind: string; user_id: string | null; tenant_id: string | null; data: string | null; expires_at: number
     }>()
+  }
+  async dropOneTime(uid: string, kind: string) {
+    await this.q('DELETE FROM one_time_tokens WHERE user_id = ? AND kind = ?', uid, kind).run()
   }
   /** Marca el token como usado de forma atómica (solo gana una petición) */
   async consumeOneTime(hash: string): Promise<boolean> {

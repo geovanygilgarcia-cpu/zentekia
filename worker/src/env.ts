@@ -11,6 +11,8 @@ export interface Env {
   ADMIN_PASSWORD?: string
   MASTER_KEY?: string
   RESEND_API_KEY?: string
+  /** Solo pruebas locales: URL base de Resend simulado */
+  RESEND_BASE?: string
   /** Voz: llave de ElevenLabs (secreto) */
   ELEVENLABS_API_KEY?: string
   /** Voz: lo que se le cobra al cliente por minuto en USD (por defecto 0.15) */

@@ -6,9 +6,9 @@ import { ThemeToggle } from './Theme.jsx'
   Puerta de acceso compartida (admin y portal):
   login → (TOTP obligatorio: configurar o verificar) → app.
   También atiende las invitaciones: #/invitacion/<token>
-  y, con `recover` (solo el panel admin), la recuperación de contraseña: #/recuperar/<token>
+  y, con `recover` ('admin' o 'portal'), la recuperación de contraseña: #/recuperar/<token>
 */
-export function AuthGate({ api, title, subtitle, recover = false, userLogin = false, children }) {
+export function AuthGate({ api, title, subtitle, recover = null, userLogin = false, children }) {
   const [me, setMe] = useState(undefined)
   const inviteToken = (location.hash.match(/^#\/invitacion\/([A-Za-z0-9_-]{20,})/) || [])[1]
   const resetToken = recover ? (location.hash.match(/^#\/recuperar\/([A-Za-z0-9_-]{20,})/) || [])[1] : null
@@ -96,7 +96,7 @@ function Login({ api, onDone, recover, userLogin }) {
     api.setCsrf(r.csrf)
     onDone()
   })
-  if (forgot) return <Forgot api={api} initialEmail={email} onBack={() => setForgot(false)} />
+  if (forgot) return <Forgot api={api} portal={recover === 'portal'} userLogin={userLogin} initialEmail={email} onBack={() => setForgot(false)} />
   return (
     <form onSubmit={s.run}>
       <h2>Entrar</h2>
@@ -114,7 +114,7 @@ function Login({ api, onDone, recover, userLogin }) {
 }
 
 /* Pide la liga de recuperación. El mensaje es el mismo exista o no la cuenta. */
-function Forgot({ api, initialEmail, onBack }) {
+function Forgot({ api, portal, userLogin, initialEmail, onBack }) {
   const [email, setEmail] = useState(initialEmail || '')
   const [sent, setSent] = useState(null)
   const s = useSubmit(async () => {
@@ -125,7 +125,9 @@ function Forgot({ api, initialEmail, onBack }) {
     return (
       <div>
         <h2>Revisa tu correo</h2>
-        {sent.email_enabled ? (
+        {sent.email_enabled && portal ? (
+          <p class="sub">Si <b>{email}</b> es administrador y tiene un correo para recuperar su contraseña, le mandamos una liga. Sirve una sola vez y vence en 30 minutos. Si no registraste un correo, pide a Zentekia que te ponga una contraseña nueva.</p>
+        ) : sent.email_enabled ? (
           <p class="sub">Si <b>{email}</b> es una cuenta de superadmin, te mandamos una liga para crear una contraseña nueva. Sirve una sola vez y vence en 30 minutos.</p>
         ) : (
           <div class="alert alert-danger" style="margin-top:14px">El envío de correos no está configurado en este ambiente (falta RESEND_API_KEY), así que no se pudo mandar la liga.</div>
@@ -137,8 +139,8 @@ function Forgot({ api, initialEmail, onBack }) {
   return (
     <form onSubmit={s.run}>
       <h2>Recuperar contraseña</h2>
-      <p class="sub">Escribe tu correo de superadmin y te mandamos una liga para crear una contraseña nueva.</p>
-      <label class="l">Correo<input type="text" autocomplete="username" value={email} onInput={(e) => setEmail(e.target.value)} required /></label>
+      <p class="sub">{portal ? 'Si eres administrador, te mandamos una liga a tu correo de recuperación. Si eres asesor o supervisor, pide a tu administrador que te la restablezca.' : 'Escribe tu correo de superadmin y te mandamos una liga para crear una contraseña nueva.'}</p>
+      <label class="l">{userLogin ? 'Usuario o correo' : 'Correo'}<input type="text" autocomplete="username" autocapitalize="none" spellcheck={false} value={email} onInput={(e) => setEmail(e.target.value)} required /></label>
       {s.err && <div class="alert alert-danger" style="margin-top:14px">{s.err}</div>}
       <button class="b b-primary b-block" style="margin-top:20px" disabled={s.busy}>{s.busy ? <span class="spinner" /> : 'Mandar liga'}</button>
       <div style="margin-top:14px;text-align:center">

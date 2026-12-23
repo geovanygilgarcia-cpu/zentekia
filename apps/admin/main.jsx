@@ -1322,7 +1322,7 @@ function Admin({ me, reload, logout }) {
 
 render(
   <>
-    <AuthGate api={api} title="Zentekia Admin" subtitle="Panel de superadmin" recover>
+    <AuthGate api={api} title="Zentekia Admin" subtitle="Panel de superadmin" recover="admin">
       {({ me, reload, logout }) => <Admin me={me} reload={reload} logout={logout} />}
     </AuthGate>
     <Toasts />

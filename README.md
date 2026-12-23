@@ -90,7 +90,9 @@ uno, otro o los dos (`tenants.products_json`, migración v11):
   - **Entrada única**: `dev.zentekia.com/cc/` (con dominio: `cc.zentekia.com`). Se escribe `asesor1@nieves` y la contraseña;
     por «nieves» se encuentra el cliente y, con un token de un solo uso, se abre su `/cc/` ya con sesión.
   - El administrador crea usuarios con usuario y contraseña (`POST team/agents`), les cambia la contraseña
-    (`POST team/:id/password`, cierra sus sesiones). Renombrar un Contact Center renombra esos accesos.
+    (`POST team/:id/password`, cierra sus sesiones).
+    Los **administradores** la recuperan solos con «¿Olvidaste tu contraseña?»: registran un correo en «Mi cuenta» (se
+    confirma con un código) y ahí les llega la liga (`worker/src/auth/recovery.ts`; requiere `RESEND_API_KEY`). Renombrar un Contact Center renombra esos accesos.
   - **Usuarios simultáneos**: cuántas personas de ESE Contact Center pueden estar «En línea» a la vez (no pasa las licencias;
     vacío = sin límite). Se valida en `PUT inbox/presence` con una sola sentencia condicional (`InboxRepo.goOnlineIfRoom`).
   - **Página de prueba** `<portal>/prueba/<widget_key>`: sitio de ejemplo con la burbuja del canal (liga y QR en Canales).
@@ -189,7 +191,7 @@ npx wrangler vectorize create zentekia-kb --dimensions=1024 --metric=cosine
 npx wrangler secret put MASTER_KEY --config worker/wrangler.toml        # pega el resultado de: openssl rand -base64 32
 npx wrangler secret put ADMIN_PASSWORD --config worker/wrangler.toml    # contraseña inicial del superadmin
 npx wrangler secret put ADMIN_EMAIL --config worker/wrangler.toml       # tu correo de superadmin
-# opcional: correos de invitación y alertas
+# opcional: correos de invitación, alertas y recuperación de contraseña
 npx wrangler secret put RESEND_API_KEY --config worker/wrangler.toml
 # 3) Publicar
 npm run deploy

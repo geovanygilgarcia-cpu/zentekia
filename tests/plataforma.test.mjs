@@ -2141,3 +2141,115 @@ test('seguridad: límite de intentos por cuenta, 2FA, roles, colas y países per
   await ag1.post(`${pd}/cc/dialer/leave`, { campaign_id: cid })
   await ag1.put(`${pd}/cc/state`, { state: 'offline' })
 })
+
+test('recuperar contraseña: administradores por correo, asesores por su administrador', async (t) => {
+  const mails = []
+  const srv = createServer((req, res) => {
+    let raw = ''
+    req.on('data', (d) => (raw += d))
+    req.on('end', () => {
+      mails.push(JSON.parse(raw))
+      res.setHeader('Content-Type', 'application/json')
+      res.end('{"id":"1"}')
+    })
+  })
+  await new Promise((r) => srv.listen(8798, '127.0.0.1', r))
+  t.after(() => srv.close())
+  const mailTo = async (to, n = 1) => {
+    for (let i = 0; i < 40; i++) {
+      const got = mails.filter((x) => x.to[0] === to)
+      if (got.length >= n) return got[n - 1]
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    assert.fail(`no llegó el correo a ${to}`)
+  }
+  const tokenOf = (m) => m.text.match(/#\/recuperar\/([\w-]+)/)[1]
+
+  const cc = `rec${run}`
+  const slug = `recupera-${run}`
+  const pd = `/p/${slug}/v1`
+  const PW = 'ClaveSegura123'
+  const c = await admin.post('/admin/v1/tenants', { name: 'Recupera', slug, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: PW, products: { va: false, cc: true, cc_seats: 5, cc_name: cc } })
+  assert.equal(c.status, 200, c.text)
+  assert.equal((await admin.post(`/admin/v1/tenants/${c.json.id}/cc-admin`, { username: 'jefe', password: PW, scope: 'cc' })).status, 200)
+  const jefeLogin = `jefe@${cc}`
+  let n = 0
+  const ip = () => ({ 'CF-Connecting-IP': `10.95.0.${++n}` })
+  const login = async (email, password, h = ip()) => {
+    const br = new Browser()
+    const r = await br.post(`${pd}/auth/login`, { email, password }, h)
+    br.csrf = r.json?.csrf
+    return { br, status: r.status }
+  }
+  const { br: jefe } = await login(jefeLogin, PW)
+  assert.equal((await jefe.post(`${pd}/team/agents`, { username: 'ag1', password: PW, role: 'agent' })).status, 200)
+  const { br: ag } = await login(`ag1@${cc}`, PW)
+
+  /* 1. Correo de recuperación: pide contraseña y código */
+  assert.deepEqual((await jefe.get(`${pd}/auth/me`)).json.user.recovery, { email: null, login_is_email: false })
+  assert.equal((await ag.get(`${pd}/auth/me`)).json.user.recovery, null)
+  const mine = `jefe-${run}@correo.test`
+  assert.equal((await jefe.post(`${pd}/auth/recovery-email`, { email: mine, password: 'otra' })).status, 401)
+  assert.equal((await ag.post(`${pd}/auth/recovery-email`, { email: mine, password: PW })).status, 403, 'un asesor no registra correo')
+  assert.equal((await jefe.post(`${pd}/auth/recovery-email`, { email: mine, password: PW })).status, 200)
+  const code = (await mailTo(mine)).subject.match(/^\d{6}/)[0]
+  assert.equal((await jefe.post(`${pd}/auth/recovery-email/confirm`, { code: code === '000000' ? '000001' : '000000' })).status, 401)
+  assert.equal((await jefe.get(`${pd}/auth/me`)).json.user.recovery.email, null, 'sin confirmar no se guarda')
+  assert.equal((await jefe.post(`${pd}/auth/recovery-email/confirm`, { code })).status, 200)
+  assert.equal((await jefe.get(`${pd}/auth/me`)).json.user.recovery.email, mine)
+
+  /* 2. La respuesta no revela qué cuentas hay, y solo le llega a administradores con correo */
+  const before = mails.length
+  const forgot = (login) => new Browser().post('/cc/v1/forgot', { login }, ip())
+  const answers = [await forgot(`ag1@${cc}`), await forgot(`dueno@${cc}`), await forgot(`nadie@${cc}`), await forgot('jefe@noexiste')]
+  for (const r of answers) assert.deepEqual([r.status, r.json], [200, { ok: true, email_enabled: true }])
+  await new Promise((r) => setTimeout(r, 500))
+  assert.equal(mails.length, before)
+
+  /* 3. Entrada única → liga → contraseña nueva, aunque ya se hubiera bloqueado por fallar */
+  const h = { 'CF-Connecting-IP': '10.95.1.1' }
+  for (let i = 0; i < 6; i++) await login(jefeLogin, 'mala', h)
+  assert.equal((await login(jefeLogin, PW, h)).status, 429)
+  assert.deepEqual((await forgot(jefeLogin)).json, { ok: true, email_enabled: true })
+  const m1 = await mailTo(mine, 2)
+  assert.ok(m1.text.includes(`/p/${slug}/cc/#/recuperar/`), m1.text)
+  const tk = tokenOf(m1)
+  assert.equal((await new Browser().get(`${pd}/auth/reset?t=${tk}`, ip())).json.email, jefeLogin)
+  assert.equal((await new Browser().get(`${pa()}/v1/auth/reset?t=${tk}`, ip())).status, 404, 'no sirve en otro cliente')
+  assert.equal((await new Browser().post('/admin/v1/auth/reset', { token: tk, password: 'NuevaClave456' }, ip())).status, 404, 'ni en el panel admin')
+  assert.equal((await new Browser().post(`${pd}/auth/reset`, { token: tk, password: 'corta' }, h)).status, 400)
+  assert.equal((await new Browser().post(`${pd}/auth/reset`, { token: tk, password: 'NuevaClave456' }, h)).status, 200)
+  assert.equal((await new Browser().post(`${pd}/auth/reset`, { token: tk, password: 'NuevaClave789' }, h)).status, 404, 'un solo uso')
+  assert.equal((await jefe.get(`${pd}/auth/me`)).status, 401, 'se cierran sus sesiones')
+  assert.equal((await login(jefeLogin, PW)).status, 401)
+  const { br: jefe2, status } = await login(jefeLogin, 'NuevaClave456', h)
+  assert.equal(status, 200, 'entra ya desde la misma IP')
+
+  /* 4. Desde el portal; cambiar la contraseña anula la liga pendiente */
+  assert.equal((await new Browser().post(`${pd}/auth/forgot`, { email: jefeLogin }, ip())).status, 200)
+  const tk2 = tokenOf(await mailTo(mine, 3))
+  assert.equal((await jefe2.post(`${pd}/auth/password`, { current: 'NuevaClave456', next: PW })).status, 200)
+  assert.equal((await new Browser().get(`${pd}/auth/reset?t=${tk2}`, ip())).status, 404)
+
+  /* 5. Quien entra con correo no registra nada: la liga llega a ese correo */
+  const ownerMail = `ana-${run}@cliente.test`
+  const inv = await admin.post(`/admin/v1/tenants/${c.json.id}/invite`, { email: ownerMail })
+  assert.equal(inv.status, 200, inv.text)
+  await acceptInvite(new Browser(), `/p/${slug}`, inv.json.invite_link, PW)
+  await new Browser().post(`${pd}/auth/forgot`, { email: ownerMail }, ip())
+  assert.ok(tokenOf(await mailTo(ownerMail, 2)))
+
+  /* 6. El administrador restablece a su asesor, pero no la suya sin la contraseña actual */
+  const users = (await jefe2.get(`${pd}/team`)).json.users
+  const uid = (e) => users.find((u) => u.email === e).id
+  assert.equal((await jefe2.post(`${pd}/team/${uid(`ag1@${cc}`)}/password`, { password: 'OtraClave123' })).status, 200)
+  assert.equal((await ag.get(`${pd}/auth/me`)).status, 401)
+  assert.equal((await login(`ag1@${cc}`, 'OtraClave123')).status, 200)
+  assert.equal((await jefe2.post(`${pd}/team/${uid(jefeLogin)}/password`, { password: 'OtraClave123' })).status, 400)
+
+  /* 7. El superadmin sigue recuperando la suya */
+  assert.equal((await new Browser().post('/admin/v1/auth/forgot', { email: ADMIN.email }, ip())).status, 200)
+  const adm = await mailTo(ADMIN.email)
+  assert.ok(adm.text.includes('/admin/#/recuperar/'))
+  assert.equal((await new Browser().get(`/admin/v1/auth/reset?t=${tokenOf(adm)}`, ip())).json.email, ADMIN.email)
+})

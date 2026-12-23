@@ -75,6 +75,74 @@ function Contrasena({ api }) {
   )
 }
 
+/** A dónde llega la liga de «¿Olvidaste tu contraseña?». Se confirma con un código antes de guardarse. */
+function Recuperacion({ api, me, reload }) {
+  const rec = me.user.recovery
+  const [step, setStep] = useState(null) // 'email' | 'code'
+  const [email, setEmail] = useState('')
+  const [pw, setPw] = useState('')
+  const [code, setCode] = useState('')
+  const [busy, run] = useAction()
+  const current = rec.email || (rec.login_is_email ? me.user.email : null)
+  const close = () => {
+    setStep(null)
+    setEmail('')
+    setPw('')
+    setCode('')
+  }
+  const send = async (e) => {
+    e.preventDefault()
+    if (await run(() => api.post('auth/recovery-email', { email: email.trim(), password: pw }), 'Te mandamos un código')) {
+      setPw('')
+      setStep('code')
+    }
+  }
+  const confirm = async (e) => {
+    e.preventDefault()
+    if (await run(() => api.post('auth/recovery-email/confirm', { code }), 'Correo de recuperación guardado')) {
+      close()
+      reload()
+    }
+  }
+  return (
+    <div class="card acc-card">
+      <div class="acc-head">
+        <span class="acc-ic"><Icon name="shield" /></span>
+        <div class="grow"><div class="card-title">Correo de recuperación</div><div class="small muted">Si olvidas tu contraseña, ahí te llega la liga para crear otra.</div></div>
+        <span class={'badge ' + (current ? 'badge-ok' : 'badge-warn')}>{current ? 'Listo' : 'Falta'}</span>
+      </div>
+      {!step && (
+        <>
+          <p class="acc-text">{current ? <>La liga llega a <b>{current}</b>.</> : 'Entras con usuario, así que todavía no tenemos a dónde mandarte la liga. Registra un correo que revises.'}</p>
+          <button type="button" class={'b ' + (current ? 'b-outline' : 'b-primary')} onClick={() => setStep('email')}>{current ? 'Cambiar correo' : 'Agregar correo'}</button>
+        </>
+      )}
+      {step === 'email' && (
+        <form onSubmit={send}>
+          <Field label="Correo"><input type="email" autocomplete="email" maxLength={200} value={email} onInput={(e) => setEmail(e.target.value)} required /></Field>
+          <Password label="Tu contraseña" hint="Para confirmar que eres tú." autocomplete="current-password" value={pw} onInput={setPw} />
+          <div class="row" style="margin-top:16px">
+            <button type="button" class="b b-ghost" onClick={close}>Cancelar</button>
+            <button class="b b-primary" disabled={busy || !email.trim() || !pw}>Mandar código</button>
+          </div>
+        </form>
+      )}
+      {step === 'code' && (
+        <form onSubmit={confirm}>
+          <p class="acc-text">Escribe el código de 6 dígitos que mandamos a <b>{email.trim()}</b>. Vence en 15 minutos.</p>
+          <Field label="Código de 6 dígitos">
+            <input class="acc-code mono" inputmode="numeric" autocomplete="one-time-code" maxLength={6} placeholder="000000" value={code} onInput={(e) => setCode(e.target.value.replace(/\D/g, ''))} required />
+          </Field>
+          <div class="row" style="margin-top:16px">
+            <button type="button" class="b b-ghost" onClick={() => { setCode(''); setStep('email') }}>Atrás</button>
+            <button class="b b-primary" disabled={busy || code.length !== 6}>Confirmar</button>
+          </div>
+        </form>
+      )}
+    </div>
+  )
+}
+
 function DosPasos({ api, me, reload }) {
   const on = me.user.totp_enabled
   const [mode, setMode] = useState(null) // 'enable' | 'disable'
@@ -214,6 +282,7 @@ export default function MiCuenta({ api, me, reloadMe, readOnly }) {
             <>
               <DosPasos api={api} me={me} reload={reloadMe} />
               <Contrasena api={api} />
+              {me.user.recovery && <Recuperacion api={api} me={me} reload={reloadMe} />}
             </>
           )}
         </div>

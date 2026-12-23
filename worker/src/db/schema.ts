@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '17'
+const SCHEMA_VERSION = '18'
 
 let ready: Promise<void> | null = null
 
@@ -299,6 +299,8 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV15(db)
       await migrateV16(db)
       await migrateV17(db)
+      // v18: correo de recuperación de los administradores que entran con usuario (auth/recovery.ts)
+      await addColumns(db, 'users', [['recovery_email', 'TEXT']])
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
