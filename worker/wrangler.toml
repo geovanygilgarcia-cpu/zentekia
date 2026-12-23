@@ -101,4 +101,5 @@ class_name = "ConversationDO"
 
 [env.dev.vars]
 BASE_DOMAIN = ""     # vacío = todo por rutas: dev.zentekia.com/admin/, /p/<slug>/, /widget.js
+TELEPHONY_TRIAL_NUMBER = "true"   # acepta el número de prueba compartido de Twilio (clave en la URL, ver TELEFONIA.md). Nunca en producción.
 TOTP_OBLIGATORIO = "false"   # en dev el 2FA del superadmin es opcional (Mi cuenta → Desactivar). Producción sigue en "true".

@@ -52,6 +52,11 @@ export interface Env {
   TWILIO_API_BASE?: string
   /** URL pública con la que Twilio llama los webhooks (por defecto, el origen de la petición) */
   TELEPHONY_PUBLIC_URL?: string
+  /**
+   * "true" = acepta el número de prueba de Twilio («Try out Voice»), que no firma con el token de la cuenta: se admite
+   * con una clave en la URL. SOLO en dev; en producción no se define.
+   */
+  TELEPHONY_TRIAL_NUMBER?: string
   /** "true" = telefonía simulada aunque haya credenciales */
   TELEPHONY_SIMULATED?: string
   /** Simulador: milisegundos que «timbra» una llamada (por defecto 4000) */

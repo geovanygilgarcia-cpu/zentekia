@@ -91,7 +91,7 @@ export function SoftphoneBar({ sp, call, onHangup, busy }) {
       <div class="cc-phone-main">
         <b>{call ? call.label : sp.ready ? 'Listo para recibir llamadas' : sp.error ? 'Softphone sin conexión' : 'Conectando softphone…'}</b>
         <span class="small muted">
-          {sp.mode === 'simulated' ? 'Telefonía simulada (sin audio). Se activa con las credenciales de Twilio.' : sp.error ? sp.error : 'Twilio · micrófono del navegador'}
+          {call?.trial ? 'Número de prueba de Twilio: sin audio.' : sp.mode === 'simulated' ? 'Telefonía simulada (sin audio). Se activa con las credenciales de Twilio.' : sp.error ? sp.error : 'Twilio · micrófono del navegador'}
           {call?.to ? ` · ${call.direction === 'in' ? 'Entrante de ' : ''}${call.to}` : ''}
         </span>
       </div>
