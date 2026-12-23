@@ -5,6 +5,7 @@
     - Sin Twilio: softphone simulado. Se ve y se usa igual (estado, cronómetro, colgar) pero no hay audio.
 */
 import { useEffect, useRef, useState } from 'preact/hooks'
+import { serverNow } from '../shared/api.js'
 import { Icon } from '../portal/sections/icons.jsx'
 import { clock, useTick } from './lib.jsx'
 
@@ -88,7 +89,7 @@ export function SoftphoneBar({ sp, call, onHangup, busy }) {
           {call?.to ? ` · ${call.direction === 'in' ? 'Entrante de ' : ''}${call.to}` : ''}
         </span>
       </div>
-      {live && since && <span class="mono cc-phone-time">{clock(Date.now() - since)}</span>}
+      {live && since && <span class="mono cc-phone-time">{clock(serverNow() - since)}</span>}
       {live && sp.mode === 'twilio' && (
         <button type="button" class="b b-outline b-sm" onClick={sp.mute} aria-pressed={sp.muted}>{sp.muted ? 'Activar micrófono' : 'Silenciar'}</button>
       )}

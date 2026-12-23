@@ -1893,6 +1893,12 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
   const sv = (await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${ventas}`)).json
   assert.equal(sv.call, null)
   assert.equal(sv.inbound.ivr, true)
+  assert.ok(Math.abs(Number((await ag1.get(`${pd}/v1/cc/me`)).headers.get('x-now')) - Date.now()) < 10_000, 'falta la hora del servidor')
+  // La sesión dice el estado real: si quedó desconectada, la pantalla lo avisa en vez de esperar una llamada que no llega
+  assert.equal(sv.state, 'available')
+  await ag1.put(`${pd}/v1/cc/state`, { state: 'offline' })
+  assert.equal((await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${ventas}`)).json.state, 'offline')
+  await ag1.put(`${pd}/v1/cc/state`, { state: 'available' })
   assert.equal((await own.get(`${pd}/v1/cc/ivr-test/${cid}`)).json.call.status, 'waiting')
   // Pasa a Soporte y la recibe, con el recorrido y su contacto para tipificar
   await ag1.post(`${pd}/v1/cc/dialer/join`, { campaign_id: soporte })

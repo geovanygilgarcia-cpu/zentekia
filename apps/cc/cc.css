@@ -139,6 +139,7 @@
 
 /* marcador */
 .cc-dial-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 40px 20px; color: var(--muted); }
+.cc-notready { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .cc-dial-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .cc-dial-name { font: 700 22px var(--display); color: var(--strong); }
 .cc-dial-actions { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }

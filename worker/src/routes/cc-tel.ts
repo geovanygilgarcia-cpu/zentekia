@@ -22,6 +22,7 @@ import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import type { Perm } from '../lib/cc-perms'
 import { CALL_LABEL, dayStartIn, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
+import { stateOf } from '../inbox/cc-runtime'
 import { identityOf, telephonyStatus } from '../telephony/provider'
 import { WARMUP } from '../telephony/pacing'
 
@@ -129,8 +130,11 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
     const stats = await d.windowStats(c.id)
     // ¿Algún IVR activo manda llamadas a esta campaña? (el asesor puede conectarse aunque el marcador sea manual)
     const ivr = await env.DB.prepare("SELECT 1 FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? AND status = 'active' AND instr(config_json, ?) > 0 LIMIT 1").bind(tenant.id, cc.id, c.id).first()
+    // El estado real de la persona: sin «Disponible» no recibe llamadas aunque esté conectada al marcador
+    const pres = await env.DB.prepare('SELECT status, aux FROM agent_presence WHERE tenant_id = ? AND user_id = ?').bind(tenant.id, me.id).first<{ status: string; aux: string | null }>()
     return json({
       joined,
+      state: stateOf(pres),
       running: Boolean(fresh.dialer_running),
       telephony: { provider: d.tel.name, live: d.tel.live },
       call: call ? publicCall(call) : null,

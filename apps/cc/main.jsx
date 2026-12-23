@@ -18,14 +18,14 @@
   Lo que ve cada quien sale de sus permisos (cc/me): rol base o rol personalizado del Contact Center.
 */
 import { render } from 'preact'
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { createApi } from '../shared/api.js'
 import { AuthGate } from '../shared/Auth.jsx'
 import { Toasts, toast } from '../shared/toast.jsx'
 import UserMenu from '../shared/UserMenu.jsx'
 import { ThemeSwitch, ThemeToggle } from '../shared/Theme.jsx'
 import { stackTablesOnMobile } from '../shared/tableStack.js'
-import { Inbox, Presence } from '../portal/sections/Bandeja.jsx'
+import { Inbox, Presence, useInboxSocket } from '../portal/sections/Bandeja.jsx'
 import Equipo from '../portal/sections/Equipo.jsx'
 import Seguridad from '../portal/sections/Seguridad.jsx'
 import MiCuenta from '../portal/sections/MiCuenta.jsx'
@@ -128,6 +128,35 @@ function ContactCenter({ me, logout, reloadMe }) {
       clearInterval(t)
     }
   }, [])
+  // Un solo WebSocket para toda la app: si dependiera de la bandeja, el asesor quedaría «Desconectado» al pasar al Marcador
+  const listener = useRef(null)
+  const live = useInboxSocket(
+    api,
+    (ev) => {
+      onEvent(ev)
+      listener.current?.(ev)
+    },
+    Boolean(boot?.ready),
+  )
+  const hub = {
+    live,
+    listen: (fn) => {
+      listener.current = fn
+      return () => (listener.current = null)
+    },
+  }
+  // Avisos de supervisión y cambios de estado: llegan en cualquier sección
+  function onEvent(ev) {
+    if (ev.type === 'supervisor.message') toast(`💬 ${ev.from}: ${ev.text}`)
+    if (ev.type === 'supervisor.whisper') toast(`🔈 ${ev.from}: ${ev.text}`)
+    if (ev.type === 'supervisor.state') {
+      toast(`${ev.by} cambió tu estado a ${ev.label}`)
+      loadMe()
+      loadBoot()
+    }
+    // Al reconectar pudo haber quedado «Desconectado» por el corte
+    if (ev.type === 'reconnected' || (ev.type === 'presence.changed' && ev.user_id === boot?.me.id)) loadMe()
+  }
   if (!boot || !ccMe) return <div class="loading" style="padding:40px">{error || 'Cargando el Contact Center…'}</div>
 
   const cme = { ...ccMe, user_id: boot.me.id, lead: boot.me.lead }
@@ -137,21 +166,9 @@ function ContactCenter({ me, logout, reloadMe }) {
   const roleLabel = me.impersonating ? 'Soporte · solo lectura' : ROLE_LABEL[role] || role
   const go = (id) => (location.hash = `#/${id}`)
   const props = { api, me, readOnly, reloadMe, go }
-  // Avisos de supervisión que llegan por el WebSocket de la bandeja
-  const onEvent = (ev) => {
-    if (ev.type === 'supervisor.message') toast(`💬 ${ev.from}: ${ev.text}`)
-    if (ev.type === 'supervisor.whisper') toast(`🔈 ${ev.from}: ${ev.text}`)
-    if (ev.type === 'supervisor.state') {
-      toast(`${ev.by} cambió tu estado a ${ev.label}`)
-      loadMe()
-      loadBoot()
-    }
-    if (ev.type === 'presence.changed' && ev.user_id === boot.me.id) loadMe()
-  }
-
   let view
   if (s.id === 'bandeja')
-    view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} onEvent={onEvent} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} d={d} reload={reload} readOnly={readOnly} />} />
+    view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} d={d} reload={reload} readOnly={readOnly} />} />
   else if (s.id === 'marcador') view = <Marcador api={api} me={cme} readOnly={readOnly} />
   else if (s.id === 'supervision') view = <Supervision api={api} me={cme} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />

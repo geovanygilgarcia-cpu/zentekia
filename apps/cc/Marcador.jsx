@@ -81,10 +81,10 @@ function Session({ api, me, camp, mode, sp, readOnly }) {
       {mode === 'auto' ? (
         <AutoCampaign s={s} manager={manager} running={running} busy={busy} />
       ) : auto ? (
-        <AutoAgent api={api} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} />
+        <AutoAgent api={api} me={me} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} />
       ) : (
         <>
-          {s.inbound && <InboundJoin s={s} join={join} busy={busy} readOnly={readOnly} />}
+          {s.inbound && <InboundJoin api={api} me={me} s={s} join={join} busy={busy} readOnly={readOnly} reload={load} />}
           <Manual api={api} s={s} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
         </>
       )}
@@ -120,8 +120,26 @@ function InboundInfo({ i }) {
   )
 }
 
+/** Conectado al marcador pero sin «Disponible»: no le llega nada, y hay que decírselo */
+function NotAvailable({ api, me, s, reload, readOnly }) {
+  const [busy, run] = useAction()
+  if (!s.joined || s.call?.live || s.state === 'available' || s.state === 'wrap') return null
+  const label = me.states.find((x) => x.id === s.state)?.label || 'Desconectado'
+  const ready = async () => {
+    await run(() => api.put('cc/state', { state: 'available' }), 'Ya estás disponible')
+    window.dispatchEvent(new CustomEvent('zk:me'))
+    reload()
+  }
+  return (
+    <div class="alert alert-warn small cc-notready" role="status">
+      <span>Tu estado es «{label}»: no te llegan llamadas.</span>
+      {!readOnly && <button type="button" class="b b-primary b-sm" disabled={busy} onClick={ready}>Ponerme disponible</button>}
+    </div>
+  )
+}
+
 /** Marcación manual: recibir también las llamadas que manda el IVR */
-function InboundJoin({ s, join, busy, readOnly }) {
+function InboundJoin({ api, me, s, join, busy, readOnly, reload }) {
   return (
     <div class="card" style="margin-top:12px">
       <div class="cc-dial-head">
@@ -131,6 +149,7 @@ function InboundJoin({ s, join, busy, readOnly }) {
         </div>
         {!readOnly && <button class={'b ' + (s.joined ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => join(!s.joined)}>{s.joined ? 'Dejar de recibir' : 'Recibir entrantes'}</button>}
       </div>
+      <NotAvailable api={api} me={me} s={s} reload={reload} readOnly={readOnly} />
     </div>
   )
 }
@@ -156,7 +175,7 @@ function AutoCampaign({ s, manager, running, busy }) {
   )
 }
 
-function AutoAgent({ api, s, join, running, manager, busy, readOnly, reload }) {
+function AutoAgent({ api, me, s, join, running, manager, busy, readOnly, reload }) {
   const c = s.contact
   const inOnly = s.campaign.dialer.mode === 'inbound'
   return (
@@ -176,6 +195,7 @@ function AutoAgent({ api, s, join, running, manager, busy, readOnly, reload }) {
           </>
         )}
         {s.inbound && <InboundInfo i={s.inbound} />}
+        <NotAvailable api={api} me={me} s={s} reload={reload} readOnly={readOnly} />
         {!inOnly && s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">El marcador está en pausa: {s.inbound ? 'solo llegarán entrantes' : 'no llegarán llamadas'} hasta que lo arranquen.</div>}
       </div>
       {c && <ContactWork api={api} s={s} reload={reload} readOnly={readOnly} />}
@@ -277,7 +297,7 @@ function ContactWork({ api, s, reload, readOnly, onCall, callBusy, after }) {
           <DispositionPicker tree={s.campaign.dispositions} value={code} onChange={setCode} disabled={readOnly} />
           {outcome === 'callback' && <Field label="Volver a llamar el"><input type="datetime-local" value={cb} onInput={(e) => setCb(e.target.value)} /></Field>}
           <Field label="Nota"><input value={note} maxLength={2000} onInput={(e) => setNote(e.target.value)} /></Field>
-          <button class="b b-primary" disabled={busy || readOnly || !code}>Guardar resultado</button>
+          <button class="b b-primary" style="margin-top:14px" disabled={busy || readOnly || !code}>Guardar resultado</button>
         </form>
       </div>
     </div>

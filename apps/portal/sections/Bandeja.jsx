@@ -6,7 +6,7 @@ import { Fragment } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import './bandeja.css'
 import Markdown from '../../shared/Markdown.jsx'
-import { date } from '../../shared/api.js'
+import { date, serverNow } from '../../shared/api.js'
 import { toast } from '../../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction } from './common.jsx'
 import { Icon } from './icons.jsx'
@@ -33,7 +33,7 @@ const TICK = { sent: '✓', delivered: '✓✓', read: '✓✓', failed: '⚠ no
 
 const ago = (t) => {
   if (!t) return ''
-  const s = Math.max(0, Math.round((Date.now() - t) / 1000))
+  const s = Math.max(0, Math.round((serverNow() - t) / 1000))
   if (s < 60) return 'ahora'
   if (s < 3600) return `${Math.floor(s / 60)} min`
   if (s < 86400) return `${Math.floor(s / 3600)} h`
@@ -56,8 +56,8 @@ function beep() {
   } catch {}
 }
 
-/** WebSocket de la bandeja con reconexión y ping */
-function useInboxSocket(api, onEvent, enabled) {
+/** WebSocket de la bandeja con reconexión y ping. Mientras está abierto, la persona cuenta como conectada. */
+export function useInboxSocket(api, onEvent, enabled) {
   const cb = useRef(onEvent)
   cb.current = onEvent
   const [live, setLive] = useState(false)
@@ -148,9 +148,10 @@ export function Presence({ api, boot, reload, readOnly }) {
 
 /**
  * renderWork(detail, reload, close) = panel de gestión del Contact Center (formulario, tipificación, copiloto):
- * se muestra como pestaña «Gestión» junto a «Contacto». onEvent recibe los eventos del WebSocket.
+ * se muestra como pestaña «Gestión» junto a «Contacto».
+ * hub = { live, listen(fn) }: WebSocket que ya tiene abierto la app (Contact Center). Sin él, la bandeja abre el suyo.
  */
-export function Inbox({ api, boot, reloadBoot, readOnly, renderWork, onEvent }) {
+export function Inbox({ api, boot, reloadBoot, readOnly, renderWork, hub }) {
   const lead = boot.me.lead
   const [view, setView] = useState(() => (lead ? 'waiting' : 'mine'))
   const [queue, setQueue] = useState('')
@@ -185,28 +186,28 @@ export function Inbox({ api, boot, reloadBoot, readOnly, renderWork, onEvent }) 
     return () => clearInterval(t)
   }, [])
 
-  const live = useInboxSocket(
-    api,
-    (ev) => {
-      onEvent?.(ev)
-      if (ev.type?.startsWith('supervisor.')) return
-      // Varios eventos seguidos: una sola recarga
-      clearTimeout(refreshT.current)
-      refreshT.current = setTimeout(loadList, 250)
-      if (ev.type === 'reconnected') return loadDetail()
-      if (ev.conversation_id && ev.conversation_id === selRef.current) loadDetail()
-      if (ev.type === 'presence.changed') reloadBoot()
-      if (ev.type === 'conversation.escalated' && boot.presence.status !== 'offline') {
-        beep()
-        toast('Nueva conversación en espera')
-      }
-      if (ev.type === 'conversation.assigned' && ev.user_id === boot.me.id && ev.conversation_id !== selRef.current) {
-        beep()
-        toast('Te asignaron una conversación')
-      }
-    },
-    boot.ready,
-  )
+  const onEvent = (ev) => {
+    if (ev.type?.startsWith('supervisor.')) return
+    // Varios eventos seguidos: una sola recarga
+    clearTimeout(refreshT.current)
+    refreshT.current = setTimeout(loadList, 250)
+    if (ev.type === 'reconnected') return loadDetail()
+    if (ev.conversation_id && ev.conversation_id === selRef.current) loadDetail()
+    if (ev.type === 'presence.changed') reloadBoot()
+    if (ev.type === 'conversation.escalated' && boot.presence.status !== 'offline') {
+      beep()
+      toast('Nueva conversación en espera')
+    }
+    if (ev.type === 'conversation.assigned' && ev.user_id === boot.me.id && ev.conversation_id !== selRef.current) {
+      beep()
+      toast('Te asignaron una conversación')
+    }
+  }
+  const cb = useRef(onEvent)
+  cb.current = onEvent
+  const own = useInboxSocket(api, onEvent, boot.ready && !hub)
+  useEffect(() => hub?.listen((ev) => cb.current(ev)), [])
+  const live = hub ? hub.live : own
 
   // Contador de conversaciones sin asignar en la pestaña del navegador
   useEffect(() => {

@@ -3,7 +3,7 @@
   intentos de contacto al cliente y la conversación de origen con el formulario que llenó el agente.
 */
 import { useEffect, useState } from 'preact/hooks'
-import { date } from '../shared/api.js'
+import { date, serverNow } from '../shared/api.js'
 import { Field, Loading, PageHead, useAction } from '../portal/sections/common.jsx'
 import { Modal } from './lib.jsx'
 
@@ -14,7 +14,7 @@ const PRIO = { low: 'Baja', normal: 'Normal', high: 'Alta' }
 
 const slaText = (c) => {
   if (c.status === 'resolved') return 'Resuelto'
-  const ms = c.due_at - Date.now()
+  const ms = c.due_at - serverNow()
   if (ms < 0) return 'Vencido'
   const h = Math.floor(ms / 3_600_000)
   return h >= 24 ? `${Math.floor(h / 24)} d ${h % 24} h` : h ? `${h} h ${Math.floor((ms % 3_600_000) / 60_000)} min` : `${Math.max(1, Math.floor(ms / 60_000))} min`
