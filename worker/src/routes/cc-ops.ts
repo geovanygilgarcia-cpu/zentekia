@@ -453,7 +453,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   }
 
   /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) ---------- */
-  const telCtx = { env, request, url, tenant, me, cc, perms, need, check: () => void guard(request, env, auth), campaignOr404, audit }
+  const telCtx = { env, request, url, tenant, me, cc, perms, need, isAdmin, check: () => void guard(request, env, auth), campaignOr404, audit }
   const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub))
   if (tel) return tel
 

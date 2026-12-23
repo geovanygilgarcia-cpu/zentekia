@@ -54,15 +54,6 @@ export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; 
   return doc(steps.map(one).join(''))
 }
 
-/**
- * IVR con el número de prueba de Twilio: sin conferencia (ahí no se puede unir al asesor). La cola es un ciclo de
- * mensaje y música sobre la misma llamada; con la llamada cerrada se despide y cuelga.
- */
-export function renderTrial(steps: VoiceStep[], o: { key: string; hold: string; voice?: string }) {
-  const again = `<Redirect method="POST">${esc(o.hold)}</Redirect>`
-  return renderSteps(steps.filter((s) => s.do !== 'queue'), { ...o, room: '', conf: '' }).replace('</Response>', `${steps.some((s) => s.do === 'queue') ? again : ''}</Response>`)
-}
-
 /** Espera en la cola: mensaje y música, y al terminar vuelve a preguntar (waitUrl solo admite Say, Play, Pause y Redirect) */
 export function holdLoop(steps: Array<{ do: 'say'; text: string } | { do: 'play'; url: string }>, again: string, voice?: string) {
   if (!steps.length) return doc('<Pause length="5"/>')

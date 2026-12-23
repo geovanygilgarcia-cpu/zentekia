@@ -71,31 +71,36 @@ function Copy({ text }) {
   return <button type="button" class="link" onClick={() => navigator.clipboard.writeText(text).then(() => toast('Copiado')).catch(() => toast('Selecciónalo y cópialo a mano'))}>Copiar</button>
 }
 
-/** Datos para conectar el número o la troncal */
+/** Estado de la troncal; los datos para conectarla solo le llegan a un administrador, y se abren con el botón */
 function Trunk({ tel }) {
+  const [open, setOpen] = useState(false)
   return (
     <div class="card">
-      <div class="card-title">Troncal</div>
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px">
+        Troncal
+        {tel.inbound_url && (
+          <button type="button" class="b b-outline b-sm" aria-expanded={open} aria-controls="cc-trunk-data" onClick={() => setOpen(!open)}>
+            {open ? 'Ocultar datos de conexión' : 'Ver datos de conexión'}
+          </button>
+        )}
+      </div>
       <div class={'alert small ' + (tel.live ? 'alert-ok' : 'alert-warn')}>
         {tel.live ? <b>Twilio conectado.</b> : <><b>Telefonía simulada.</b> Puedes armar y probar el IVR aquí mismo. Para recibir llamadas reales falta cargar: <span class="mono">{tel.missing.join(', ')}</span>.</>}
       </div>
-      <dl class="cc-trunk small">
-        <dt>Cuando entra una llamada</dt>
-        <dd><span class="mono">{tel.inbound_url}</span> <Copy text={tel.inbound_url} /></dd>
-        <dt>Cuando termina</dt>
-        <dd><span class="mono">{tel.inbound_status_url}</span> <Copy text={tel.inbound_status_url} /></dd>
-        {tel.trial_url && (
-          <>
-            <dt>Número de prueba</dt>
-            <dd><span class="mono">{tel.trial_url}</span> <Copy text={tel.trial_url} /></dd>
-          </>
-        )}
-      </dl>
-      <ul class="small muted cc-trunk-how">
-        <li><b>Número de Twilio:</b> en el número, pega la primera en «A call comes in» y la segunda en «Call status changes», las dos con POST.</li>
-        {tel.trial_url && <li><b>Número de prueba de Twilio (solo en dev):</b> en Try out Voice → Receive a call → Custom, pega la URL «Número de prueba» con POST. Oyes el menú y la cola, y al asesor le aparece la llamada, pero sin audio. Esa URL lleva una clave: no la compartas.</li>}
-        <li><b>Otro proveedor SIP o tu servidor Linux (Asterisk, FreeSWITCH):</b> crea un dominio SIP en Twilio con esas mismas URL, autoriza la IP de tu proveedor o servidor y manda ahí las llamadas.</li>
-      </ul>
+      {open && tel.inbound_url && (
+        <div id="cc-trunk-data">
+          <dl class="cc-trunk small">
+            <dt>Cuando entra una llamada</dt>
+            <dd><span class="mono">{tel.inbound_url}</span> <Copy text={tel.inbound_url} /></dd>
+            <dt>Cuando termina</dt>
+            <dd><span class="mono">{tel.inbound_status_url}</span> <Copy text={tel.inbound_status_url} /></dd>
+          </dl>
+          <ul class="small muted cc-trunk-how">
+            <li><b>Número de Twilio:</b> en el número, pega la primera en «A call comes in» y la segunda en «Call status changes», las dos con POST.</li>
+            <li><b>Otro proveedor SIP o tu servidor Linux (Asterisk, FreeSWITCH):</b> crea un dominio SIP en Twilio con esas mismas URL, autoriza la IP de tu proveedor o servidor y manda ahí las llamadas.</li>
+          </ul>
+        </div>
+      )}
     </div>
   )
 }

@@ -32,9 +32,6 @@ export class TwilioError extends Error {
   }
 }
 
-/** URL del número de prueba: TRIAL_PATH + clave + /inbound/… */
-export const TRIAL_PATH = '/v1/tel/twilio/prueba/'
-
 export const roomOf = (callId: string) => `cc-${callId}`
 
 export class TwilioProvider implements TelephonyProvider {
@@ -133,33 +130,14 @@ export async function twilioSignature(authToken: string, url: string, params: Re
   return b64(await crypto.subtle.sign('HMAC', key, enc.encode(data)))
 }
 
-/**
- * Clave de la URL del número de prueba de Twilio: una por Contact Center, derivada del token (no hay que guardarla).
- * null = no se acepta (producción, o Twilio sin configurar).
- */
-export async function trialKey(env: Env, tenantId: string, ccId: string): Promise<string | null> {
-  if (env.TELEPHONY_TRIAL_NUMBER !== 'true' || !env.TWILIO_AUTH_TOKEN) return null
-  const key = await crypto.subtle.importKey('raw', enc.encode(env.TWILIO_AUTH_TOKEN), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`zentekia-numero-de-prueba:${tenantId}:${ccId}`)))
-  return [...mac.slice(0, 20)].map((x) => x.toString(16).padStart(2, '0')).join('')
-}
-
 /** Compara en tiempo constante */
-function sameText(a: string, b: string): boolean {
-  if (a.length !== b.length) return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
-}
-
-export async function validTrialKey(env: Env, tenantId: string, ccId: string, given: string): Promise<boolean> {
-  const want = await trialKey(env, tenantId, ccId)
-  return want != null && sameText(want, given)
-}
-
 export async function validTwilioSignature(authToken: string, url: string, params: Record<string, string>, header: string | null): Promise<boolean> {
   if (!header) return false
-  return sameText(await twilioSignature(authToken, url, params), header)
+  const want = await twilioSignature(authToken, url, params)
+  if (want.length !== header.length) return false
+  let diff = 0
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ header.charCodeAt(i)
+  return diff === 0
 }
 
 /* ---------- Access Token del Voice SDK (JWT HS256) ---------- */

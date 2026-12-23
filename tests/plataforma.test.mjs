@@ -2016,40 +2016,21 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
   const gone = await until(async () => ((await callOf(id4)).status === 'abandoned' ? true : null), 5000)
   assert.ok(gone, 'cumplida la espera máxima se despide y cuelga')
 
-  // ---- Número de prueba de Twilio (solo dev): sin firma, con la clave de la URL ----
-  const trialUrl = (await own.get(`${pd}/v1/cc/tel/status`)).json.trial_url
-  assert.match(trialUrl, /\/v1\/tel\/twilio\/prueba\/[0-9a-f]{40}\/inbound\//)
-  assert.equal((await ag1.get(`${pd}/v1/cc/tel/status`)).json.trial_url, undefined, 'el asesor no ve la clave')
-  const tk = trialUrl.match(/prueba\/([0-9a-f]{40})/)[1]
-  const trial = async (path, params, key = tk) => {
-    const r = await fetch(`${BASE}/v1/tel/twilio/prueba/${key}/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(params) })
-    return { status: r.status, text: await r.text() }
-  }
-  const inb = trialUrl.slice(trialUrl.indexOf('/inbound/') + 1)
-  assert.equal((await trial(inb, {}, 'a'.repeat(40))).status, 403, 'clave mala')
-  assert.equal((await trial(`inbound/${inb.split('/')[1]}/${crypto.randomUUID()}`, {})).status, 403, 'la clave es de un solo Contact Center')
-  assert.equal((await trial(`status/${id1}`, { CallStatus: 'completed' })).status, 403, 'la clave no abre otros webhooks')
-  assert.equal((await trial(`hold/${id1}`, {})).status, 403, 'ni las llamadas de un número propio')
-  const p1 = await trial(inb, { CallSid: 'CAprueba', From: '+525533331234', To: '+525500000001' })
-  assert.match(p1.text, /Gracias por llamar a Línea\.<\/Say><Gather /)
-  const pid = p1.text.match(/prueba\/[0-9a-f]{40}\/ivr\/([0-9a-f-]{36})/)[1]
-  const p2 = await trial(`ivr/${pid}`, { CallSid: 'CAprueba', Digits: '1' })
-  assert.match(p2.text, new RegExp(`<Response><Redirect method="POST">[^<]*/prueba/${tk}/hold/${pid}</Redirect></Response>`), 'sin conferencia')
-  assert.match((await trial(`hold/${pid}`, {})).text, /en la fila\.<\/Say><Play>[^<]*hold\.mp3<\/Play><Redirect/)
-  await ag1.post(`${pd}/v1/cc/dialer/join`, { campaign_id: ventas })
-  const pa = await until(async () => {
-    const s = (await ag1.get(`${pd}/v1/cc/dialer/session?campaign=${ventas}`)).json
-    return s.call?.id === pid && s.contact ? s : null
-  }, 8000)
-  assert.ok(pa, 'Ana no recibió la llamada del número de prueba')
-  assert.equal(pa.call.trial, true)
-  await sleep(1700)
-  assert.match((await trial(`hold/${pid}`, {})).text, /no permite conectar el audio/)
-  assert.equal((await callOf(pid)).status, 'bridged', 'no regresa a la cola aunque el cliente siga oyendo la espera')
-  assert.equal((await ag1.post(`${pd}/v1/cc/calls/${pid}/hangup`)).status, 200)
-  assert.match((await trial(`hold/${pid}`, {})).text, /La llamada terminó\. Gracias\.<\/Say><Hangup\/>/)
-  assert.equal((await ag1.post(`${pd}/v1/cc/dialer/contacts/${pa.contact.id}/result`, { code: 'volver_a_llamar', form: {} })).status, 200)
-  await ag1.post(`${pd}/v1/cc/dialer/leave`, { campaign_id: ventas })
+  // Los datos de conexión solo los ve un administrador, y la entrada con clave del número de prueba ya no existe
+  const st = (await own.get(`${pd}/v1/cc/tel/status`)).json
+  assert.ok(st.inbound_url && st.inbound_status_url)
+  assert.equal(st.trial_url, undefined)
+  const stAgent = (await ag1.get(`${pd}/v1/cc/tel/status`)).json
+  assert.equal(stAgent.inbound_url, undefined, 'el asesor no ve los datos de la troncal')
+  assert.equal(stAgent.inbound_status_url, undefined)
+  const ag2id = (await ag2.get(`${pd}/v1/inbox/bootstrap`)).json.me.id
+  const editorIvr = (await own.post(`${pd}/v1/cc/roles`, { name: 'Editor de IVR', base_role: 'agent', perms: ['workspace', 'flows.manage', 'dialer.manage'] })).json.id
+  assert.equal((await own.put(`${pd}/v1/cc/users/${ag2id}/role`, { cc_role_id: editorIvr })).status, 200)
+  assert.equal((await ag2.get(`${pd}/v1/cc/ivrs`)).status, 200)
+  assert.equal((await ag2.get(`${pd}/v1/cc/tel/status`)).json.inbound_url, undefined, 'edita el IVR, pero no es administrador')
+  assert.equal((await own.put(`${pd}/v1/cc/users/${ag2id}/role`, { cc_role_id: null })).status, 200)
+  const oldKey = createHmac('sha256', 'tw_test_token').update(`zentekia-numero-de-prueba:${tid}:${ccId}`).digest('hex').slice(0, 40)
+  assert.equal((await hook(`prueba/${oldKey}/${inboundPath}`, { CallSid: 'CAprueba', From: '+525533331234' }, false)).status, 403, 'la clave de prueba ya no abre nada')
 
   // Fuera de horario del IVR · IVR en pausa: vuelve al reparto directo de antes
   assert.equal((await save('active', { ...config, schedule: { ...config.schedule, days: [{ d: otroDia, from: '09:00', to: '10:00' }], closed_message: 'Cerrado por hoy.' } })).status, 200)
