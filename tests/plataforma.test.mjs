@@ -2008,3 +2008,136 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
   await ag1.put(`${pd}/v1/cc/state`, { state: 'offline' })
   await ag2.put(`${pd}/v1/cc/state`, { state: 'offline' })
 })
+
+/* ---------- seguridad: accesos, 2FA, permisos y países del marcador ---------- */
+test('seguridad: límite de intentos por cuenta, 2FA, roles, colas y países permitidos', async () => {
+  const cc = `seg${run}`
+  const slug = `seguridad-${run}`
+  const pd = `/p/${slug}/v1`
+  const PW = 'ClaveSegura123'
+  const t = await admin.post('/admin/v1/tenants', { name: 'Seguridad', slug, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: PW, products: { va: false, cc: true, cc_seats: 9, cc_name: cc, cc_ai: true } })
+  assert.equal(t.status, 200, t.text)
+  assert.equal((await admin.post(`/admin/v1/tenants/${t.json.id}/cc-admin`, { username: 'jefe', password: PW, scope: 'cc' })).status, 200)
+  const tryLogin = (u, password, ip, br = new Browser()) => br.post(`${pd}/auth/login`, { email: `${u}@${cc}`, password }, { 'CF-Connecting-IP': ip })
+  const login = async (u, ip = '10.90.0.1') => {
+    const br = new Browser()
+    const r = await tryLogin(u, PW, ip, br)
+    assert.equal(r.status, 200, r.text)
+    br.csrf = r.json.csrf
+    return br
+  }
+  const jefe = await login('jefe')
+  for (const [username, role] of [['ag1', 'agent'], ['ag2', 'agent'], ['sup', 'supervisor']]) {
+    const r = await jefe.post(`${pd}/team/agents`, { username, password: PW, role })
+    assert.equal(r.status, 200, r.text)
+  }
+  const users = (await jefe.get(`${pd}/team`)).json.users
+  const uid = (n) => users.find((u) => u.email === `${n}@${cc}`).id
+
+  // Editar un Contact Center sin mandar `ai` no le apaga la IA
+  const ccId = (await ccsOf(t.json.id))[0].id
+  assert.equal((await admin.put(`/admin/v1/tenants/${t.json.id}/contact-centers/${ccId}`, { label: 'Con IA' })).status, 200)
+  assert.ok((await ccsOf(t.json.id))[0].ai, 'la IA sigue prendida')
+
+  /* 1. Intentos */
+  // Una oficina entera entra desde la misma IP: los accesos correctos no gastan el límite
+  const office = await Promise.all(Array.from({ length: 12 }, () => tryLogin('ag1', PW, '10.90.0.9')))
+  assert.ok(office.filter((r) => r.status === 200).length >= 6)
+  for (let i = 0; i < 25; i++) assert.equal((await tryLogin(i % 2 ? 'ag2' : 'sup', PW, '10.90.0.8')).status, 200)
+  // La misma IP con el mismo usuario: 6 fallos y se bloquea, aunque lleguen todos a la vez
+  const burst = await Promise.all(Array.from({ length: 15 }, () => tryLogin('jefe', 'mala', '10.90.1.1')))
+  assert.equal(burst.filter((r) => r.status === 401).length, 6)
+  assert.equal(burst.filter((r) => r.status === 429).length, 9)
+  // Repartido entre muchas IP: el tope por cuenta (50 por hora) lo detiene aunque luego atinen a la contraseña
+  let tries = 6
+  for (let k = 0; k < 10; k++) {
+    const rs = await Promise.all(Array.from({ length: 5 }, (_, i) => tryLogin('jefe', 'mala', `10.91.${k}.${i + 1}`)))
+    tries += rs.filter((r) => r.status === 401).length
+  }
+  assert.equal(tries, 50)
+  assert.equal((await tryLogin('jefe', PW, '10.92.0.1')).status, 429, 'IP nueva: bloqueada')
+  const viaCc = await new Browser().post('/cc/v1/login', { login: `jefe@${cc}`, password: PW }, { 'CF-Connecting-IP': '10.92.0.2' })
+  assert.equal(viaCc.status, 429, 'la entrada única comparte el límite')
+  // …pero la persona sigue entrando desde donde siempre entra
+  assert.equal((await tryLogin('jefe', PW, '10.90.0.1')).status, 200)
+
+  /* 2. 2FA: con la sesión abierta no se puede apagar sin la contraseña */
+  const ag2 = await login('ag2')
+  const setup = await ag2.post(`${pd}/auth/totp/setup`)
+  assert.equal((await ag2.post(`${pd}/auth/totp/enable`, { code: totp(setup.json.secret) })).status, 200)
+  assert.equal((await ag2.post(`${pd}/auth/totp/setup`)).json.error.code, 'totp_active')
+  assert.equal((await ag2.get(`${pd}/auth/me`)).json.user.totp_enabled, true)
+  assert.equal((await tryLogin('ag2', PW, '10.90.0.1')).json.state, 'totp')
+  assert.equal((await ag2.post(`${pd}/auth/totp/disable`, { password: 'mala' })).status, 401)
+  assert.equal((await ag2.post(`${pd}/auth/totp/disable`, { password: PW })).status, 200)
+  // Cambiar la contraseña también tiene límite
+  const pws = []
+  for (let i = 0; i < 9; i++) pws.push((await ag2.post(`${pd}/auth/password`, { current: 'mala', next: 'OtraClave1234' })).status)
+  assert.deepEqual(pws, [...Array(8).fill(401), 429])
+
+  /* 3. Roles: quien solo tiene «Roles y acceso» no degrada a un administrador ni toca roles de administración */
+  const role = await jefe.post(`${pd}/cc/roles`, { name: 'Accesos', base_role: 'supervisor', perms: ['access.manage', 'workspace'] })
+  assert.equal((await jefe.put(`${pd}/cc/users/${uid('sup')}/role`, { cc_role_id: role.json.id })).status, 200)
+  const sup = await login('sup')
+  assert.equal((await sup.put(`${pd}/cc/users/${uid('jefe')}/role`, { role: 'agent', cc_role_id: null })).status, 403)
+  assert.equal((await jefe.get(`${pd}/team`)).status, 200, 'sigue siendo administrador')
+  assert.equal((await sup.put(`${pd}/cc/roles/${role.json.id}`, { name: 'x', base_role: 'agent', perms: [] })).status, 403)
+  assert.equal((await sup.del(`${pd}/cc/roles/${role.json.id}`)).status, 403)
+  assert.equal((await sup.put(`${pd}/cc/users/${uid('ag2')}/role`, { role: 'backoffice', cc_role_id: null })).status, 200, 'lo demás sí puede')
+  await sup.put(`${pd}/cc/users/${uid('ag2')}/role`, { role: 'agent', cc_role_id: null })
+
+  /* 4. Conversaciones de colas ajenas */
+  const ag1 = await login('ag1')
+  const q = await jefe.post(`${pd}/inbox/queues`, { name: 'VIP', members: [uid('ag1')] })
+  assert.equal(q.status, 200, q.text)
+  await ag1.put(`${pd}/cc/state`, { state: 'available' })
+  const key = (await jefe.get(`${pd}/cc/channels`)).json.items[0].widget_key
+  const chat = await widgetChat(key, BASE, 'quiero hablar con una persona')
+  assert.ok(chat.conv, JSON.stringify(chat))
+  assert.equal((await jefe.post(`${pd}/inbox/conversations/${chat.conv}/transfer`, { queue_id: q.json.id })).status, 200)
+  const conv = `${pd}/cc/conversations/${chat.conv}`
+  assert.equal((await ag2.get(`${conv}/work`)).status, 404)
+  assert.equal((await ag2.post(`${conv}/assist`)).status, 404)
+  assert.equal((await ag2.post(`${conv}/case`, { subject: 'No es mía' })).status, 404)
+  assert.equal((await ag1.get(`${conv}/work`)).status, 200)
+  assert.equal((await ag1.post(`${conv}/assist`)).status, 200)
+  assert.equal((await jefe.get(`${conv}/work`)).status, 200)
+  // Backoffice la ve cuando ya se la derivaron como caso
+  await jefe.put(`${pd}/cc/users/${uid('ag2')}/role`, { role: 'backoffice', cc_role_id: null })
+  assert.equal((await ag2.get(`${conv}/work`)).status, 404)
+  assert.equal((await ag1.post(`${conv}/case`, { subject: 'Revisar factura' })).status, 200)
+  assert.equal((await ag2.get(`${conv}/work`)).status, 200)
+
+  /* 5. Marcador: solo México mientras no se permitan otros países */
+  const camp = await jefe.post(`${pd}/cc/campaigns`, { name: 'Países' })
+  assert.equal(camp.status, 200, camp.text)
+  const cid = camp.json.id
+  const base = (await jefe.get(`${pd}/cc/campaigns/${cid}`)).json.config
+  const dialer = { ...base.dialer, mode: 'predictive', legal_hours: { ...base.dialer.legal_hours, enabled: false } }
+  assert.equal((await jefe.put(`${pd}/cc/campaigns/${cid}`, { config: { ...base, voice: true, schedule: { ...base.schedule, days: [] }, dialer } })).status, 200)
+  assert.equal((await jefe.post(`${pd}/cc/campaigns/${cid}/status`, { status: 'active' })).status, 200)
+  assert.equal((await jefe.post(`${pd}/cc/campaigns/${cid}/lists`, { name: 'Fuera', rows: [{ name: 'Satélite', phone: '+88213000005' }, { name: 'Somalia', phone: '+252555123405' }] })).status, 200)
+  // Llamada manual: se rechaza con un mensaje claro
+  const next = await ag1.post(`${pd}/cc/dialer/next`, { campaign_id: cid })
+  assert.ok(next.json?.contact, next.text)
+  const call = await ag1.post(`${pd}/cc/calls/manual`, { contact_id: next.json.contact.id })
+  assert.equal(call.json.error?.code, 'country', call.text)
+  const done = await ag1.post(`${pd}/cc/dialer/contacts/${next.json.contact.id}/result`, { code: 'no_contacto/no_contesta' })
+  assert.equal(done.status, 200, done.text)
+  // Automática: el contacto queda excluido y se marca el de México
+  assert.equal((await jefe.post(`${pd}/cc/campaigns/${cid}/lists`, { name: 'México', rows: [{ name: 'Persona', phone: '5512349905' }] })).status, 200)
+  assert.equal((await jefe.post(`${pd}/cc/campaigns/${cid}/dialer`, { running: true })).status, 200)
+  await ag1.put(`${pd}/cc/state`, { state: 'available' })
+  assert.equal((await ag1.post(`${pd}/cc/dialer/join`, { campaign_id: cid })).status, 200)
+  const calls = await until(async () => {
+    await ag1.get(`${pd}/cc/dialer/session?campaign=${cid}`)
+    const r = (await jefe.get(`${pd}/cc/calls?campaign=${cid}`)).json.items
+    return r.length ? r : null
+  }, 20_000)
+  assert.deepEqual(calls?.map((c) => c.to), ['+525512349905'])
+  const contacts = (await jefe.get(`${pd}/cc/campaigns/${cid}/contacts`)).json.items
+  assert.equal(contacts.filter((c) => c.status === 'excluded' && c.last_code === 'pais_no_permitido').length, 1)
+  await jefe.post(`${pd}/cc/campaigns/${cid}/dialer`, { running: false })
+  await ag1.post(`${pd}/cc/dialer/leave`, { campaign_id: cid })
+  await ag1.put(`${pd}/cc/state`, { state: 'offline' })
+})

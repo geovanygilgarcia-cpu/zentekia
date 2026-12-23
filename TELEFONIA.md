@@ -54,6 +54,7 @@ El resultado depende del último dígito del teléfono:
 | `TWILIO_TWIML_APP_SID` | variable (AP…) | TwiML App del softphone |
 | `TWILIO_CALLER_ID` | variable (+52…) | Número de salida por defecto (cada campaña puede poner otro) |
 | `TELEPHONY_PUBLIC_URL` | variable | URL pública de los webhooks. En dev: `https://dev.zentekia.com`. En producción, si no se pone, se usa `https://chat.zentekia.com` |
+| `TELEPHONY_COUNTRIES` | opcional | Países a los que se puede llamar: prefijos sin `+`, separados por coma (`52,1`). Si no se pone, solo México (`52`). Un contacto de otro país no se marca: queda como excluido |
 | `TWILIO_VOICE` | opcional | Voz de los mensajes (por defecto `Polly.Mia`) |
 | `TELEPHONY_SIMULATED` | opcional | `true` obliga al modo simulado aunque haya credenciales |
 

@@ -133,10 +133,24 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const pr = await projectOr404(projectId)
     return { campaignId: null, campaignIds: await ops.campaignIdsOfProject(cc.id, pr.id), project: pr }
   }
-  /** Conversación del Contact Center que puede ver quien pregunta */
-  const convOr404 = async (id: string) => {
+  /**
+    Conversación del Contact Center que puede ver quien pregunta. Misma regla que la bandeja (routes/inbox.ts): supervisión
+    ve todo; los demás, lo suyo, lo que no tiene cola y lo de sus colas. Quien trabaja casos ve también las derivadas.
+    `all`: para acciones cuyo permiso ya cubre todo el Contact Center (calidad, supervisión).
+  */
+  const convOr404 = async (id: string, all = false) => {
     const c = await inbox.conversation(id)
     if (!c || !(await inbox.inScope(c))) fail(404, 'not_found', 'Conversación no encontrada.')
+    const visible =
+      all ||
+      isLead ||
+      impersonating ||
+      ['owner', 'editor', 'supervisor'].includes(me.role) ||
+      c!.assignee_user_id === me.id ||
+      !c!.queue_id ||
+      (await inbox.queuesOf(me.id)).includes(c!.queue_id) ||
+      (perms.has('backoffice.cases') && Boolean(await ops.caseOfConversation(c!.id)))
+    if (!visible) fail(404, 'not_found', 'Conversación no encontrada.')
     return c! as InboxConversation & { campaign_id?: string | null; disposition_code?: string | null; channel_id?: string | null }
   }
   const isLead = perms.has('supervision.view')
@@ -144,6 +158,10 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   const isAdmin = impersonating || me.role === 'owner' || me.role === 'editor'
   const noEscalation = (role: string, permsList: string[]) => {
     if (!isAdmin && (role === 'editor' || permsList.includes('access.manage'))) fail(403, 'forbidden', 'Solo un administrador puede dar permisos de administración o de roles y acceso.')
+  }
+  /** Un rol personalizado con poderes de administración solo lo toca un administrador */
+  const adminRoleGuard = (r: { base_role: string; perms_json: string }) => {
+    if (!isAdmin && (r.base_role === 'editor' || parseJson<string[]>(r.perms_json, []).includes('access.manage'))) fail(403, 'forbidden', 'Solo un administrador puede cambiar un rol con permisos de administración o de roles y acceso.')
   }
   let p: Record<string, string> | null
 
@@ -200,7 +218,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     need('workspace')
     const conv = await convOr404(p.id!)
     if (!isLead && conv.assignee_user_id !== me.id) fail(403, 'forbidden', 'Solo puedes tipificar las conversaciones que atiendes.')
-    const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.unknown()).default({}), note: z.string().trim().max(2000).optional(), close: z.boolean().default(false) }))
+    const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.string(), z.unknown()).default({}), note: z.string().trim().max(2000).optional(), close: z.boolean().default(false) }))
     const agent = await repo.agent(conv.agent_id)
     const campRow = conv.campaign_id ? await ops.campaign(cc.id, conv.campaign_id) : agent ? (await channelRoute(env, tenant, agent, conv.channel === 'whatsapp' ? 'whatsapp' : 'web', false)).campaign : null
     if (!campRow) fail(400, 'no_campaign', 'Esta conversación no pertenece a ninguna campaña: no hay tipificaciones que aplicar.')
@@ -325,7 +343,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
 
   if ((p = match('conversations/:id/whisper', sub)) && m === 'POST') {
     need('supervision.act')
-    const conv = await convOr404(p.id!)
+    const conv = await convOr404(p.id!, true)
     const b = await readJson(request, z.object({ text: z.string().trim().min(1).max(1000) }))
     await addNote(env, tenant.id, conv.id, me.id, `🔈 Susurro de supervisión: ${b.text}`)
     if (conv.assignee_user_id) await userEvent(env, tenant.id, conv.assignee_user_id, { type: 'supervisor.whisper', conversation_id: conv.id, text: b.text, from: me.name || me.email })
@@ -514,7 +532,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (!contact || contact.assigned_user_id !== me.id || contact.status !== 'in_progress') fail(404, 'not_found', 'Ese contacto no lo tienes en curso.')
     const c = await campaignOr404(contact!.campaign_id)
     const cfg = campaignConfig(c)
-    const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.unknown()).default({}), note: z.string().trim().max(2000).optional(), callback_at: z.number().int().optional() }))
+    const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.string(), z.unknown()).default({}), note: z.string().trim().max(2000).optional(), callback_at: z.number().int().optional() }))
     const d = findDisposition(cfg, b.code)
     if (!d) fail(400, 'disposition', 'Elige una tipificación de la lista.')
     if (d!.outcome === 'effective') {
@@ -881,10 +899,10 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   }
   if (sub === 'qa/evals' && m === 'POST') {
     need('quality.evaluate')
-    const b = await readJson(request, z.object({ form_id: z.string().max(64), conversation_id: z.string().max(64), scores: z.record(z.number().min(0).max(1)), comment: z.string().trim().max(4000).optional() }))
+    const b = await readJson(request, z.object({ form_id: z.string().max(64), conversation_id: z.string().max(64), scores: z.record(z.string(), z.number().min(0).max(1)), comment: z.string().trim().max(4000).optional() }))
     const f = await ops.qaForm(cc.id, b.form_id)
     if (!f) fail(404, 'not_found', 'Formulario no encontrado.')
-    const conv = await convOr404(b.conversation_id)
+    const conv = await convOr404(b.conversation_id, true)
     const crit = parseJson<Array<{ key: string; weight: number; critical?: boolean }>>(f!.criteria_json, [])
     const total = crit.reduce((a, c) => a + c.weight, 0) || 1
     // Puntaje 0-100 ponderado; un criterio crítico en 0 deja la evaluación en 0
@@ -896,7 +914,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   }
   if ((p = match('qa/conversations/:id', sub)) && m === 'GET') {
     need('quality.evaluate')
-    const conv = await convOr404(p.id!)
+    const conv = await convOr404(p.id!, true)
     const msgs = (await inbox.timeline(conv.id, 400)).filter((x) => x.kind === 'text' || x.kind === 'note' || x.kind === 'event')
     return json({ conversation: { id: conv.id, contact_name: conv.contact_name, channel: conv.channel === 'whatsapp' ? 'whatsapp' : 'web', assignee_user_id: conv.assignee_user_id, disposition: (conv as { disposition_label?: string | null }).disposition_label ?? null, summary: conv.summary }, messages: msgs.map((x) => ({ id: x.id, role: x.role, sender: x.sender, kind: x.kind, content: x.content, created_at: x.created_at, author: x.author_name || x.author_email })) })
   }
@@ -941,6 +959,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     need('access.manage')
     const r = await ops.role(p.id!)
     if (!r || r.cc_id !== cc.id) fail(404, 'not_found', 'Rol no encontrado.')
+    if (m !== 'GET') adminRoleGuard(r!)
     if (m === 'PUT') {
       const b = await readJson(request, roleBody)
       noEscalation(b.base_role, b.perms)
@@ -972,7 +991,9 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     }
     noEscalation(role, granted)
     // Tampoco se le quita el rol a un administrador si quien lo cambia no lo es
-    if (!isAdmin && u!.role === 'editor') fail(403, 'forbidden', 'Solo un administrador puede cambiar el rol de otro administrador.')
+    if (!isAdmin && (u!.role === 'editor' || u!.role === 'owner')) fail(403, 'forbidden', 'Solo un administrador puede cambiar el rol de otro administrador.')
+    // El dueño del Contact Center solo lo cambia otro dueño (igual que en Equipo)
+    if (u!.role === 'owner' && !impersonating && me.role !== 'owner') fail(403, 'forbidden', 'Solo un dueño puede cambiar el rol de otro dueño.')
     if (!(CC_BASE_ROLES as readonly string[]).includes(role) && u!.role !== role) fail(400, 'role', 'Rol no válido.')
     if (isLicensedRole(role) && !isLicensedRole(u!.role) && (await new ContactCenterRepo(env.DB).seatsUsed(tenant.id, cc.id)) >= cc.seats) fail(400, 'no_seats', `Ya usas las ${cc.seats} licencias de ${cc.name}.`)
     await ops.setUserRole(u!.id, role, b.cc_role_id)

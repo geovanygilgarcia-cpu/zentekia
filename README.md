@@ -20,7 +20,7 @@ Instalación en el sitio del cliente (una línea):
 - **Clientes (tenants) aislados**: el `tenant_id` siempre sale del servidor (llave del widget validada o sesión del portal).
   Todas las consultas pasan por `worker/src/db/tenant-repo.ts`, que agrega `tenant_id` a cada una.
   Vectores en un namespace por cliente y un segundo filtro en D1. Pruebas automáticas de aislamiento en `tests/`.
-- **Acceso**: correo + contraseña (PBKDF2-SHA256, 100 000 iteraciones), TOTP obligatorio para superadmin y owners,
+- **Acceso**: correo + contraseña (PBKDF2-SHA256, 100 000 iteraciones), TOTP obligatorio para el superadmin (opcional para los usuarios de clientes, salvo que su Contact Center lo exija),
   cookies `__Host-` HttpOnly/Secure/SameSite=Lax, CSRF en cada cambio, roles owner/editor,
   e impersonación de soporte en solo lectura y con auditoría.
 - **Widget**: iframe aislado con `frame-ancestors` igual a los dominios permitidos de cada cliente,

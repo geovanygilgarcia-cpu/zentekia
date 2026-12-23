@@ -56,7 +56,7 @@ export const campaignConfigSchema = z.object({
       off_hours: z.enum(['queue', 'message', 'close']).default('message'),
       off_message: z.string().trim().max(500).default('Estamos fuera de horario. Te responderemos en cuanto abramos.'),
     })
-    .default({}),
+    .prefault({}),
   goals: z
     .object({
       sl_pct: z.number().min(1).max(100).default(80),
@@ -64,7 +64,7 @@ export const campaignConfigSchema = z.object({
       contact_rate: z.number().min(0).max(100).default(35),
       aht_sec: z.number().int().min(0).max(36_000).default(0),
     })
-    .default({}),
+    .prefault({}),
   dispositions: z.array(disposition).max(40).default([]),
   require_disposition: z.boolean().default(true),
   form: z.array(formField).max(40).default([]),
@@ -76,13 +76,13 @@ export const campaignConfigSchema = z.object({
       voice: z.enum(MODES).default('human'),
       email: z.enum(MODES).default('human'),
     })
-    .default({}),
+    .prefault({}),
   ai: z
     .object({
       agent_label: z.string().trim().max(80).default(''),
       max_turns: z.number().int().min(0).max(50).default(6),
     })
-    .default({}),
+    .prefault({}),
   dialer: z
     .object({
       mode: z.enum(['preview', 'progressive', 'predictive', 'auto', 'inbound']).default('progressive'),
@@ -112,7 +112,7 @@ export const campaignConfigSchema = z.object({
           weekdays: z.object({ from: hhmm, to: hhmm }).default({ from: '09:00', to: '21:00' }),
           weekend: z.object({ from: hhmm, to: hhmm }).default({ from: '09:00', to: '18:00' }),
         })
-        .default({}),
+        .prefault({}),
       /** Máximo de intentos al mismo contacto en un día */
       daily_max: z.number().int().min(1).max(10).default(3),
       /** Modo automático: líneas simultáneas y mensaje que escucha quien contesta */
@@ -128,13 +128,13 @@ export const campaignConfigSchema = z.object({
           abandoned: z.string().max(130).default(''),
           delivered: z.string().max(130).default(''),
         })
-        .default({}),
+        .prefault({}),
       template: z
         .object({ channel_id: z.string().max(64).default(''), name: z.string().max(512).default(''), language: z.string().max(15).default('es_MX'), params: z.array(z.string().max(60)).max(20).default([]) })
         .nullable()
         .default(null),
     })
-    .default({}),
+    .prefault({}),
 })
 export type CampaignConfig = z.infer<typeof campaignConfigSchema>
 
