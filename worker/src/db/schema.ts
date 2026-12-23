@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '16'
+const SCHEMA_VERSION = '17'
 
 let ready: Promise<void> | null = null
 
@@ -298,6 +298,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV14(db)
       await migrateV15(db)
       await migrateV16(db)
+      await migrateV17(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -946,6 +947,18 @@ async function migrateV16(db: D1Database) {
       )`,
       'CREATE INDEX IF NOT EXISTS ix_ivrs_cc ON cc_ivrs(tenant_id, cc_id, status)',
       'CREATE INDEX IF NOT EXISTS ix_calls_inbound ON cc_calls(tenant_id, cc_id, direction, created_at)',
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/** v17: límite de intentos de acceso, compartido por todas las copias del Worker (auth/attempts.ts) */
+async function migrateV17(db: D1Database) {
+  await db.batch(
+    [
+      'CREATE TABLE IF NOT EXISTS auth_attempts (k TEXT PRIMARY KEY, n INTEGER NOT NULL, reset_at INTEGER NOT NULL)',
+      'CREATE INDEX IF NOT EXISTS ix_attempts_reset ON auth_attempts(reset_at)',
+      // «¿esta persona ya entró desde esta IP?»
+      "CREATE INDEX IF NOT EXISTS ix_audit_login ON audit_log(actor_id, ip, created_at) WHERE action = 'auth.login'",
     ].map((s) => db.prepare(s)),
   )
 }

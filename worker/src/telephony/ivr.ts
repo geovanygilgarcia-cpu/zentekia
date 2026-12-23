@@ -43,7 +43,7 @@ export type IvrMenu = z.infer<typeof menu>
 export const ivrConfigSchema = z.object({
   /** Números (DID) que atiende este IVR; vacío = todos los que no tengan uno propio */
   numbers: z.array(z.string().trim().regex(/^\+\d{8,15}$/, 'usa formato +52…')).max(50).default([]),
-  greeting: prompt.default({}),
+  greeting: prompt.prefault({}),
   /** El primero es el menú principal */
   menus: z.array(menu).min(1).max(20),
   timeout_sec: z.number().int().min(2).max(20).default(6),
@@ -57,7 +57,7 @@ export const ivrConfigSchema = z.object({
       days: z.array(z.object({ d: z.number().int().min(0).max(6), from: hhmm, to: hhmm })).max(14).default([]),
       closed_message: z.string().trim().max(500).default('Gracias por llamar. En este momento estamos fuera de horario. Por favor llame más tarde.'),
     })
-    .default({}),
+    .prefault({}),
   queue: z
     .object({
       message: z.string().trim().max(500).default('Todos nuestros asesores están ocupados. Por favor espere en la línea.'),
@@ -67,7 +67,7 @@ export const ivrConfigSchema = z.object({
       max_wait_sec: z.number().int().min(15).max(3600).default(300),
       timeout_message: z.string().trim().max(500).default('No pudimos atenderle en este momento. Por favor intente más tarde.'),
     })
-    .default({}),
+    .prefault({}),
 })
 export type IvrConfig = z.infer<typeof ivrConfigSchema>
 

@@ -42,6 +42,8 @@ export interface Env {
   TWILIO_TWIML_APP_SID?: string
   /** Número de salida por defecto en formato +52… (cada campaña puede poner el suyo) */
   TWILIO_CALLER_ID?: string
+  /** Países a los que se puede llamar: prefijos sin + separados por coma (p. ej. "52,1"). Por defecto solo México (52) */
+  TELEPHONY_COUNTRIES?: string
   /** Voz de los mensajes (<Say>); por defecto Polly.Mia */
   TWILIO_VOICE?: string
   /** Solo pruebas: base de la REST de Twilio */

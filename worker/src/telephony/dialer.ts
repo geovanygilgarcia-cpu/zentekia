@@ -275,6 +275,10 @@ export class Dialer {
         await this.ops.contactResult(c.id, { status: 'excluded', next_at: 0, code: 'excluido' })
         continue
       }
+      if (!countryAllowed(this.env, c.phone!)) {
+        await this.ops.contactResult(c.id, { status: 'excluded', next_at: 0, code: 'pais_no_permitido' })
+        continue
+      }
       const r = await this.q("UPDATE cc_contacts SET status = 'in_progress', assigned_user_id = NULL, attempts = attempts + 1, last_at = ? WHERE tenant_id = ? AND id = ? AND status = 'pending'", t, this.tenantId, c.id).run()
       if (r.meta.changes > 0) out.push({ ...c, status: 'in_progress', attempts: c.attempts + 1 })
     }
@@ -283,6 +287,7 @@ export class Dialer {
 
   /** Lanza una llamada a un contacto (marcador o click-to-call del asesor) */
   async place(campaign: CampaignRow, cfg: CampaignConfig, ct: ContactRow, kind: CallRow['kind'], reservedUserId: string | null): Promise<CallRow> {
+    if (!countryAllowed(this.env, ct.phone!)) throw new DialerError(400, 'country', 'Ese número es de un país al que no se permite llamar.')
     const id = crypto.randomUUID()
     const t = Date.now()
     const to = e164(ct.phone!)
@@ -533,6 +538,13 @@ export function e164(phone: string): string {
   const d = phone.replace(/\D/g, '')
   if (phone.trim().startsWith('+')) return `+${d}`
   return d.length === 10 ? `+52${d}` : `+${d}`
+}
+
+/** ¿Se puede llamar a este número? Evita cargos por llamadas a otros países (TELEPHONY_COUNTRIES; por defecto solo México) */
+export function countryAllowed(env: Pick<Env, 'TELEPHONY_COUNTRIES'>, phone: string): boolean {
+  const list = (env.TELEPHONY_COUNTRIES ?? '').split(',').map((x) => x.replace(/\D/g, '')).filter(Boolean)
+  const to = e164(phone).slice(1)
+  return (list.length ? list : ['52']).some((p) => to.startsWith(p))
 }
 
 /** Ciclo de todas las campañas con el marcador corriendo (cron) */

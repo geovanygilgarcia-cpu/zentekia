@@ -27,11 +27,11 @@ import {
   portalCookieName,
   sessionCookieMaxAge,
   setCookie,
-  tooManyAttempts,
   totpNeeded,
   totpRequired,
   type AuthContext,
 } from '../auth/session'
+import { accountKey, accountLocked, attemptOk, LOGIN_IP_MAX, LOGIN_MAX, tooManyAttempts } from '../auth/attempts'
 import { clientIp, fail, json, randomToken, readJson, safeEqual, sha256Hex } from '../lib/http'
 import { adminUrl } from '../lib/hosts'
 import { sendEmail } from '../lib/email'
@@ -48,9 +48,9 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
 
   if (sub === 'login' && m === 'POST') {
     const body = await readJson(request, z.object({ email: emailSchema, password: z.string().min(1).max(200) }))
-    if (tooManyAttempts(`${ip}:${body.email}`) || tooManyAttempts(`ip:${ip}`, 30)) {
-      fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
-    }
+    const who = `login:${kind === 'admin' ? 'admin' : tenant!.id}:${ip}:${body.email}`
+    const acct = accountKey(tenant?.id ?? null, body.email)
+    if ((await tooManyAttempts(env.DB, who, LOGIN_MAX)) || (await tooManyAttempts(env.DB, `ip:${ip}`, LOGIN_IP_MAX))) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
     let user: UserRow | null
     if (kind === 'admin') {
       user = await repo.superadminByEmail(body.email)
@@ -58,12 +58,14 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
     } else {
       user = await repo.tenantUserByEmail(tenant!.id, body.email)
     }
+    if (await accountLocked(env.DB, acct, user?.id ?? null, ip)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
     const ok = await verifyPassword(body.password, user?.password_hash)
     if (!user || !ok || user.status !== 'active') {
       await repo.audit({ actor_id: user?.id ?? null, actor_email: body.email, tenant_id: tenant?.id ?? null, action: 'auth.login_failed', ip })
       fail(401, 'bad_credentials', kind === 'portal' ? 'Usuario o contraseña incorrectos.' : 'Correo o contraseña incorrectos.')
     }
     const u = user!
+    await attemptOk(env.DB, { clear: [who], refund: [`ip:${ip}`, acct] })
     if (kind === 'portal' && tenant!.status === 'suspended') fail(403, 'suspended', 'Esta cuenta está suspendida. Contacta a Zentekia.')
     // El Contact Center de la persona puede exigir verificación en dos pasos (Roles y acceso)
     const needsTotp = totpNeeded(env, u) || (kind === 'portal' && (await ccForcesMfa(env.DB, u)))
@@ -112,7 +114,7 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
   if (sub === 'forgot' && m === 'POST') {
     if (kind !== 'admin') fail(404, 'not_found', 'Ruta no encontrada.')
     const { email } = await readJson(request, z.object({ email: emailSchema }))
-    if (tooManyAttempts(`forgot:${email}`, 3) || tooManyAttempts(`forgot-ip:${ip}`, 10)) {
+    if ((await tooManyAttempts(env.DB, `forgot:${email}`, 3)) || (await tooManyAttempts(env.DB, `forgot-ip:${ip}`, 10))) {
       fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
     }
     const emailEnabled = Boolean(env.RESEND_API_KEY)
@@ -144,7 +146,7 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
   if (sub === 'reset' && m === 'POST') {
     if (kind !== 'admin') fail(404, 'not_found', 'Ruta no encontrada.')
     const body = await readJson(request, z.object({ token: z.string().min(20).max(200), password: z.string().max(200) }))
-    if (tooManyAttempts(`reset-ip:${ip}`, 10)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+    if (await tooManyAttempts(env.DB, `reset-ip:${ip}`, 10)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
     const pol = passwordPolicy(body.password)
     if (pol) fail(400, 'weak_password', pol)
     const hash = await sha256Hex(body.token)
@@ -174,16 +176,19 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
 
   if (sub === 'totp/verify' && m === 'POST') {
     const { code } = await readJson(request, z.object({ code: z.string().max(12) }))
-    if (tooManyAttempts(`totp:${c.user.id}`, 8)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+    if (await tooManyAttempts(env.DB, `totp:${c.user.id}`, 8)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
     if (!c.user.totp_enabled || !c.user.totp_secret_enc) fail(400, 'totp_not_enabled', 'Primero configura tu app de autenticación.')
     const secret = await decryptPlatform(env, `totp:${c.user.id}`, c.user.totp_secret_enc!)
     if (!(await verifyTotp(secret, code))) fail(401, 'bad_code', 'El código no es correcto. Revisa la hora de tu teléfono.')
+    await attemptOk(env.DB, { clear: [`totp:${c.user.id}`] })
     await repo.setSessionMfa(c.idHash)
     return json({ state: 'ok' })
   }
 
   if (sub === 'totp/setup' && m === 'POST') {
-    if (c.user.totp_enabled && !c.session.mfa_ok) fail(403, 'mfa_required', 'Primero ingresa tu código actual.')
+    if (c.session.read_only || c.session.impersonator_id) fail(403, 'read_only', 'Modo solo lectura.')
+    // Generar otro código QR apagaba la verificación activa sin pedir nada: con una sesión abierta bastaba para quitarla
+    if (c.user.totp_enabled) fail(400, 'totp_active', 'Ya tienes activa la verificación en dos pasos. Para cambiar de teléfono, desactívala primero con tu contraseña.')
     const secret = newTotpSecret()
     await repo.setTotp(c.user.id, await encryptPlatform(env, `totp:${c.user.id}`, secret), false)
     const issuer = 'Zentekia'
@@ -193,12 +198,13 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
 
   if (sub === 'totp/enable' && m === 'POST') {
     const { code } = await readJson(request, z.object({ code: z.string().max(12) }))
-    if (tooManyAttempts(`totp:${c.user.id}`, 8)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+    if (await tooManyAttempts(env.DB, `totp:${c.user.id}`, 8)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
     const u = await repo.userById(c.user.id)
     if (!u?.totp_secret_enc) fail(400, 'totp_not_setup', 'Primero genera el código QR.')
     const secret = await decryptPlatform(env, `totp:${u!.id}`, u!.totp_secret_enc!)
     if (!(await verifyTotp(secret, code))) fail(401, 'bad_code', 'El código no es correcto. Revisa la hora de tu teléfono.')
     await repo.setTotp(u!.id, u!.totp_secret_enc, true)
+    await attemptOk(env.DB, { clear: [`totp:${c.user.id}`] })
     await repo.setSessionMfa(c.idHash)
     await repo.audit({ actor_id: u!.id, actor_email: u!.email, tenant_id: tenant?.id ?? null, action: 'auth.totp_enabled', ip })
     return json({ state: 'ok' })
@@ -209,8 +215,9 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
     if (totpRequired(env, c.user) || (await ccForcesMfa(env.DB, c.user))) fail(400, 'totp_required', 'Para tu tipo de cuenta la verificación en dos pasos es obligatoria.')
     if (c.user.totp_enabled && !c.session.mfa_ok) fail(403, 'mfa_required', 'Primero ingresa tu código actual.')
     const body = await readJson(request, z.object({ password: z.string().max(200) }))
-    if (tooManyAttempts(`pw:${c.user.id}`, 8)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+    if (await tooManyAttempts(env.DB, `pw:${c.user.id}`, 8)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
     if (!(await verifyPassword(body.password, c.user.password_hash))) fail(401, 'bad_credentials', 'La contraseña no es correcta.')
+    await attemptOk(env.DB, { clear: [`pw:${c.user.id}`] })
     await repo.setTotp(c.user.id, null, false)
     await repo.audit({ actor_id: c.user.id, actor_email: c.user.email, tenant_id: tenant?.id ?? null, action: 'auth.totp_disabled', ip })
     return json({ ok: true })
@@ -229,7 +236,9 @@ export async function authRoutes(env: Env, request: Request, kind: 'admin' | 'po
     if (c.session.read_only) fail(403, 'read_only', 'Modo solo lectura.')
     if (!c.session.mfa_ok && !c.session.impersonator_id) fail(403, 'mfa_required', 'Completa la verificación en dos pasos.')
     const body = await readJson(request, z.object({ current: z.string().max(200), next: z.string().max(200) }))
+    if (await tooManyAttempts(env.DB, `pw:${c.user.id}`, 8)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
     if (!(await verifyPassword(body.current, c.user.password_hash))) fail(401, 'bad_credentials', 'La contraseña actual no es correcta.')
+    await attemptOk(env.DB, { clear: [`pw:${c.user.id}`] })
     const pol = passwordPolicy(body.next)
     if (pol) fail(400, 'weak_password', pol)
     await repo.setPassword(c.user.id, await hashPassword(body.next))

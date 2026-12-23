@@ -152,6 +152,7 @@ export class PlatformRepo {
   async purgeSessions() {
     await this.q('DELETE FROM sessions WHERE expires_at < ?', Date.now()).run()
     await this.q('DELETE FROM one_time_tokens WHERE expires_at < ?', Date.now() - 86_400_000).run()
+    await this.q('DELETE FROM auth_attempts WHERE reset_at < ?', Date.now()).run()
   }
 
   async insertOneTime(t: { token_hash: string; kind: string; user_id: string | null; tenant_id: string | null; data: string | null; expires_at: number }) {

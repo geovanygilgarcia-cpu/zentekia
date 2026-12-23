@@ -5,7 +5,7 @@
     Con un nombre por portal, un portal nunca lee la cookie de otro aunque compartan host (*.workers.dev).
   - En la base solo se guarda el SHA-256 del id de sesión.
   - CSRF: toda operación que cambia datos exige el encabezado X-CSRF con el token de la sesión.
-  - TOTP obligatorio para superadmin y owners (TOTP_OBLIGATORIO="true").
+  - TOTP obligatorio para el superadmin (salvo TOTP_OBLIGATORIO="false"); los clientes lo activan si quieren o si su Contact Center lo exige.
 */
 import type { Env, Role } from '../env'
 import { PlatformRepo } from '../db/platform-repo'
@@ -125,15 +125,4 @@ export function guard(request: Request, env: Env, ctx: AuthContext | null, g: Gu
     if (!g.roles.includes(role)) fail(403, 'forbidden', 'Tu rol no tiene permiso para esto.')
   }
   return ctx
-}
-
-/* ---------- límite de intentos de login (por IP + correo) ---------- */
-const attempts = new Map<string, number[]>()
-export function tooManyAttempts(key: string, max = 6, windowMs = 10 * 60_000): boolean {
-  const t = Date.now()
-  const list = (attempts.get(key) || []).filter((x) => t - x < windowMs)
-  list.push(t)
-  attempts.set(key, list)
-  if (attempts.size > 5000) attempts.clear()
-  return list.length > max
 }

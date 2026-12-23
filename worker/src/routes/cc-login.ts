@@ -9,7 +9,8 @@
 import { z } from 'zod'
 import type { Env } from '../env'
 import { verifyPassword } from '../auth/crypto'
-import { createSession, portalCookieName, sessionCookieMaxAge, setCookie, tooManyAttempts, totpNeeded } from '../auth/session'
+import { createSession, portalCookieName, sessionCookieMaxAge, setCookie, totpNeeded } from '../auth/session'
+import { accountKey, accountLocked, attemptOk, LOGIN_IP_MAX, LOGIN_MAX, tooManyAttempts } from '../auth/attempts'
 import { ContactCenterRepo } from '../db/cc-repo'
 import { PlatformRepo } from '../db/platform-repo'
 import type { TenantRow } from '../db/types'
@@ -22,7 +23,9 @@ const TOKEN_TTL_MS = 60_000
 export async function ccLoginApi(env: Env, request: Request, url: URL): Promise<Response> {
   const ip = clientIp(request)
   const b = await readJson(request, z.object({ login: z.string().trim().toLowerCase().min(3).max(200), password: z.string().min(1).max(200) }))
-  if (tooManyAttempts(`cc:${ip}:${b.login}`) || tooManyAttempts(`ccip:${ip}`, 30)) fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+  const who = `cc:${ip}:${b.login}`
+  const tooMany = () => fail(429, 'rate_limited', 'Demasiados intentos. Espera unos minutos.')
+  if ((await tooManyAttempts(env.DB, who, LOGIN_MAX)) || (await tooManyAttempts(env.DB, `ip:${ip}`, LOGIN_IP_MAX))) tooMany()
   const platform = new PlatformRepo(env.DB)
   const bad = async (tenantId: string | null = null) => {
     await platform.audit({ actor_id: null, actor_email: b.login, tenant_id: tenantId, action: 'auth.cc_login_failed', ip })
@@ -35,7 +38,10 @@ export async function ccLoginApi(env: Env, request: Request, url: URL): Promise<
   const tenant = await platform.tenantById(cc.tenant_id)
   if (!tenant) return bad()
   const user = await platform.tenantUserByEmail(tenant.id, b.login)
+  const acct = accountKey(tenant.id, b.login)
+  if (await accountLocked(env.DB, acct, user?.id ?? null, ip)) tooMany()
   if (!user || user.status !== 'active' || !(await verifyPassword(b.password, user.password_hash))) return bad(tenant.id)
+  await attemptOk(env.DB, { clear: [who], refund: [`ip:${ip}`, acct] })
   if (tenant.status === 'suspended') fail(403, 'suspended', 'Esta cuenta está suspendida. Contacta a Zentekia.')
   if (cc.status !== 'active') fail(403, 'cc_disabled', 'Este Contact Center no está activo. Contacta a tu administrador.')
   const portal = portalUrl(env, url, tenant.slug).replace(/\/$/, '')

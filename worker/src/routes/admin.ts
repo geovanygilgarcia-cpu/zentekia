@@ -62,6 +62,8 @@ const ccSchema = z.object({
   concurrent: z.number().int().min(1).max(10_000).nullable().optional(),
   status: z.enum(['active', 'disabled']).optional(),
 })
+/** Edición: solo lo que venga. `ai` va sin valor por defecto: en zod 4 `.partial()` lo aplicaría y apagaría la IA al guardar otra cosa */
+const ccPatch = ccSchema.extend({ ai: z.boolean() }).partial()
 const toProducts = (p: z.infer<typeof productsSchema>): Products => ({
   va: p.va,
   cc: p.cc,
@@ -252,7 +254,7 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
     const ccRepo = new ContactCenterRepo(env.DB)
     const cc = await ccRepo.byId(t!.id, p.cc!)
     if (!cc) fail(404, 'not_found', 'Contact Center no encontrado.')
-    const b = await readJson(request, ccSchema.partial())
+    const b = await readJson(request, ccPatch)
     if (b.name && b.name !== cc!.name) await checkCcName(env.DB, b.name, cc!.id)
     const seats = b.seats ?? cc!.seats
     const used = await ccRepo.seatsUsed(t!.id, cc!.id)
