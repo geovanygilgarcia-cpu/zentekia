@@ -357,14 +357,15 @@ export class PeopleRepo {
         : null,
       want('call', 'web', 'whatsapp')
         ? this.q(
-            `SELECT d.id, d.created_at, d.label, d.outcome, d.note, d.form_json, d.user_id, d.conversation_id, d.campaign_id, v.channel, c.name AS campaign, c.config_json, COALESCE(u.name, u.email) AS agent
+            `SELECT d.id, d.created_at, d.label, d.outcome, d.note, d.form_json, d.user_id, d.conversation_id, d.campaign_id, v.channel, c.name AS campaign, COALESCE(f.form_json, json_extract(c.config_json, '$.form')) AS fields_json, COALESCE(u.name, u.email) AS agent
              FROM cc_dispositions d LEFT JOIN cc_campaigns c ON c.tenant_id = d.tenant_id AND c.id = d.campaign_id LEFT JOIN users u ON u.tenant_id = d.tenant_id AND u.id = d.user_id
                LEFT JOIN conversations v ON v.tenant_id = d.tenant_id AND v.id = d.conversation_id
+               LEFT JOIN cc_form_versions f ON f.tenant_id = d.tenant_id AND f.campaign_id = d.campaign_id AND f.version = d.form_version
              WHERE d.tenant_id = ? AND d.person_id = ? AND d.created_at < ?${camp('d.campaign_id')}
                ${!f.channel ? '' : f.channel === 'call' ? "AND (d.conversation_id IS NULL OR v.channel = 'voice')" : f.channel === 'whatsapp' ? "AND v.channel = 'whatsapp'" : "AND d.conversation_id IS NOT NULL AND COALESCE(v.channel, '') NOT IN ('whatsapp', 'voice')"}
              ORDER BY d.created_at DESC LIMIT ?`,
             this.tenantId, p.id, before, ...cv, n,
-          ).all<{ id: string; created_at: number; label: string; outcome: string; note: string | null; form_json: string | null; user_id: string; conversation_id: string | null; channel: string | null; campaign: string | null; config_json: string | null; agent: string | null }>()
+          ).all<{ id: string; created_at: number; label: string; outcome: string; note: string | null; form_json: string | null; user_id: string; conversation_id: string | null; channel: string | null; campaign: string | null; fields_json: string | null; agent: string | null }>()
         : null,
       want('note') && !f.campaignId
         ? this.q(
@@ -380,7 +381,8 @@ export class PeopleRepo {
       out.push({ type: 'conversation', id: v.id, at: v.started_at, channel: kind(v.channel), campaign: v.campaign, agent: v.agent, summary: v.summary, messages: v.message_count, open: !v.ended_at })
     for (const d of disps?.results ?? []) {
       const form = parseJson<Record<string, unknown>>(d.form_json, {})
-      const fields = parseJson<{ form?: Array<{ key: string; label: string }> }>(d.config_json, {}).form ?? []
+      // Con las etiquetas que tenía el formulario cuando se llenó
+      const fields = parseJson<Array<{ key: string; label: string }>>(d.fields_json, [])
       out.push({
         type: 'disposition', id: d.id, at: d.created_at, channel: d.conversation_id ? kind(d.channel) : 'call', campaign: d.campaign, agent: d.user_id === 'system' ? null : d.agent, label: d.label, outcome: d.outcome, note: d.note,
         form: Object.entries(form).map(([k, v]) => ({ label: fields.find((x) => x.key === k)?.label ?? k, value: String(v) })),

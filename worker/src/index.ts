@@ -300,6 +300,8 @@ async function cron(env: Env) {
     await new TenantRepo(env.DB, t.id).purgeOlderThan(Date.now() - t.retention_days * 86_400_000)
   }
   await platform.purgeSessions()
+  // Borradores de formulario que nadie retomó
+  await env.DB.prepare('DELETE FROM cc_form_drafts WHERE updated_at < ?').bind(Date.now() - 30 * 86_400_000).run()
   // Llamadas de voz que el navegador no alcanzó a guardar
   await sweepVoiceCalls(env).catch((e) => console.error('voice_sweep', e))
   // Resumen y prospecto de las conversaciones cerradas o inactivas

@@ -2033,7 +2033,7 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
     } }
   }
   const k1 = await attend(ag1, 'CAk1', '+525533339999', '1', ventas)
-  assert.deepEqual(k1.known, { form: { telefono: '+525533339999' }, name: null, saved_at: null }, 'primera vez: solo el número')
+  assert.deepEqual(k1.known, { form: { telefono: '+525533339999' }, name: null, saved_at: null, draft: null }, 'primera vez: solo el número')
   assert.equal((await ag2.get(`${pd}/v1/cc/dialer/contacts/${k1.contact.id}/form`)).status, 404, 'solo quien lo atiende')
   await k1.done({ nombre: 'Rosa Díaz', emial: 'rosa@correo.mx', telefono: '5511112222', plan: 'Pro' })
   // Vuelve a llamar y la atiende otra persona
@@ -2472,6 +2472,103 @@ async function unit(contents) {
   const r = await build({ stdin: { contents, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'ts' }, bundle: true, format: 'esm', platform: 'neutral', write: false, logLevel: 'silent' })
   return import(`data:text/javascript;base64,${Buffer.from(r.outputFiles[0].text).toString('base64')}`)
 }
+
+test('formularios v22: campos dependientes y datos del contacto (unidad)', async () => {
+  const m = await unit("export * from './worker/src/lib/form-rules.ts'; export { campaignConfigSchema, prefillForm, validateForm, personPatch } from './worker/src/lib/cc-campaign.ts'")
+  const f = (key, type = 'text', x = {}) => ({ key, label: key, type, required: false, options: [], ...x })
+  const cfg = m.campaignConfigSchema.parse({
+    form: [
+      f('interes', 'list', { options: ['Sí', 'No'] }),
+      f('motivo', 'text', { required: true, show_if: { field: 'interes', op: 'is', values: ['No'] } }),
+      f('competencia', 'text', { show_if: { field: 'motivo', op: 'filled' } }),
+      f('estado', 'list', { options: ['Jalisco', 'Nuevo León'] }),
+      f('ciudad', 'list', { options: ['Zapopan', 'Tonalá', 'Monterrey'], options_by: { field: 'estado', map: { Jalisco: ['Zapopan', 'Tonalá'], 'Nuevo León': ['Monterrey'] } } }),
+      f('nombre', 'text', { prop: 'name' }),
+      f('edad', 'number', { prop: 'edad' }),
+      f('correo_alterno', 'text', { prop: 'correo_2', sync: false }),
+    ],
+  })
+  const keys = (v) => m.visibleFields(cfg.form, v).map((x) => x.key)
+  assert.equal(m.checkRules(cfg.form), null)
+  assert.ok(!keys({ interes: 'Sí', motivo: 'viejo' }).includes('motivo'))
+  assert.ok(!keys({ interes: 'Sí', motivo: 'viejo' }).includes('competencia'), 'lo que depende de un campo oculto también se oculta')
+  assert.ok(keys({ interes: 'No', motivo: 'caro' }).includes('competencia'))
+  // Oculto: ni se exige ni se guarda. Visible: se exige
+  assert.equal(m.validateForm(cfg, { interes: 'Sí' }), null)
+  assert.equal(m.validateForm(cfg, { interes: 'No' }), 'Falta «motivo».')
+  assert.deepEqual(m.formValues(cfg.form, { interes: 'Sí', motivo: 'viejo', competencia: 'X', ajeno: '1' }), { interes: 'Sí' })
+  assert.deepEqual(m.visibleFields(cfg.form, { estado: 'Jalisco' }).find((x) => x.key === 'ciudad').options, ['Zapopan', 'Tonalá'])
+  assert.match(m.validateForm(cfg, { estado: 'Jalisco', ciudad: 'Monterrey' }), /elige una opción/)
+  assert.deepEqual(m.formValues(cfg.form, { estado: 'Jalisco', ciudad: 'Monterrey' }), { estado: 'Jalisco' })
+  // Reglas rotas
+  const [a, b] = cfg.form
+  assert.match(m.checkRules([b, a]), /va después/)
+  assert.match(m.checkRules([{ ...a, options: ['Sí'] }, b]), /ya no es una opción/)
+  // Ficha → formulario y formulario → ficha
+  const who = { phone: '525511110005', name: 'Ana', email: null, props: { edad: '31', correo_2: 'b@x.com' } }
+  assert.deepEqual(m.prefillForm(cfg, who, { edad: '20', correo_alterno: 'viejo@x.com' }), { nombre: 'Ana', edad: '31', correo_alterno: 'viejo@x.com' })
+  const defs = [{ key: 'edad', label: 'Edad', type: 'number', options: [] }, { key: 'correo_2', label: 'Correo 2', type: 'text', options: [] }]
+  const person = { name: 'Ana', email: null, props_json: '{"edad":"31"}' }
+  assert.deepEqual(m.personPatch(cfg, { nombre: 'Ana P.', edad: '32', correo_alterno: 'c@x.com' }, defs, person), { name: 'Ana P.', props: { edad: '32' } })
+  assert.equal(m.personPatch(cfg, { nombre: 'Ana', edad: '31' }, defs, person), null)
+})
+
+test('contact center v22: formulario ligado al contacto, versiones, borrador y campos dependientes', async () => {
+  const { own, ag1, ag2 } = await ccTeam('form', [['ag1', 'agent'], ['ag2', 'agent']])
+  assert.equal((await own.cc('POST', 'props', { label: 'Edad', type: 'number' })).status, 200)
+  const field = (key, type, x = {}) => ({ key, label: key, type, required: false, options: [], ...x })
+  const form = [
+    field('edad', 'number', { label: 'Edad', prop: 'edad' }),
+    field('interes', 'list', { label: '¿Le interesa?', options: ['Sí', 'No'], required: true }),
+    field('motivo', 'text', { label: 'Motivo', required: true, show_if: { field: 'interes', op: 'is', values: ['No'] } }),
+  ]
+  const channel = (await own.cc('GET', 'channels')).json.items[0]
+  const { id: camp, config } = await ccCampaign(own, 'Créditos', { form, channel_ids: [channel.id] })
+  const put = (c) => own.cc('PUT', `campaigns/${camp}`, { config: c })
+  // El servidor no acepta reglas rotas ni vínculos con propiedades que no existen
+  assert.equal((await put({ ...config, form: [form[2], form[1]] })).status, 400)
+  assert.match((await put({ ...config, form: [{ ...form[0], prop: 'no_existe' }] })).text, /ya no existe/)
+
+  const add = await own.cc('POST', `campaigns/${camp}/contacts`, { phone: '5511110005', name: 'Ana', props: { edad: 30 } })
+  const person = add.json.person.id
+  const next = async () => (await ag1.cc('POST', 'dialer/next', { campaign_id: camp })).json.contact
+  const k = await next()
+  const open = () => ag1.cc('GET', `dialer/contacts/${k.id}/form`)
+  assert.deepEqual((await open()).json.form, { edad: '30' }, 'se abre con lo que trajo la lista')
+
+  // Borrador: al cerrar la pestaña no se pierde, es de cada asesor y desaparece al guardar
+  const draft = { ref: `contact:${k.id}`, data: { form: { edad: '31', interes: 'No' }, code: 'contacto_efectivo/venta', note: 'va a medias' } }
+  assert.equal((await ag1.cc('PUT', 'form-draft', draft)).status, 200)
+  assert.equal((await ag2.cc('PUT', 'form-draft', draft)).status, 404)
+  assert.equal((await ag1.cc('PUT', 'form-draft', { ...draft, ref: 'otro:1' })).status, 400)
+  const d = (await open()).json.draft
+  assert.deepEqual([d.form, d.note], [draft.data.form, 'va a medias'])
+
+  const mc = await ag1.cc('POST', 'calls/manual', { contact_id: k.id })
+  await until(async () => (await ag1.cc('GET', `dialer/session?campaign=${camp}`)).json.call?.status === 'bridged')
+  await ag1.cc('POST', `calls/${mc.json.call.id}/hangup`)
+  const result = (form) => ag1.cc('POST', `dialer/contacts/${k.id}/result`, { code: 'contacto_efectivo/venta', form })
+  assert.match((await result({ interes: 'No' })).text, /Falta «Motivo»/)
+  assert.equal((await result({ edad: '32', interes: 'Sí', motivo: 'no debe guardarse' })).status, 200)
+  assert.equal((await ag1.cc('PUT', 'form-draft', draft)).status, 404, 'ya se guardó: el borrador no revive')
+  assert.equal((await own.cc('GET', `people/${person}`)).json.props.edad, '32', 'el campo ligado actualiza la ficha')
+
+  // Cambia el formulario: la interacción vieja se sigue leyendo con las etiquetas de su versión
+  const v2 = [{ ...form[0], label: 'Años cumplidos', sync: false }, form[1]]
+  assert.equal((await put({ ...config, form: v2 })).status, 200)
+  assert.equal((await put({ ...config, form: v2, wrap_sec: 5 })).status, 200, 'otro cambio no crea versión')
+  const wk = (await widgetChat(channel.widget_key, new URL(BASE).origin, 'Hola')).conv
+  assert.equal((await own.put(`/p/form-${run}/v1/conversations/${wk}/lead`, { contact_phone: '5511110005' })).status, 200)
+  const w = (await own.cc('GET', `conversations/${wk}/work`)).json
+  assert.deepEqual([w.person_id, w.form.edad, w.form.interes], [person, '32', 'Sí'], 'el chat conoce lo que se capturó por teléfono')
+  assert.equal((await own.cc('PUT', 'form-draft', { ref: `conv:${wk}`, data: { note: 'nota' } })).status, 200)
+  assert.equal((await own.cc('GET', `conversations/${wk}/work`)).json.draft.note, 'nota')
+  assert.equal((await own.cc('POST', `conversations/${wk}/disposition`, { code: 'contacto_efectivo/venta', form: { edad: '50', interes: 'Sí' } })).status, 200)
+  assert.equal((await own.cc('GET', `conversations/${wk}/work`)).json.draft, null)
+  assert.equal((await own.cc('GET', `people/${person}`)).json.props.edad, '32', 'sin «actualizar» la ficha no cambia')
+  const h = (await own.cc('GET', `people/${person}/history`)).json.items.filter((x) => x.type === 'disposition')
+  assert.deepEqual(h.map((x) => x.form), [[{ label: 'Años cumplidos', value: '50' }, { label: '¿Le interesa?', value: 'Sí' }], [{ label: 'Edad', value: '32' }, { label: '¿Le interesa?', value: 'Sí' }]])
+})
 
 /** Cambia algo directo en la base local de la prueba (p. ej. envejecer un registro) */
 function sql(command) {

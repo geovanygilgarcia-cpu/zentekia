@@ -338,3 +338,23 @@
   .cc-map-row { grid-template-columns: 1fr; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
   .cc-people-acts { margin-left: 0; }
 }
+
+/* constructor del formulario y borradores */
+.cc-fb { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cc-fb .cc-field-row { grid-template-columns: minmax(0, 1fr) auto; margin: 0; }
+.cc-fb .cc-field-row .check { margin: 0; }
+.cc-fb-acts { display: flex; align-items: center; gap: 4px; justify-self: end; }
+.cc-fb-acts .icon-x:disabled { opacity: .3; }
+.cc-fb-sum { margin: 6px 0 0; }
+.cc-fb-rules { display: grid; gap: 10px; margin: 10px 0 4px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.cc-fb-rules label { margin: 0; }
+.cc-fb-if { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 10px; align-items: center; }
+.cc-fb-vals { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.cc-fb-map { display: grid; gap: 6px; }
+.cc-fb-map label { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; align-items: center; overflow-wrap: anywhere; }
+.cc-fb-add { width: auto; max-width: 100%; }
+.cc-draft { margin: 0 0 10px; }
+.cc-draft.warn { color: var(--warn, #b45309); }
+@media (max-width: 760px) {
+  .cc-fb-if, .cc-fb-map label { grid-template-columns: minmax(0, 1fr); }
+}

@@ -41,6 +41,7 @@ import Supervision from './Supervision.jsx'
 import Campanas from './Campanas.jsx'
 import Marcador from './Marcador.jsx'
 import Llamadas from './Llamadas.jsx'
+import { clearDrafts } from './draft.jsx'
 import Contactos from './Contactos.jsx'
 import Flujos from './Flujos.jsx'
 import Ivr from './Ivr.jsx'
@@ -183,6 +184,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   const props = { api, me, readOnly, reloadMe, go }
   const signOut = async () => {
     await dialer.quit()
+    clearDrafts()
     await logout()
   }
   let view

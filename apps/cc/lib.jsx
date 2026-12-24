@@ -107,6 +107,9 @@ export function Funnel({ steps }) {
   )
 }
 
+/** Clave interna a partir de una etiqueta («Tipo de producto» → tipo_de_producto) */
+export const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'opcion'
+
 /** Teléfono para mostrar: los contactos lo guardan sin «+» */
 export const phoneText = (p) => (!p ? '' : p.startsWith('+') || p.length <= 10 ? p : `+${p}`)
 

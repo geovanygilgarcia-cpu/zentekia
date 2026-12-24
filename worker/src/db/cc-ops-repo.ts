@@ -16,6 +16,8 @@ export interface CampaignRow {
   /** v15: el marcador automático corre (1) o está en pausa (0); último ciclo */
   dialer_running?: number
   dialer_tick_at?: number
+  /** v22: versión vigente del formulario (0 = nunca ha tenido) */
+  form_version?: number
   created_at: number
   updated_at: number
 }
@@ -44,6 +46,9 @@ export interface DispositionRow {
   form_json: string | null
   note: string | null
   created_at: number
+  /** v22: versión del formulario con la que se llenó y llamada que se tipificó */
+  form_version?: number | null
+  call_id?: string | null
 }
 
 export interface StateLogRow {
@@ -270,9 +275,9 @@ export class CcOpsRepo {
     const t = Date.now()
     const stmts = [
       this.db
-        .prepare(`INSERT INTO cc_dispositions (id, tenant_id, cc_id, campaign_id, conversation_id, contact_id, user_id, code, label, outcome, form_json, note, created_at, person_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        .prepare(`INSERT INTO cc_dispositions (id, tenant_id, cc_id, campaign_id, conversation_id, contact_id, user_id, code, label, outcome, form_json, note, created_at, form_version, call_id, person_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
           COALESCE((SELECT person_id FROM cc_contacts WHERE tenant_id = ? AND id = ?), (SELECT person_id FROM conversations WHERE tenant_id = ? AND id = ?)))`)
-        .bind(id, this.tenantId, d.cc_id, d.campaign_id, d.conversation_id, d.contact_id, d.user_id, d.code, d.label, d.outcome, d.form_json, d.note, t, this.tenantId, d.contact_id, this.tenantId, d.conversation_id),
+        .bind(id, this.tenantId, d.cc_id, d.campaign_id, d.conversation_id, d.contact_id, d.user_id, d.code, d.label, d.outcome, d.form_json, d.note, t, d.form_version || null, d.call_id ?? null, this.tenantId, d.contact_id, this.tenantId, d.conversation_id),
     ]
     if (d.conversation_id)
       stmts.push(
@@ -503,16 +508,49 @@ export class CcOpsRepo {
       f.status, f.next_at, f.code, f.conversation_id ?? null, this.tenantId, id,
     ).run()
   }
-  /** Último formulario que un asesor guardó de este teléfono en la campaña (aunque haya sido con otro contacto) */
-  lastForm(campaignId: string, phone: string | null) {
-    const key = phoneKey(phone)
-    if (key.length < 8) return Promise.resolve(null)
+  /** Último formulario que un asesor guardó de esta persona en la campaña (por llamada o por chat) */
+  lastForm(campaignId: string, personId: string | null | undefined) {
+    if (!personId) return Promise.resolve(null)
     return this.q(
-      `SELECT d.form_json, d.created_at FROM cc_contacts k JOIN cc_dispositions d ON d.tenant_id = k.tenant_id AND d.contact_id = k.id
-       WHERE k.tenant_id = ? AND k.campaign_id = ? AND substr(k.phone, -10) = ? AND d.campaign_id = k.campaign_id AND d.form_json IS NOT NULL AND d.form_json <> '{}'
-       ORDER BY d.created_at DESC LIMIT 1`,
-      this.tenantId, campaignId, key,
+      `SELECT form_json, created_at FROM cc_dispositions WHERE tenant_id = ? AND person_id = ? AND campaign_id = ? AND form_json IS NOT NULL AND form_json <> '{}'
+       ORDER BY created_at DESC LIMIT 1`,
+      this.tenantId, personId, campaignId,
     ).first<{ form_json: string; created_at: number }>()
+  }
+  /** Llamada del asesor con este contacto que todavía no se tipifica */
+  async callToDispose(contactId: string, userId: string): Promise<string | null> {
+    const r = await this.q(
+      `SELECT k.id FROM cc_calls k WHERE k.tenant_id = ? AND k.contact_id = ? AND k.agent_user_id = ?
+         AND NOT EXISTS (SELECT 1 FROM cc_dispositions d WHERE d.tenant_id = k.tenant_id AND d.contact_id = k.contact_id AND d.call_id = k.id) ORDER BY k.created_at DESC LIMIT 1`,
+      this.tenantId, contactId, userId,
+    ).first<{ id: string }>()
+    return r?.id ?? null
+  }
+
+  /* ---------- versiones del formulario y borradores ---------- */
+  /** Guarda cómo quedó el formulario como una versión nueva */
+  async newFormVersion(campaignId: string, form: unknown[], userId: string) {
+    await this.db.batch([
+      this.q('UPDATE cc_campaigns SET form_version = form_version + 1 WHERE tenant_id = ? AND id = ?', this.tenantId, campaignId),
+      this.q(
+        `INSERT INTO cc_form_versions (tenant_id, campaign_id, version, form_json, created_by, created_at)
+         SELECT tenant_id, id, form_version, ?, ?, ? FROM cc_campaigns WHERE tenant_id = ? AND id = ?`,
+        JSON.stringify(form), userId, Date.now(), this.tenantId, campaignId,
+      ),
+    ])
+  }
+  async draft(userId: string, ref: string): Promise<{ data: Record<string, unknown>; updated_at: number } | null> {
+    const r = await this.q('SELECT data_json, updated_at FROM cc_form_drafts WHERE tenant_id = ? AND user_id = ? AND ref = ?', this.tenantId, userId, ref).first<{ data_json: string; updated_at: number }>()
+    return r ? { data: JSON.parse(r.data_json) as Record<string, unknown>, updated_at: r.updated_at } : null
+  }
+  async saveDraft(userId: string, ref: string, data: unknown) {
+    await this.q(
+      'INSERT INTO cc_form_drafts (tenant_id, user_id, ref, data_json, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(tenant_id, user_id, ref) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at',
+      this.tenantId, userId, ref, JSON.stringify(data), Date.now(),
+    ).run()
+  }
+  async dropDraft(userId: string, ref: string) {
+    await this.q('DELETE FROM cc_form_drafts WHERE tenant_id = ? AND user_id = ? AND ref = ?', this.tenantId, userId, ref).run()
   }
   /** Contactos de WhatsApp pendientes para un envío masivo de plantilla */
   pendingForBlast(campaignId: string, listId: string | null, limit: number) {

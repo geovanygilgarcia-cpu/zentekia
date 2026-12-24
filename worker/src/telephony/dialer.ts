@@ -487,7 +487,7 @@ export class Dialer {
     const cfg = campaignConfig(campaign)
     const mapped = cfg.dialer.auto_codes[auto] ? findDisposition(cfg, cfg.dialer.auto_codes[auto]) : null
     const d = mapped ?? SYSTEM_CODES[auto]
-    await this.ops.addDisposition({ cc_id: campaign.cc_id, campaign_id: campaign.id, conversation_id: null, contact_id: contact.id, user_id: 'system', code: d.code, label: d.label, outcome: d.outcome, form_json: null, note: `Llamada ${call.id.slice(0, 8)} · ${CALL_LABEL[status]}` })
+    await this.ops.addDisposition({ cc_id: campaign.cc_id, campaign_id: campaign.id, conversation_id: null, contact_id: contact.id, user_id: 'system', code: d.code, label: d.label, outcome: d.outcome, form_json: null, call_id: call.id, note: `Llamada ${call.id.slice(0, 8)} · ${CALL_LABEL[status]}` })
     const left = contact.attempts < cfg.dialer.retries
     const gap = cfg.dialer.retry_gap_min * 60_000
     let st: ContactRow['status'] = 'pending'
