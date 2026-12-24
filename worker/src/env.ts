@@ -3,6 +3,8 @@ export interface Env {
   DB: D1Database
   VECTORIZE?: VectorizeIndex
   FILES?: R2Bucket
+  /** Grabaciones de llamadas. Sin él, el audio se queda en Twilio (telephony/recordings.ts) */
+  RECORDINGS?: R2Bucket
 
   BASE_DOMAIN?: string
   TOTP_OBLIGATORIO?: string

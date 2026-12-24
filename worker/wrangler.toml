@@ -49,6 +49,14 @@ new_sqlite_classes = ["InboxHubDO", "ConversationDO"]
 # binding = "FILES"
 # bucket_name = "zentekia-archivos"
 
+# Grabaciones de llamadas del Contact Center (ver TELEFONIA.md → «Grabaciones»). El workflow crea el bucket si falta; si la
+# cuenta no tiene R2 activado, quita el bloque de abajo al publicar y los audios se quedan en Twilio. No cambies las marcas.
+# >>> r2-grabaciones prod
+[[r2_buckets]]
+binding = "RECORDINGS"
+bucket_name = "zentekia-grabaciones"
+# <<< r2-grabaciones prod
+
 [triggers]
 crons = ["*/10 * * * *"]
 
@@ -86,6 +94,12 @@ binding = "AI"
 binding = "DB"
 database_name = "agente-db-dev"
 database_id = "DEV_D1_ID"
+
+# >>> r2-grabaciones dev
+[[env.dev.r2_buckets]]
+binding = "RECORDINGS"
+bucket_name = "zentekia-grabaciones-dev"
+# <<< r2-grabaciones dev
 
 [[env.dev.vectorize]]
 binding = "VECTORIZE"

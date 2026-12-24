@@ -13,10 +13,13 @@ const LANG = 'es-MX'
 const doc = (body: string) => `<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`
 const say = (text: string, voice = DEFAULT_VOICE) => `<Say voice="${esc(voice)}" language="${LANG}">${esc(text)}</Say>`
 
+/** Grabar la sala desde que entra el asesor (la espera no se graba). null = no grabar */
+const recordAttrs = (callback: string | null | undefined) =>
+  callback == null ? '' : ` record="record-from-start"${callback ? ` recordingStatusCallback="${esc(callback)}" recordingStatusCallbackEvent="completed"` : ''}`
+
 /** Cliente contestó: entra a una conferencia propia y espera (en silencio) a que llegue el asesor */
 export function waitInConference(o: { room: string; record: boolean; recordingCallback?: string; voice?: string }) {
-  const rec = o.record ? ` record="record-from-start"${o.recordingCallback ? ` recordingStatusCallback="${esc(o.recordingCallback)}" recordingStatusCallbackEvent="completed"` : ''}` : ''
-  return doc(`<Dial><Conference beep="false" startConferenceOnEnter="false" endConferenceOnExit="true" waitUrl=""${rec}>${esc(o.room)}</Conference></Dial>`)
+  return doc(`<Dial><Conference beep="false" startConferenceOnEnter="false" endConferenceOnExit="true" waitUrl=""${recordAttrs(o.record ? o.recordingCallback ?? '' : null)}>${esc(o.room)}</Conference></Dial>`)
 }
 
 /** Mensaje y colgar (abandono, buzón de voz o campaña automática) */
@@ -34,8 +37,8 @@ export const sayOnly = (text: string, voice?: string) => messageAndHangup(text, 
 
 const play = (url: string) => `<Play>${esc(url)}</Play>`
 
-/** Pasos del IVR → TwiML. key: a dónde manda la tecla · hold: qué se oye en la cola · conf: avisos de la sala */
-export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; hold: string; conf: string; voice?: string }) {
+/** Pasos del IVR → TwiML. key: a dónde manda la tecla · hold: qué se oye en la cola · conf: avisos de la sala · record: aviso de grabación lista (null = no grabar) */
+export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; hold: string; conf: string; record?: string | null; voice?: string }) {
   const one = (s: VoiceStep): string => {
     switch (s.do) {
       case 'say':
@@ -46,7 +49,7 @@ export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; 
         // actionOnEmptyResult: si no marca nada también avisa (Digits vacío). «#» termina la captura salvo que sea una opción
         return `<Gather input="dtmf" numDigits="1" timeout="${s.timeout_sec}"${s.hash ? ' finishOnKey=""' : ''} action="${esc(o.key)}" method="POST" actionOnEmptyResult="true">${s.prompt.map(one).join('')}</Gather>`
       case 'queue':
-        return `<Dial><Conference beep="false" startConferenceOnEnter="false" endConferenceOnExit="true" waitUrl="${esc(o.hold)}" waitMethod="POST" statusCallback="${esc(o.conf)}" statusCallbackMethod="POST" statusCallbackEvent="end leave">${esc(o.room)}</Conference></Dial>`
+        return `<Dial><Conference beep="false" startConferenceOnEnter="false" endConferenceOnExit="true" waitUrl="${esc(o.hold)}" waitMethod="POST" statusCallback="${esc(o.conf)}" statusCallbackMethod="POST" statusCallbackEvent="end leave"${recordAttrs(o.record)}>${esc(o.room)}</Conference></Dial>`
       case 'hangup':
         return '<Hangup/>'
     }
