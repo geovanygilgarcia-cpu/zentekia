@@ -19,6 +19,7 @@ import { Icon } from '../portal/sections/icons.jsx'
 import { DispositionPicker, FormFields } from './Workspace.jsx'
 import { can } from './lib.jsx'
 import { SoftphoneBar } from './Softphone.jsx'
+import { ContactCalls } from './Llamadas.jsx'
 
 const MODE_LABEL = { preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático', inbound: 'Solo entrantes' }
 
@@ -304,6 +305,7 @@ function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after 
             </dl>
           )}
         </div>
+        <ContactCalls api={api} contactId={c.id} refresh={s.call?.live ? 'live' : s.call?.id} readOnly={readOnly} />
       </div>
       <div class="col-side">
         <form class="card" onSubmit={save}>

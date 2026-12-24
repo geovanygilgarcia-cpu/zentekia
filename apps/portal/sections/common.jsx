@@ -24,6 +24,8 @@ const EYEBROW = {
   Calidad: 'Contact Center · Evaluación',
   'Roles y acceso': 'Contact Center · Permisos',
   Marcador: 'Contact Center · Saliente',
+  'Historial de llamadas': 'Contact Center · Llamadas',
+  'Mis llamadas': 'Contact Center · Llamadas',
   'Chat web': 'Contact Center · Canal',
   Reportes: 'Cuenta · Resultados',
   'Tus precios': 'Cuenta · Reventa',

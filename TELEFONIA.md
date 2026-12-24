@@ -138,10 +138,37 @@ El IVR toma el número marcado y el de quien llama de las direcciones SIP. Twili
 - Webhooks propios que llamen a `IvrEngine.start`, `key` y `hold` y traduzcan sus pasos (`say`, `play`, `gather`, `queue`, `hangup`), por ejemplo con ARI en Asterisk.
 - Un softphone WebRTC/SIP en lugar del SDK de Twilio, texto a voz y un servidor con TURN y TLS.
 
+## Grabaciones e historial de llamadas (v20)
+
+Pantalla *Contact Center → Llamadas* («Mis llamadas» para el asesor) y «Llamadas con este contacto» en el *Marcador*.
+
+```
+Termina la llamada → Twilio avisa a /recording/:id → copia a R2 → se borra de Twilio → a los 90 días se borra de R2
+```
+
+- **Qué se graba**: las campañas con «Grabar llamadas» (*Campañas → Marcador*), desde que se unen cliente y asesor; la espera no se graba. Sin IVR, una entrante se graba según la campaña donde está conectado el asesor.
+- **Quién escucha**: cada asesor, solo sus llamadas. Con el permiso «Ver y escuchar llamadas de todos» (`recordings.listen`; supervisor lo trae, a los roles propios hay que marcárselo), todas. Descargar, borrar y ver quién escuchó: solo propietario y administradores.
+- **Ligas**: firmadas, temporales y atadas a la sesión de quien las pidió. Cada escucha, descarga o borrado queda en `cc_recording_access`.
+- **Conservación**: 90 días por defecto; cada Contact Center la cambia en *Llamadas → Conservación*. El cron (cada 10 min) borra lo vencido y reintenta copias y borrados que fallaron. La llamada sigue en el historial.
+- **Avisa que se graba**: pon el aviso en el saludo del IVR o en el guion del asesor.
+
+| Pieza | Dónde |
+|---|---|
+| Copia, borrado y conservación | `worker/src/telephony/recordings.ts` |
+| API (`call-log`, `recordings/...`) | `worker/src/routes/cc-recordings.ts` |
+| Pantalla y reproductor | `apps/cc/Llamadas.jsx` |
+
+### Activar R2
+
+1. Cloudflare → R2 → activar el servicio en la cuenta (pide una forma de pago; tiene capa gratuita).
+2. Al token de GitHub (`CLOUDFLARE_API_TOKEN`), agregar el permiso **Workers R2 Storage: Edit**.
+3. Volver a publicar. El workflow crea `zentekia-grabaciones-dev` (dev) o `zentekia-grabaciones` (producción).
+
+Mientras falte, se publica igual con un aviso en el workflow y los audios se quedan en Twilio: se escuchan desde ahí y también se borran a los 90 días. Al activarlo, el cron copia los que haya. Una vez activo no le quites el permiso al token: el siguiente despliegue saldría sin R2 y los audios ya copiados no se podrían escuchar hasta regresarlo.
+
 ## Pendiente (siguiente fase)
 
 - Un Durable Object con alarma por campaña para el ritmo cuando no hay asesores conectados (hoy el ciclo lo dan las pantallas de los asesores cada 2 s, los webhooks y el cron cada 10 min).
 - Agente de voz con IA en el IVR y en el modo automático.
 - Entrantes en los reportes históricos (hoy están en Supervisión y en la bitácora de la pantalla «IVR»).
 - Adaptador para operar sin Twilio (ver «Otra troncal», opción 2).
-- Reproducir grabaciones desde el Contact Center (la URL ya se guarda en `cc_calls.recording_url`).

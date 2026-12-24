@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '19'
+const SCHEMA_VERSION = '20'
 
 let ready: Promise<void> | null = null
 
@@ -302,6 +302,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       // v18: correo de recuperación de los administradores que entran con usuario (auth/recovery.ts)
       await addColumns(db, 'users', [['recovery_email', 'TEXT']])
       await migrateV19(db)
+      await migrateV20(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -972,6 +973,55 @@ async function migrateV19(db: D1Database) {
     [
       'CREATE INDEX IF NOT EXISTS ix_contacts_phone ON cc_contacts(tenant_id, campaign_id, substr(phone, -10))',
       'CREATE INDEX IF NOT EXISTS ix_disp_contact ON cc_dispositions(tenant_id, contact_id, created_at)',
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/**
+ * v20: grabaciones de llamadas (telephony/recordings.ts) y bitácora de llamadas.
+ *  - cc_recordings: un renglón por audio, ligado a su llamada (y por ella al contacto y la campaña).
+ *  - cc_recording_access: quién escuchó, descargó o borró cada una.
+ *  Las que ya se habían grabado (cc_calls.recording_url) se registran para que el cron las copie.
+ */
+async function migrateV20(db: D1Database) {
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_recordings (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        provider_sid TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'remote',
+        r2_key TEXT,
+        bytes INTEGER,
+        duration_sec INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_try_at INTEGER NOT NULL DEFAULT 0,
+        twilio_deleted_at INTEGER,
+        created_at INTEGER NOT NULL,
+        deleted_at INTEGER,
+        deleted_by TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_rec_call ON cc_recordings(tenant_id, call_id)',
+      'CREATE INDEX IF NOT EXISTS ix_rec_status ON cc_recordings(status, cc_id, created_at)',
+      `CREATE TABLE IF NOT EXISTS cc_recording_access (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        recording_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        user_label TEXT NOT NULL,
+        action TEXT NOT NULL,
+        ip TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_recacc_rec ON cc_recording_access(tenant_id, recording_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_calls_agent ON cc_calls(tenant_id, agent_user_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_calls_contact ON cc_calls(tenant_id, contact_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_calls_cc_date ON cc_calls(tenant_id, cc_id, created_at)',
+      `INSERT OR IGNORE INTO cc_recordings (id, tenant_id, cc_id, call_id, provider_sid, status, created_at)
+       SELECT lower(hex(randomblob(16))), tenant_id, cc_id, id, substr(recording_url, instr(recording_url, '/Recordings/RE') + 12, 34), 'remote', COALESCE(ended_at, created_at)
+       FROM cc_calls WHERE instr(recording_url, '/Recordings/RE') > 0`,
     ].map((s) => db.prepare(s)),
   )
 }

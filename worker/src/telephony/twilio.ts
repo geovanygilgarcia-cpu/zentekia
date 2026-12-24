@@ -117,6 +117,22 @@ export class TwilioProvider implements TelephonyProvider {
   }
 }
 
+/**
+ * Audio de una grabación (mp3) o su borrado. La dirección se arma con el SID, nunca con la URL que llega en el aviso.
+ * Si Twilio redirige al archivo, se sigue sin mandar las credenciales a otro servidor.
+ */
+export async function twilioMedia(env: Env, recordingSid: string, o: { method?: 'GET' | 'DELETE' } = {}): Promise<Response> {
+  if (!twilioReady(env)) throw new TwilioError(503, 'Twilio no está configurado.')
+  const del = o.method === 'DELETE'
+  const r = await fetch(`${env.TWILIO_API_BASE || 'https://api.twilio.com'}/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/Recordings/${recordingSid}.${del ? 'json' : 'mp3'}`, {
+    method: del ? 'DELETE' : 'GET',
+    headers: { Authorization: `Basic ${btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`)}` },
+    redirect: 'manual',
+  })
+  const to = r.status >= 300 && r.status < 400 ? r.headers.get('Location') : null
+  return to && !del ? fetch(new URL(to, r.url || undefined).toString()) : r
+}
+
 /* ---------- firma de los webhooks (X-Twilio-Signature) ---------- */
 
 const enc = new TextEncoder()

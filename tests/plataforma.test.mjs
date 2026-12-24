@@ -8,6 +8,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 const BASE = process.env.BASE || 'http://127.0.0.1:8787'
 const ADMIN = { email: 'erik@zentekia.com', password: 'clave-de-prueba-123' }
@@ -1576,7 +1578,6 @@ test('contact center v13: campañas, tipificación, postllamada, supervisión, r
 
 test('telefonía v15: ritmo predictivo, firma de Twilio y token del softphone (unidad)', async () => {
   const { build } = await import('esbuild')
-  const { fileURLToPath } = await import('node:url')
   const root = fileURLToPath(new URL('..', import.meta.url))
   const r = await build({
     stdin: { contents: "export * from './worker/src/telephony/pacing.ts'; export { twilioSignature, validTwilioSignature, accessToken } from './worker/src/telephony/twilio.ts'; export * from './worker/src/telephony/twiml.ts'; export { simOutcome } from './worker/src/telephony/simulated.ts'", resolveDir: root, loader: 'ts' },
@@ -1645,7 +1646,7 @@ test('contact center v15: marcador predictivo simulado, entrega al asesor, aband
   assert.equal(st.status, 200, st.text)
   assert.equal(st.json.provider, 'simulated')
   assert.equal(st.json.token, null)
-  assert.ok(st.json.missing.includes('TWILIO_ACCOUNT_SID'))
+  assert.ok(st.json.missing.includes('TWILIO_API_KEY_SID'))
 
   // Campaña predictiva: siempre abierta, sin horario permitido (la prueba corre a cualquier hora), abandono inmediato
   const camp = (await own.post(`${pd}/v1/cc/campaigns`, { name: 'Ventas predictivo' })).json.id
@@ -1792,7 +1793,6 @@ test('contact center v15: marcador predictivo simulado, entrega al asesor, aband
 
 test('ivr v16: números de la troncal, elección de IVR, revisión de la configuración y TwiML (unidad)', async () => {
   const { build } = await import('esbuild')
-  const { fileURLToPath } = await import('node:url')
   const root = fileURLToPath(new URL('..', import.meta.url))
   const r = await build({
     stdin: { contents: "export { checkIvr, ivrConfigSchema, partyNumber, pickIvr, sampleIvr } from './worker/src/telephony/ivr.ts'; export { renderSteps, holdLoop } from './worker/src/telephony/twiml.ts'", resolveDir: root, loader: 'ts' },
@@ -2097,6 +2097,219 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
 })
 
 /* ---------- seguridad: accesos, 2FA, permisos y países del marcador ---------- */
+test('contact center v20: historial de llamadas y grabaciones (copia a R2, permisos, ligas, registro, borrado y conservación)', async (t) => {
+  // Twilio simulado: entrega el mp3 y acepta el borrado; primero falla para probar el reintento
+  const audio = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251))
+  const tw = { gets: [], deletes: [], fail: false }
+  const srv = createServer((q, r) => {
+    const sid = q.url.match(/^\/2010-04-01\/Accounts\/AC_test\/Recordings\/(RE[0-9a-f]{32})\.(mp3|json)$/)?.[1]
+    if (!sid || q.headers.authorization !== `Basic ${Buffer.from('AC_test:tw_test_token').toString('base64')}`) return r.writeHead(401).end()
+    if (tw.fail) return r.writeHead(500).end()
+    if (q.method === 'DELETE') return tw.deletes.push(sid), r.writeHead(204).end()
+    tw.gets.push(sid)
+    r.writeHead(200, { 'Content-Type': 'audio/mpeg' }).end(audio)
+  })
+  await new Promise((ok) => srv.listen(8797, '127.0.0.1', ok))
+  t.after(() => srv.close())
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const until = async (fn, ms = 15_000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(250)) {
+      const v = await fn()
+      if (v) return v
+    }
+    return null
+  }
+
+  const slug = `rec-${run}`
+  const pd = `/p/${slug}`
+  const ccName = `rec-${run}`
+  assert.equal((await admin.post('/admin/v1/tenants', { name: 'Grabaciones', slug, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: 'ClaveDuenoRec1', products: { va: false, cc: true, cc_seats: 4, cc_name: ccName } })).status, 200)
+  const login = async (u, pw) => {
+    const br = new Browser()
+    const r = await br.post(`${pd}/v1/auth/login`, { email: u, password: pw })
+    assert.equal(r.status, 200, `${u}: ${r.text}`)
+    br.csrf = r.json.csrf
+    return br
+  }
+  const own = await login(`dueno@${ccName}`, 'ClaveDuenoRec1')
+  const bulk = await own.post(`${pd}/v1/cc/users/bulk`, { rows: [{ username: 'ag1', name: 'Ana', role: 'agent' }, { username: 'ag2', name: 'Luis', role: 'agent' }, { username: 'sup', name: 'Sofía', role: 'supervisor' }] })
+  const pw = Object.fromEntries(bulk.json.created.map((c) => [c.login.split('@')[0], c.password]))
+  const ag1 = await login(`ag1@${ccName}`, pw.ag1)
+  const ag2 = await login(`ag2@${ccName}`, pw.ag2)
+  const sup = await login(`sup@${ccName}`, pw.sup)
+  const camp = (await own.post(`${pd}/v1/cc/campaigns`, { name: 'Ventas' })).json.id
+  const camp2 = (await own.post(`${pd}/v1/cc/campaigns`, { name: 'Otra' })).json.id
+  const base = (await own.get(`${pd}/v1/cc/campaigns/${camp}`)).json.config
+  const config = { ...base, voice: true, schedule: { ...base.schedule, days: [] }, wrap_sec: 0, dialer: { ...base.dialer, mode: 'preview', record: true, legal_hours: { ...base.dialer.legal_hours, enabled: false } } }
+  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${camp}`, { config })).status, 200)
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${camp}/status`, { status: 'active' })).status, 200)
+  // Terminan en 9: la llamada simulada espera al webhook
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${camp}/lists`, { name: 'L', rows: [{ name: 'Carla', phone: '5512341119' }, { name: 'Diego', phone: '5512342229' }] })).status, 200)
+
+  const hook = async (call, kind, params, sign = true) => {
+    const path = `/v1/tel/twilio/${kind}/${call.id}`
+    const p = { CallSid: `SIM${call.id.replace(/-/g, '').slice(0, 31)}`, ...params }
+    const data = Object.keys(p).sort().map((k) => k + p[k]).join('')
+    const sig = createHmac('sha1', 'tw_test_token').update(BASE + path + data).digest('base64')
+    const r = await fetch(BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...(sign ? { 'X-Twilio-Signature': sig } : {}) }, body: new URLSearchParams(p) })
+    return { status: r.status, text: await r.text() }
+  }
+  // Llamada completa: el asesor pide el contacto, llama, contestan y cuelga
+  const talk = async (br, name) => {
+    assert.equal((await br.put(`${pd}/v1/cc/state`, { state: 'available' })).status, 200)
+    const nx = await br.post(`${pd}/v1/cc/dialer/next`, { campaign_id: camp })
+    assert.equal(nx.json.contact?.name, name, nx.text)
+    const c = (await br.post(`${pd}/v1/cc/calls/manual`, { contact_id: nx.json.contact.id })).json.call
+    const xml = (await hook(c, 'voice', { CallStatus: 'in-progress' })).text
+    assert.match(xml, /record="record-from-start"/, 'la campaña graba')
+    assert.match(xml, new RegExp(`recordingStatusCallback="[^"]+/recording/${c.id}"`))
+    assert.ok(await until(async () => (await br.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)).json.call?.status === 'bridged'))
+    assert.equal((await hook(c, 'status', { CallStatus: 'completed' })).status, 200)
+    return { ...c, contact_id: nx.json.contact.id }
+  }
+  const c1 = await talk(ag1, 'Carla')
+  const c2 = await talk(ag2, 'Diego')
+  const sid1 = `RE${'a'.repeat(32)}`
+  const sid2 = `RE${'b'.repeat(32)}`
+  const done = (sid) => ({ RecordingSid: sid, RecordingUrl: `https://malo.example/${sid}`, RecordingStatus: 'completed', RecordingDuration: '42' })
+  const log = async (br, q = '') => {
+    const r = await br.get(`${pd}/v1/cc/call-log?${q}`)
+    assert.equal(r.status, 200, r.text)
+    return r.json
+  }
+
+  // Aviso sin firma: no se registra. Con firma: se copia a R2 y se borra de Twilio, una sola vez aunque el aviso se repita
+  assert.equal((await hook(c1, 'recording', done(sid1), false)).status, 403)
+  assert.equal((await log(ag1)).items[0].recordings.length, 0)
+  assert.equal((await hook(c1, 'recording', done(sid1))).status, 200)
+  assert.ok(await until(() => tw.deletes.includes(sid1)), 'el original se borra de Twilio al tener la copia')
+  assert.equal((await hook(c1, 'recording', done(sid1))).status, 200)
+  await sleep(300)
+  assert.equal(tw.gets.length, 1)
+  // Twilio falla: la grabación queda registrada y no se borra el original
+  tw.fail = true
+  assert.equal((await hook(c2, 'recording', done(sid2))).status, 200)
+  await sleep(500)
+  tw.fail = false
+  assert.ok(!tw.deletes.includes(sid2))
+
+  // Asesor: solo sus llamadas, aunque pida las de otro. Supervisor y administrador: todas, con filtros
+  const mine = await log(ag1, `agent=${c2.agent_user_id ?? 'x'}`)
+  assert.equal(mine.all, false)
+  assert.equal(mine.agents.length, 0)
+  assert.deepEqual(mine.items.map((x) => x.id), [c1.id])
+  assert.equal(mine.items[0].contact_name, 'Carla')
+  assert.equal(mine.items[0].campaign, 'Ventas')
+  assert.equal(mine.items[0].recordings[0].duration_sec, 42)
+  assert.equal(mine.items[0].recordings[0].can_listen, true)
+  const every = await log(sup)
+  assert.equal(every.all, true)
+  assert.equal(every.can_manage, false)
+  assert.deepEqual(every.items.map((x) => x.id), [c2.id, c1.id])
+  assert.equal((await log(own)).can_manage, true)
+  const luis = every.agents.find((u) => u.name === 'Luis').id
+  const ids = async (q) => (await log(sup, q)).items.map((x) => x.id)
+  assert.deepEqual(await ids(`agent=${luis}`), [c2.id])
+  assert.deepEqual(await ids('phone=1234-1119'), [c1.id])
+  assert.deepEqual(await ids(`campaign=${camp2}`), [])
+  assert.deepEqual(await ids(`from=${Date.now() + 60_000}`), [])
+  assert.deepEqual(await ids(`to=${Date.now() - 3600_000}`), [])
+  assert.deepEqual(await ids('dir=in'), [])
+  assert.equal((await ids('rec=1')).length, 2)
+  const r1 = mine.items[0].recordings[0].id
+  const r2 = every.items[0].recordings[0].id
+
+  // Escuchar: liga firmada, por tramos, y solo sirve en la sesión de quien la sacó
+  assert.equal((await ag2.post(`${pd}/v1/cc/recordings/${r1}/link`)).status, 404, 'un asesor no escucha la de otro')
+  const link = await ag1.post(`${pd}/v1/cc/recordings/${r1}/link`)
+  assert.equal(link.status, 200, link.text)
+  const audioUrl = `${pd}/v1/${link.json.path}`
+  const raw = async (br, url, headers = {}) => {
+    const r = await fetch(BASE + url, { headers: { ...headers, ...(br ? { Cookie: Object.entries(br.cookies).map(([k, v]) => `${k}=${v}`).join('; ') } : {}) } })
+    return { status: r.status, headers: r.headers, body: Buffer.from(await r.arrayBuffer()) }
+  }
+  const full = await raw(ag1, audioUrl)
+  assert.equal(full.status, 200)
+  assert.equal(full.headers.get('content-type'), 'audio/mpeg')
+  assert.ok(full.body.equals(audio))
+  const part = await raw(ag1, audioUrl, { Range: 'bytes=100-199' })
+  assert.equal(part.status, 206)
+  assert.equal(part.headers.get('content-range'), 'bytes 100-199/5000')
+  assert.ok(part.body.equals(audio.subarray(100, 200)))
+  assert.equal((await raw(ag1, audioUrl, { Range: 'bytes=9000-' })).status, 416)
+  assert.equal((await raw(null, audioUrl)).status, 401, 'sin sesión')
+  assert.equal((await raw(sup, audioUrl)).status, 403, 'la liga de otra persona no sirve')
+  assert.equal((await raw(ag1, `${audioUrl}x`)).status, 403, 'liga alterada')
+  // La que no se pudo copiar se escucha desde Twilio mientras tanto
+  const l2 = await sup.post(`${pd}/v1/cc/recordings/${r2}/link`)
+  assert.ok((await raw(sup, `${pd}/v1/${l2.json.path}`)).body.equals(audio))
+
+  // Descargar, borrar, ver quién escuchó y la conservación: solo administradores
+  for (const br of [ag1, sup]) {
+    assert.equal((await br.post(`${pd}/v1/cc/recordings/${r1}/link`, { download: true })).status, 403)
+    assert.equal((await br.del(`${pd}/v1/cc/recordings/${r1}`)).status, 403)
+    assert.equal((await br.get(`${pd}/v1/cc/recordings/${r1}/access`)).status, 403)
+    assert.equal((await br.get(`${pd}/v1/cc/recordings/settings`)).status, 403)
+  }
+  const dl = await own.post(`${pd}/v1/cc/recordings/${r1}/link`, { download: true })
+  assert.match((await raw(own, `${pd}/v1/${dl.json.path}`)).headers.get('content-disposition'), /^attachment; filename="llamada-.+\.mp3"$/)
+  const acc = (await own.get(`${pd}/v1/cc/recordings/${r1}/access`)).json.items
+  assert.deepEqual(acc.map((a) => a.action), ['download', 'listen'])
+  assert.equal(acc[1].user, 'Ana')
+
+  // Historial del contacto: el asesor solo el que tiene en curso; ve la grabación solo si la llamada es suya
+  const h1 = await ag1.get(`${pd}/v1/cc/call-log/contact/${c1.contact_id}`)
+  assert.equal(h1.status, 200, h1.text)
+  assert.equal(h1.json.items[0].recordings[0].id, r1)
+  assert.equal((await ag2.get(`${pd}/v1/cc/call-log/contact/${c1.contact_id}`)).status, 404)
+  assert.equal((await sup.get(`${pd}/v1/cc/call-log/contact/${c1.contact_id}`)).json.items.length, 1)
+
+  // Otro cliente no la ve
+  const slug2 = `rex-${run}`
+  assert.equal((await admin.post('/admin/v1/tenants', { name: 'Ajeno', slug: slug2, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: 'ClaveDuenoRec2', products: { va: false, cc: true, cc_seats: 2, cc_name: slug2 } })).status, 200)
+  const other = new Browser()
+  const ol = await other.post(`/p/${slug2}/v1/auth/login`, { email: `dueno@${slug2}`, password: 'ClaveDuenoRec2' })
+  other.csrf = ol.json.csrf
+  assert.equal((await other.post(`/p/${slug2}/v1/cc/recordings/${r1}/link`)).status, 404)
+  assert.equal((await other.del(`/p/${slug2}/v1/cc/recordings/${r1}`)).status, 404)
+
+  // Borrar: el audio deja de existir (también con una liga vigente); la llamada sigue en el historial
+  assert.equal((await own.del(`${pd}/v1/cc/recordings/${r1}`)).status, 200)
+  assert.equal((await raw(ag1, audioUrl)).status, 404)
+  assert.equal((await ag1.post(`${pd}/v1/cc/recordings/${r1}/link`)).status, 410)
+  const gone = (await log(ag1)).items[0].recordings[0]
+  assert.equal(gone.deleted, true)
+  assert.equal(gone.expired, false)
+  assert.deepEqual(await ids('rec=1'), [c2.id])
+
+  // Conservación: 90 días por defecto; bajarla avisa antes de borrar y el cron borra lo vencido
+  const set = await own.get(`${pd}/v1/cc/recordings/settings`)
+  assert.deepEqual(set.json, { days: 90, stored: true })
+  assert.equal((await own.put(`${pd}/v1/cc/recordings/settings`, { days: 0 })).status, 400)
+  assert.equal((await own.put(`${pd}/v1/cc/recordings/settings`, { days: 30 })).status, 200)
+  sql(`UPDATE cc_recordings SET created_at = created_at - ${40 * 86_400_000} WHERE id = '${r2}'`)
+  const warn = await own.put(`${pd}/v1/cc/recordings/settings`, { days: 20 })
+  assert.equal(warn.status, 409)
+  assert.equal(warn.json.error.code, 'confirm')
+  assert.equal((await own.put(`${pd}/v1/cc/recordings/settings`, { days: 60, confirm: true })).status, 200)
+  const cron = () => fetch(`${BASE}/cdn-cgi/handler/scheduled`)
+  // Con 60 días sigue vigente: el cron termina la copia que falló y ahora sí borra el original
+  sql(`UPDATE cc_recordings SET next_try_at = 0 WHERE id = '${r2}'`)
+  assert.equal((await cron()).status, 200)
+  assert.ok(await until(() => tw.deletes.includes(sid2)), 'el cron reintenta la copia')
+  assert.ok((await raw(sup, `${pd}/v1/${l2.json.path}`)).body.equals(audio))
+  assert.equal((await own.put(`${pd}/v1/cc/recordings/settings`, { days: 30, confirm: true })).status, 200)
+  assert.equal((await cron()).status, 200)
+  assert.ok(await until(async () => (await log(ag2)).items[0].recordings[0].expired), 'venció su plazo')
+  assert.equal((await raw(sup, `${pd}/v1/${l2.json.path}`)).status, 404)
+})
+
+/** Cambia algo directo en la base local de la prueba (p. ej. envejecer un registro) */
+function sql(command) {
+  const r = spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'd1', 'execute', 'DB', '--local', '--persist-to', 'tests/.state', '--config', 'tests/wrangler.test.toml', '--command', command], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+}
+
 test('seguridad: límite de intentos por cuenta, 2FA, roles, colas y países permitidos', async () => {
   const cc = `seg${run}`
   const slug = `seguridad-${run}`

@@ -14,6 +14,7 @@
     limits          minutos máximos por estado o motivo de pausa ({ break: 15, lunch: 60, p_cafe: 10 }); 0 = sin alerta
     alerts          umbrales de alerta de supervisión: espera en cola (s), postllamada larga (min),
                     atención larga (min) y ocupación alta (%); null = regla por defecto
+    recording_days  días que se conservan las grabaciones de llamadas (90 por defecto)
 */
 import type { ContactCenterRow, UserRow } from '../db/types'
 import { parseJson } from '../db/types'
@@ -23,6 +24,7 @@ export const PERMS = [
   'supervision.view', // supervisión en vivo
   'supervision.act', // forzar estados, mensajes, susurrar, intervenir
   'campaigns.manage', // campañas, tipificaciones y formularios
+  'recordings.listen', // ver y escuchar las llamadas de todos (cada asesor siempre ve las suyas)
   'reports.view', // reportería y exportación
   'backoffice.cases', // trabajar casos derivados
   'quality.evaluate', // evaluaciones de calidad y muestreo
@@ -38,6 +40,7 @@ export const PERM_LABEL: Record<Perm, string> = {
   'supervision.view': 'Ver supervisión en vivo',
   'supervision.act': 'Acciones de supervisión',
   'campaigns.manage': 'Configurar campañas',
+  'recordings.listen': 'Ver y escuchar llamadas de todos',
   'reports.view': 'Ver y exportar reportes',
   'backoffice.cases': 'Trabajar casos de backoffice',
   'quality.evaluate': 'Evaluar calidad',
@@ -51,7 +54,7 @@ const ALL = [...PERMS] as Perm[]
 export const BASE_PERMS: Record<string, Perm[]> = {
   owner: ALL,
   editor: ALL,
-  supervisor: ['workspace', 'supervision.view', 'supervision.act', 'reports.view', 'backoffice.cases', 'quality.evaluate', 'dialer.manage'],
+  supervisor: ['workspace', 'supervision.view', 'supervision.act', 'recordings.listen', 'reports.view', 'backoffice.cases', 'quality.evaluate', 'dialer.manage'],
   agent: ['workspace'],
   backoffice: ['backoffice.cases'],
 }
@@ -80,7 +83,10 @@ export interface CcSettings {
   pauses: CcPause[]
   limits: Record<string, number>
   alerts: CcAlerts
+  recording_days: number
 }
+
+export const RECORDING_DAYS = { default: 90, min: 1, max: 3650 }
 
 /** Id de un motivo de pausa propio: p_ + letras, números o guion bajo */
 export const PAUSE_ID_RE = /^p_[a-z0-9_]{1,30}$/
@@ -116,6 +122,7 @@ export function ccSettings(cc: Pick<ContactCenterRow, 'settings_json'> | null | 
       handle_max_min: intOrNull(a.handle_max_min, 1, 480),
       occupancy_max: intOrNull(a.occupancy_max, 10, 100),
     },
+    recording_days: intOrNull(s.recording_days, RECORDING_DAYS.min, RECORDING_DAYS.max) ?? RECORDING_DAYS.default,
   }
 }
 

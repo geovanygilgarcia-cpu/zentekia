@@ -3,7 +3,8 @@
 #
 # Usa los MISMOS secretos que producción. Van en GitHub → Settings → Secrets and variables → Actions
 # (secretos del repositorio, los ven los dos workflows):
-#   CLOUDFLARE_API_TOKEN   ya existe; necesita además permisos D1 Edit y Vectorize Edit
+#   CLOUDFLARE_API_TOKEN   ya existe; necesita además permisos D1 Edit, Vectorize Edit y
+#                          Workers R2 Storage Edit (grabaciones; sin él se publica igual, pero sin R2)
 #   MASTER_KEY             la misma que tiene producción en Cloudflare
 #   ADMIN_EMAIL            correo del superadmin
 #   ADMIN_PASSWORD         contraseña inicial del superadmin
@@ -75,7 +76,11 @@ jobs:
             npx wrangler vectorize create-metadata-index "$VECTORIZE_DEV" --property-name=agent_id --type=string
           fi
 
-      # 4) Publicar el Worker agente-zentekia-dev
+      # 4) Bucket R2 de grabaciones: se crea la primera vez. Sin R2 en la cuenta se publica igual y avisa
+      - name: Preparar R2 de desarrollo
+        run: bash scripts/preparar-r2.sh dev "$WRANGLER_CONFIG"
+
+      # 5) Publicar el Worker agente-zentekia-dev
       - name: Publicar en Cloudflare (dev)
         id: publicar
         run: |
@@ -84,7 +89,7 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "### Dev publicado: $url/admin/" >> "$GITHUB_STEP_SUMMARY"
 
-      # 5) Secretos del Worker de dev: los mismos que producción (secretos del repositorio)
+      # 6) Secretos del Worker de dev: los mismos que producción (secretos del repositorio)
       - name: Cargar secretos
         env:
           MASTER_KEY: ${{ secrets.MASTER_KEY }}

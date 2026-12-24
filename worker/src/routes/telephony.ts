@@ -17,11 +17,12 @@
 */
 import type { Env } from '../env'
 import { json } from '../lib/http'
-import { campaignConfig } from '../lib/cc-campaign'
+import { campaignConfig, type CampaignConfig } from '../lib/cc-campaign'
 import { CcOpsRepo } from '../db/cc-ops-repo'
-import { Dialer, publicBase, type CallRow } from '../telephony/dialer'
+import { Dialer, hookUrls, publicBase, type CallRow } from '../telephony/dialer'
 import { validTwilioSignature, roomOf } from '../telephony/twilio'
 import { IvrEngine, partyNumber } from '../telephony/ivr'
+import { registerRecording, storeRecording } from '../telephony/recordings'
 import { emptyResponse, holdLoop, messageAndHangup, renderSteps, sayOnly, waitInConference } from '../telephony/twiml'
 
 const xml = (body: string, status = 200) => new Response(body, { status, headers: { 'Content-Type': 'text/xml; charset=utf-8', 'Cache-Control': 'no-store' } })
@@ -66,7 +67,7 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
     case 'ivr': {
       const r = await new IvrEngine(d).key(call, params.Digits || null)
       if (r.queued) later(() => d.matchWaiting(r.queued!, campaignConfig(r.queued)))
-      return xml(renderSteps(r.steps, ivrUrls(env, url.origin, call.id)))
+      return xml(renderSteps(r.steps, await ivrTargets(d, call.id)))
     }
     case 'hold': {
       const r = await new IvrEngine(d).hold(call)
@@ -90,7 +91,7 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
         return xml(messageAndHangup(cfg?.dialer.auto_message ?? '', env.TWILIO_VOICE))
       }
       later(() => d.onAnswered(call, params.AnsweredBy ?? null, cfg))
-      return xml(waitInConference({ room: roomOf(call.id), record: false }))
+      return xml(waitInConference({ room: roomOf(call.id), ...recordOpts(d, call.id, cfg) }))
     }
     case 'status': {
       const st = params.CallStatus ?? ''
@@ -106,7 +107,8 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
       return json({ ok: true })
     }
     case 'recording': {
-      if (params.RecordingUrl && (params.RecordingStatus ?? 'completed') === 'completed') await env.DB.prepare('UPDATE cc_calls SET recording_url = ? WHERE id = ?').bind(params.RecordingUrl.slice(0, 500), call.id).run()
+      const rec = await registerRecording(env, call, params)
+      if (rec) later(() => storeRecording(env, rec))
       return json({ ok: true })
     }
   }
@@ -117,6 +119,17 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
 const ivrUrls = (env: Env, origin: string, id: string) => {
   const b = `${publicBase(env, origin)}/v1/tel/twilio`
   return { room: roomOf(id), key: `${b}/ivr/${id}`, hold: `${b}/hold/${id}`, conf: `${b}/conf/${id}`, voice: env.TWILIO_VOICE }
+}
+
+/** ¿Se graba? Va en la entrada del cliente y en la del asesor: la sala toma los ajustes de quien la abre */
+const recordOpts = (d: Dialer, id: string, cfg: CampaignConfig | null) => ({ record: Boolean(cfg?.dialer.record), recordingCallback: hookUrls(d.env, d.origin, id).recording })
+
+/** URLs del IVR + grabación, según la campaña que acaba de elegir quien llama */
+async function ivrTargets(d: Dialer, id: string) {
+  const c = await d.call(id)
+  const camp = c?.campaign_id ? await d.ops.campaign(null, c.campaign_id) : null
+  const r = recordOpts(d, id, camp ? campaignConfig(camp) : null)
+  return { ...ivrUrls(d.env, d.origin, id), record: r.record ? r.recordingCallback : null }
 }
 
 /**
@@ -137,16 +150,21 @@ async function handleInbound(env: Env, url: URL, ctx: ExecutionContext, tenantId
   if (ivr) {
     // Reintento de Twilio con la misma llamada: sigue donde iba, sin duplicarla
     const dup = params.CallSid ? await env.DB.prepare("SELECT * FROM cc_calls WHERE tenant_id = ? AND provider_sid = ? AND direction = 'in'").bind(tenantId, params.CallSid).first<CallRow>() : null
-    if (dup) return xml(renderSteps((await engine.key(dup, null)).steps, ivrUrls(env, url.origin, dup.id)))
+    if (dup) return xml(renderSteps((await engine.key(dup, null)).steps, await ivrTargets(d, dup.id)))
     const r = await engine.start({ ivr, provider: 'twilio', sid: params.CallSid ?? null, from, did, callerId })
-    return xml(renderSteps(r.steps, ivrUrls(env, url.origin, r.call.id)))
+    return xml(renderSteps(r.steps, await ivrTargets(d, r.call.id)))
   }
 
   const camps = await d.ops.campaigns(ccId)
   let agent: string | null = null
+  let cfg: CampaignConfig | null = null
   for (const c of camps.filter((x) => x.status === 'active')) {
     agent = (await d.freeAgents(c.id))[0] ?? null
-    if (agent) break
+    if (agent) {
+      // Sin IVR la llamada no es de una campaña: se graba según la campaña donde está conectado el asesor
+      cfg = campaignConfig(c)
+      break
+    }
   }
   const id = crypto.randomUUID()
   const t = Date.now()
@@ -161,6 +179,6 @@ async function handleInbound(env: Env, url: URL, ctx: ExecutionContext, tenantId
     await env.DB.prepare('UPDATE cc_calls SET abandoned = 1 WHERE id = ?').bind(id).run()
     return xml(sayOnly('Gracias por llamar. En este momento todos nuestros asesores están ocupados. Por favor intente más tarde.', env.TWILIO_VOICE))
   }
-  ctx.waitUntil(d.bridge(call, agent, null).catch((e) => console.error('inbound_bridge', e)))
-  return xml(waitInConference({ room: roomOf(id), record: false }))
+  ctx.waitUntil(d.bridge(call, agent, cfg).catch((e) => console.error('inbound_bridge', e)))
+  return xml(waitInConference({ room: roomOf(id), ...recordOpts(d, id, cfg) }))
 }

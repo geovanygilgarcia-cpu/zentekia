@@ -4,6 +4,7 @@
   chat web y WhatsApp. Mismo inicio de sesión y misma API que el portal (cookie del cliente + /v1).
     #/bandeja                espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
     #/marcador               listas de las campañas, contacto por contacto
+    #/llamadas               historial de llamadas y grabaciones (el asesor, las suyas)
     #/supervision            supervisión en vivo, colas y respuestas rápidas
     #/campanas[/<id>/<tab>]  proyectos y campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
     #/flujos[/<id>]          editor de flujos
@@ -38,6 +39,7 @@ import { WorkPanel } from './Workspace.jsx'
 import Supervision from './Supervision.jsx'
 import Campanas from './Campanas.jsx'
 import Marcador from './Marcador.jsx'
+import Llamadas from './Llamadas.jsx'
 import Flujos from './Flujos.jsx'
 import Ivr from './Ivr.jsx'
 import Plantillas from './Plantillas.jsx'
@@ -60,6 +62,7 @@ const ADMIN = ['owner', 'editor']
 const SECTIONS = [
   { id: 'bandeja', label: 'Bandeja', icon: 'inbox', perm: 'workspace', group: 'Atención' },
   { id: 'marcador', label: 'Marcador', icon: 'phone', perm: 'workspace', group: 'Atención', needsCampaign: true },
+  { id: 'llamadas', label: 'Llamadas', own: 'Mis llamadas', icon: 'clock', anyPerm: ['recordings.listen', 'workspace'], group: 'Atención' },
   { id: 'backoffice', label: 'Backoffice', icon: 'list', perm: 'backoffice.cases', group: 'Atención' },
   { id: 'supervision', label: 'Supervisión', icon: 'users', perm: 'supervision.view', group: 'Gestión' },
   { id: 'reportes', label: 'Reportes', icon: 'chart', perm: 'reports.view', group: 'Gestión' },
@@ -133,7 +136,7 @@ function ContactCenter({ me, logout, reloadMe }) {
     }
   }, [])
   const cme = boot && ccMe ? { ...ccMe, user_id: boot.me.id, lead: boot.me.lead } : null
-  const allowed = (s) => (s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
+  const allowed = (s) => (s.anyPerm ? s.anyPerm.some((p) => can(cme, p)) : s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
   const sections = cme ? SECTIONS.filter(allowed) : []
   const s = sections.find((x) => x.id === r.section) || sections[0]
   // El marcador y el softphone viven aquí para que el asesor siga conectado (y en su llamada) al cambiar de sección
@@ -183,6 +186,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   if (s.id === 'bandeja')
     view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} d={d} reload={reload} readOnly={readOnly} />} />
   else if (s.id === 'marcador') view = <Marcador api={api} me={cme} dialer={dialer} readOnly={readOnly} />
+  else if (s.id === 'llamadas') view = <Llamadas api={api} me={cme} readOnly={readOnly} />
   else if (s.id === 'supervision') view = <Supervision api={api} me={cme} sp={softphone} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
   else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />
@@ -231,7 +235,7 @@ function ContactCenter({ me, logout, reloadMe }) {
                 head,
                 <a key={x.id} class={'nv' + (s.id === x.id ? ' on' : '')} href={`#/${x.id}`} aria-current={s.id === x.id ? 'page' : undefined}>
                   <span class="nv-ic" aria-hidden="true"><Icon name={x.icon} /></span>
-                  {x.label}
+                  {x.own && !can(cme, x.anyPerm[0]) ? x.own : x.label}
                   {x.id === 'bandeja' && boot.counts.unassigned > 0 && <span class="ib-n" style="margin-left:auto">{boot.counts.unassigned}</span>}
                 </a>,
               ]
