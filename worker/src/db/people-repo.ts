@@ -302,15 +302,22 @@ export class PeopleRepo {
     ).run()
   }
 
-  /** Nombre y correo que dio en la conversación. En un contacto importado solo llenan lo que venía vacío. */
-  async identify(c: ContactRow, f: { name: string | null; email: string | null }) {
+  /**
+   * Nombre y correo que dio en la conversación. En un contacto importado solo llenan lo que venía vacío.
+   * rename = el asesor decidió si el nombre cambia (sin él, la regla de siempre: solo si llegó por una llamada).
+   */
+  async identify(c: ContactRow, f: { name: string | null; email: string | null }, rename?: boolean) {
     if (!f.name && !f.email) return
     const own = c.list_id === autoList('in', c.campaign_id) || c.list_id === autoList('man', c.campaign_id)
-    const name = own ? f.name || c.name : c.name || f.name
+    const force = rename ?? own
+    const name = force ? f.name || c.name : c.name || f.name
     const email = own ? f.email || c.email : c.email || f.email
     if (name !== c.name || email !== c.email) await this.q('UPDATE cc_contacts SET name = ?, email = ? WHERE tenant_id = ? AND id = ?', name, email, this.tenantId, c.id).run()
     const phone = normPhone(c.phone)
-    if (phone) await this.upsert(phone, { name: f.name, email: f.email, keep: !own })
+    if (!phone) return
+    const p = await this.upsert(phone, { keep: true })
+    const patch = { ...(name && name !== p.name && (force || !p.name) && { name }), ...(email && email !== p.email && (own || !p.email) && { email }) }
+    if (Object.keys(patch).length) await this.update(p.id, patch)
   }
 
   /* ---------- historial ---------- */

@@ -10,29 +10,33 @@ import { date } from '../shared/api.js'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import { FormBuilder, FormPreview } from './Constructor.jsx'
+import { ScriptEditor } from './Guion.jsx'
 import { LogoPicker } from './Marca.jsx'
 
 const names = (list) => list.map((c) => c.name).join(', ')
 const logoSrc = (api, path) => (path ? `${api.base}/${path}` : null)
 
-export default function Formularios({ api, id, campaignId, readOnly }) {
-  if (id) return <Editor api={api} id={id === 'nuevo' ? null : id} campaignId={campaignId} ro={readOnly} />
+export default function Formularios({ api, me, id, campaignId, readOnly }) {
+  if (id) return <Editor key={id} api={api} me={me} id={id === 'nuevo' ? null : id} campaignId={campaignId} ro={readOnly} />
   return <List api={api} ro={readOnly} />
+}
+
+/** Copia de lo guardado, con un nombre libre; abre la copia */
+async function duplicate(api, run, id) {
+  const r = await run(async () => {
+    const [x, all] = await Promise.all([api.get(`cc/forms/${id}`), api.get('cc/forms')])
+    let name = `${x.name.slice(0, 70)} (copia)`
+    for (let i = 2; all.items.some((y) => y.name.toLowerCase() === name.toLowerCase()); i++) name = `${x.name.slice(0, 68)} (copia ${i})`
+    return api.post('cc/forms', { name, form: x.form })
+  }, 'Formulario duplicado. Ya estás en la copia')
+  if (r) location.hash = `#/formularios/${r.id}`
 }
 
 function List({ api, ro }) {
   const { data, error, reload } = useLoad(() => api.get('cc/forms'))
   const [busy, run] = useAction()
   if (!data) return <Loading error={error} />
-  const copy = async (f) => {
-    const r = await run(async () => {
-      const x = await api.get(`cc/forms/${f.id}`)
-      let name = `${x.name.slice(0, 70)} (copia)`
-      for (let i = 2; data.items.some((y) => y.name.toLowerCase() === name.toLowerCase()); i++) name = `${x.name.slice(0, 68)} (copia ${i})`
-      return api.post('cc/forms', { name, form: x.form })
-    }, 'Formulario duplicado')
-    if (r) location.hash = `#/formularios/${r.id}`
-  }
+  const copy = (f) => duplicate(api, run, f.id)
   const del = (f) => confirm(`¿Eliminar «${f.name}»? Lo que ya se capturó con él se conserva.`) && run(() => api.del(`cc/forms/${f.id}`), 'Formulario eliminado').then(reload)
   return (
     <>
@@ -75,11 +79,12 @@ function List({ api, ro }) {
   )
 }
 
-function Editor({ api, id, campaignId, ro }) {
+function Editor({ api, me, id, campaignId, ro }) {
   const [x, setX] = useState(id ? null : { name: '', form: [], campaigns: [] })
   const [err, setErr] = useState(null)
   const [dirty, setDirty] = useState(false)
-  const [preview, setPreview] = useState(false)
+  const [tab, setTab] = useState('campos')
+  const [say, setSay] = useState(null) // campaña de la que se escribe «Qué decir»
   const [busy, run] = useAction()
   const load = () => api.get(`cc/forms/${id}`).then((r) => { setX(r); setDirty(false) }).catch((e) => setErr(e.message))
   useEffect(() => {
@@ -99,20 +104,46 @@ function Editor({ api, id, campaignId, ro }) {
     else location.hash = `#/formularios/${r.id}`
   }
   const problem = !x.name.trim() ? 'Ponle nombre al formulario.' : x.form.some((f) => !f.label.trim()) ? 'Hay un campo sin nombre.' : null
+  const sayOf = say || x.campaigns[0]?.id
   return (
     <>
       <div class="crumbs" style="margin-bottom:10px"><a href="#/formularios">Formularios</a> / <span>{id ? x.name : 'Nuevo'}</span></div>
       <div class="cc-camp-head">
         <div><input class="cc-title-input cc-form-name" value={x.name} maxLength={80} disabled={ro} autoFocus={!id} placeholder="Nombre del formulario" aria-label="Nombre del formulario" onInput={(e) => up({ name: e.target.value })} /></div>
-        {!ro && <button type="button" class="b b-primary" disabled={busy || !dirty || Boolean(problem)} title={problem || undefined} onClick={save}>{id ? 'Guardar cambios' : 'Crear formulario'}</button>}
+        {!ro && (
+          <div class="cc-head-actions">
+            {id && <button type="button" class="b b-outline" disabled={busy || dirty} title={dirty ? 'Guarda tus cambios antes de duplicar' : undefined} onClick={() => duplicate(api, run, id)}>Duplicar</button>}
+            <button type="button" class="b b-primary" disabled={busy || !dirty || Boolean(problem)} title={problem || undefined} onClick={save}>{id ? 'Guardar cambios' : 'Crear formulario'}</button>
+          </div>
+        )}
       </div>
       {x.campaigns.length > 0 && <p class="small muted" style="margin:0 0 12px">{x.campaigns.length === 1 ? `Lo usa la campaña ${names(x.campaigns)}.` : `Lo usan ${x.campaigns.length} campañas: ${names(x.campaigns)}. Lo que guardes cambia en todas.`}</p>}
       {dirty && <div class="alert alert-warn small" style="margin-bottom:12px">{problem || 'Tienes cambios sin guardar.'}</div>}
       <div class="tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={!preview} class={preview ? '' : 'on'} onClick={() => setPreview(false)}>Campos</button>
-        <button type="button" role="tab" aria-selected={preview} class={preview ? 'on' : ''} onClick={() => setPreview(true)}>Vista previa</button>
+        {[['campos', 'Campos'], ['vista', 'Vista previa'], ['decir', 'Qué decir']].map(([k, label]) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} class={`cc-ft-${k}` + (tab === k ? ' on' : '')} onClick={() => setTab(k)}>{label}</button>
+        ))}
       </div>
-      {preview ? <FormPreview form={x.form} name={x.name} logo={logoSrc(api, x.campaigns.find((c) => c.logo)?.logo)} /> : <FormBuilder api={api} form={x.form} set={(form) => up({ form })} ro={ro} />}
+      {tab === 'decir' ? (
+        !x.campaigns.length ? (
+          <div class="card cc-dial-empty"><b>Las sugerencias son de cada campaña</b><span class="small">{id ? 'Elige este formulario en una campaña y aquí podrás escribir qué dice el asesor.' : 'Crea el formulario y elígelo en una campaña para escribir qué dice el asesor.'}</span></div>
+        ) : (
+          <>
+            {x.campaigns.length > 1 && (
+              <div class="cc-say-pick" role="group" aria-label="Campaña">
+                <span class="small muted">¿Para qué campaña?</span>
+                {x.campaigns.map((c) => <button key={c.id} type="button" class={sayOf === c.id ? 'on' : ''} aria-pressed={sayOf === c.id} onClick={() => setSay(c.id)}>{c.name}</button>)}
+              </div>
+            )}
+            <ScriptEditor key={sayOf} api={api} me={me} campaignId={sayOf} others={x.campaigns} ro={ro} />
+          </>
+        )
+      ) : (
+        <div class={`cc-split cc-split-${tab}`}>
+          <div><FormBuilder api={api} form={x.form} set={(form) => up({ form })} ro={ro} /></div>
+          <div class="cc-split-side"><FormPreview form={x.form} name={x.name} logo={logoSrc(api, x.campaigns.find((c) => c.logo)?.logo)} /></div>
+        </div>
+      )}
     </>
   )
 }

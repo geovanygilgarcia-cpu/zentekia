@@ -8,6 +8,7 @@ import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import { FormTab } from './Formularios.jsx'
+import { ScriptEditor } from './Guion.jsx'
 import { AddContactDialog, DedupCard, ImportDialog } from './Importar.jsx'
 import { LogoPicker } from './Marca.jsx'
 import { CampaignPhone, DIR_LABEL, phoneUse, RedialAgenda, RetryRules } from './Numeros.jsx'
@@ -310,6 +311,7 @@ const TABS = [
   { id: 'equipo', label: 'Equipo y horario' },
   { id: 'tipificacion', label: 'Resultados' },
   { id: 'formulario', label: 'Formulario' },
+  { id: 'guion', label: 'Qué decir' },
   { id: 'metas', label: 'Metas de atención' },
   { id: 'modos', label: 'Modo de atención' },
   { id: 'marcador', label: 'Marcador y listas' },
@@ -443,6 +445,7 @@ function Editor({ api, id, tab, readOnly, me }) {
       {t.id === 'equipo' && <TabTeam cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'tipificacion' && <TabDispositions cfg={cfg} up={up} ro={ro} />}
       {t.id === 'formulario' && <FormTab api={api} c={c} formId={formId} setFormId={(v) => { setFormId(v); setDirty(true) }} forms={meta.forms} dirty={dirty} reload={reloadLogo} ro={ro} />}
+      {t.id === 'guion' && <ScriptEditor api={api} me={me} campaignId={id} others={meta.items} ro={ro} />}
       {t.id === 'metas' && <TabGoals cfg={cfg} up={up} ro={ro} />}
       {t.id === 'modos' && <TabModes cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} phone={phone} setMode={setMode} />}

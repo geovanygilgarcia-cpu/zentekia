@@ -13,6 +13,7 @@ import { PersonPanel } from './Contactos.jsx'
 import { FormFields } from './FormFields.jsx'
 import { BrandMark } from './Marca.jsx'
 import { DraftNote, useDraft } from './draft.jsx'
+import { ScriptHint, ScriptPanel, scriptData } from './Guion.jsx'
 import { formValues } from '../../worker/src/lib/form-rules.ts'
 
 /** Árbol de tipificación: resultado y, si tiene, su detalle. Devuelve el código «padre/hijo». */
@@ -82,8 +83,10 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
   if (err) return <div class="alert alert-warn">{err}</div>
   if (!w) return <div class="loading">Cargando…</div>
   const camp = w.campaign
+  const say = camp && scriptData({ name: w.name || c.contact_name, me, campaign: camp.name, phone: c.contact_phone, fields: camp.form, values: form })
 
   const save = async (close) => {
+    const resume = await draft.hold()
     const r = await run(() => api.post(`cc/conversations/${c.id}/disposition`, { code, form: formValues(camp.form, form), note: note || undefined, close }), close ? 'Resultado guardado y conversación cerrada' : 'Resultado guardado')
     if (r) {
       if (r.wrap_sec) toast(`Postllamada: ${r.wrap_sec} s antes de recibir otra`)
@@ -139,12 +142,14 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
         </div>
       )}
 
+      {camp && <ScriptPanel script={camp.script} data={say} />}
       {camp && (
         <div class="ib-box">
           <span class="lead-sec-t">Formulario y resultado</span>
           <DraftNote draft={draft} restored={restored} />
-          <FormFields fields={camp.form} values={form} set={(v) => set({ form: v })} disabled={!canWork} />
+          <FormFields fields={camp.form} values={form} set={(v) => set({ form: v })} disabled={!canWork} hint={(x) => <ScriptHint script={camp.script} at="field" of={x.key} data={say} />} />
           <DispositionPicker tree={camp.dispositions} value={code} onChange={(v) => set({ code: v })} disabled={!canWork} />
+          <ScriptHint script={camp.script} at="result" of={code} data={say} />
           <Field label="Nota (opcional)">
             <input value={note} maxLength={2000} disabled={!canWork} onInput={(e) => set({ note: e.target.value })} />
           </Field>

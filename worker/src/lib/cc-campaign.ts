@@ -12,6 +12,8 @@
   Un canal solo puede estar en UNA campaña activa. Las conversaciones toman la campaña de su canal al entrar a la
   bandeja (conversations.campaign_id) y de ahí salen las colas, el horario, la tipificación y los reportes.
 */
+import { contactFields } from './contact-fields'
+import { scriptSchema } from './script'
 import { RECOMMENDED_CODES } from './sip-codes'
 import { z } from 'zod'
 import type { Env } from '../env'
@@ -53,6 +55,8 @@ const formField = z.object({
   prop: z.string().max(40).nullable().default(null),
   /** Al guardar, lo que escriba el asesor actualiza ese dato del contacto (el teléfono nunca cambia) */
   sync: z.boolean().default(true),
+  /** false = no usarlo como nombre, teléfono o correo del contacto aunque su etiqueta lo diga (lib/contact-fields.ts) */
+  auto: z.boolean().default(true),
   /** Campos dependientes: lib/form-rules.ts */
   show_if: z
     .object({ field: z.string().max(40), op: z.enum(['is', 'not', 'filled']).default('is'), values: z.array(z.string().trim().min(1).max(80)).max(50).default([]) })
@@ -95,6 +99,8 @@ export const campaignConfigSchema = z.object({
   require_disposition: z.boolean().default(true),
   /** Copia del formulario elegido en form_id: se cambia en Formularios (routes/cc-forms.ts), no aquí */
   form: z.array(formField).max(80).default([]),
+  /** «Qué decir»: se cambia con PUT campaigns/:id/script (lib/script.ts) */
+  script: scriptSchema.default([]),
   wrap_sec: z.number().int().min(0).max(1800).default(0),
   /** Mismo teléfono dentro de la ventana = duplicado (0 = siempre), al cargar listas, crear a mano o por API */
   dedup: z
@@ -428,30 +434,6 @@ export const cleanForm = (cfg: Pick<CampaignConfig, 'form'>, values: Record<stri
 /* ---------- datos del contacto dentro del formulario ---------- */
 /** Datos que todo contacto tiene, además de sus propiedades personalizadas */
 const STD_PROPS = ['phone', 'name', 'email']
-const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
-const PHONE_LABEL = /^((numero|no|num)( de)? )?(telefono|tel|celular|cel|movil|phone)( (celular|movil|principal|de contacto|del cliente))?$/
-const NAME_LABEL = /^(nombre|nombre completo|nombre y apellidos?|nombre del (cliente|contacto)|cliente|name)$/
-const EMAIL_LABEL = /^(e ?mail|mail|correo( electronico)?)$/
-/** Otro teléfono u otro correo del cliente: no es el número desde el que llama */
-const SECONDARY = /\b([2-9]|dos|tres|segundo|secundari[oa]|altern[oa]|alternativ[oa]|adicional|referencia|otro|aval|trabajo|oficina)\b/
-
-/**
- * Qué campos del formulario son el teléfono, el nombre y el correo del contacto. Manda el vínculo que se puso en el
- * constructor; en los formularios que no lo tienen, la etiqueta («Teléfono», aunque su tipo sea texto) y, si ninguna
- * coincide, el primer campo de ese tipo.
- */
-export function contactFields(cfg: Pick<CampaignConfig, 'form'>): { phone: string | null; name: string | null; email: string | null } {
-  const free = cfg.form.filter((f) => !f.prop)
-  const linked = (prop: string) => cfg.form.find((f) => f.prop === prop)?.key
-  const find = (label: RegExp, types: string[], type?: string) =>
-    (free.find((f) => types.includes(f.type) && label.test(plain(f.label))) ?? free.find((f) => f.type === type && !SECONDARY.test(plain(f.label))))?.key ?? null
-  return {
-    phone: linked('phone') ?? find(PHONE_LABEL, ['phone', 'text', 'number'], 'phone'),
-    name: linked('name') ?? find(NAME_LABEL, ['text']),
-    email: linked('email') ?? find(EMAIL_LABEL, ['email', 'text'], 'email'),
-  }
-}
-
 export interface FormContact {
   phone: string | null
   name: string | null

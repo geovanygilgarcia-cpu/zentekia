@@ -11,6 +11,7 @@
 */
 import { z } from 'zod'
 import { campaignConfigSchema, formFields, formProblem } from '../lib/cc-campaign'
+import { fillNames } from '../lib/contact-fields'
 import { isMark } from '../lib/form-rules'
 import { CcOpsRepo, type CampaignRow, type FormRow } from '../db/cc-ops-repo'
 import { PeopleRepo } from '../db/people-repo'
@@ -64,6 +65,7 @@ export async function ccFormRoutes(x: TelCtx, sub: string): Promise<Response | n
     const b = await readJson(request, body.extend({ version: z.number().int() }), MAX_REQUEST)
     await check(b, f)
     if (!(await ops.updateForm(f, b.version, b.name, b.form, x.me.id))) fail(409, 'changed', 'Alguien más cambió este formulario mientras lo editabas. Recarga la página para ver cómo quedó.')
+    await fillNames(env.DB, (await ops.campaigns(cc.id)).filter((c) => c.form_id === f.id))
     await x.audit('cc.form_updated', { form_id: f.id, name: b.name })
     return json({ ok: true })
   }

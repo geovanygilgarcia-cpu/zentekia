@@ -8,6 +8,7 @@ import { isMark, visibleFields } from '../../worker/src/lib/form-rules.ts'
 import { Field, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import { CatalogDialog } from './Catalogo.jsx'
+import { contactFields } from '../../worker/src/lib/contact-fields.ts'
 import { FormFields, widthOf } from './FormFields.jsx'
 import { BrandMark } from './Marca.jsx'
 import { slug } from './lib.jsx'
@@ -75,6 +76,9 @@ export function FormBuilder({ api, form, set, ro }) {
     setDrag(null)
     setOver(null)
   }
+  // Los que se usan como nombre, teléfono o correo aunque nadie los haya ligado
+  const seen = contactFields({ form })
+  const role = (f) => (f.prop ? null : STD.find((p) => seen[p.key] === f.key))
   const free = facts.filter((p) => !form.some((f) => f.prop === p.key))
   return (
     <>
@@ -113,8 +117,8 @@ export function FormBuilder({ api, form, set, ro }) {
                   </span>
                 </div>
                 {f.type === 'list' && !f.options_by && !form.some((x) => x.options_by?.strict && x.options_by.field === f.key) && <Options class="cc-field-opts" value={f.options} disabled={ro} placeholder="Opciones separadas por coma" aria-label="Opciones" onChange={(options) => put(i, { options })} />}
-                {open !== i && <Summary f={f} form={form} data={facts} ro={ro} onCatalog={() => setCatalog({ field: f.key })} />}
-                {open === i && <Rules f={f} before={form.slice(0, i).filter((x) => !isMark(x))} put={(patch) => put(i, patch)} data={facts} ro={ro} onCatalog={() => setCatalog({ field: f.key })} />}
+                {open !== i && <Summary f={f} role={role(f)} form={form} data={facts} ro={ro} onCatalog={() => setCatalog({ field: f.key })} />}
+                {open === i && <Rules f={f} role={role(f)} before={form.slice(0, i).filter((x) => !isMark(x))} put={(patch) => put(i, patch)} data={facts} ro={ro} onCatalog={() => setCatalog({ field: f.key })} />}
               </div>
             )
           })}
@@ -122,7 +126,7 @@ export function FormBuilder({ api, form, set, ro }) {
         {!ro && (
           <div class="cc-fb-new">
             <button type="button" class="b b-primary b-sm" onClick={() => add({})}><Icon name="plus" size={14} /> Campo</button>
-            <button type="button" class="b b-outline b-sm" onClick={() => setCatalog({ field: null })}>Listas en cascada</button>
+            <button type="button" class="b b-outline b-sm" title="Por ejemplo: marca, modelo y año" onClick={() => setCatalog({ field: null })}>Listas dependientes</button>
             <button type="button" class="b b-outline b-sm" onClick={() => add({ type: 'section' })}>Sección</button>
             <button type="button" class="b b-outline b-sm" onClick={() => add({ type: 'tab' })}>Pestaña</button>
             {free.length > 0 && (
@@ -140,10 +144,11 @@ export function FormBuilder({ api, form, set, ro }) {
   )
 }
 
-function Summary({ f, form, data, ro, onCatalog }) {
+function Summary({ f, role, form, data, ro, onCatalog }) {
   const by = (k) => form.find((x) => x.key === k)?.label || k
   const out = []
   if (f.prop) out.push(`Dato del contacto: ${data.find((p) => p.key === f.prop)?.label || f.prop}${f.prop !== 'phone' && f.sync ? ' (se actualiza al guardar)' : ''}`)
+  if (role) out.push(role.key === 'phone' ? 'Se llena con el teléfono del contacto' : `Se guarda como ${role.key === 'name' ? 'nombre' : 'correo'} del contacto`)
   if (f.show_if) out.push(`Aparece si «${by(f.show_if.field)}» ${OPS[f.show_if.op]}${f.show_if.op === 'filled' ? '' : ` ${f.show_if.values.join(' o ') || '…'}`}`)
   if (f.options_by) out.push(`${f.options.length} opciones según «${by(f.options_by.field)}»`)
   const first = !f.options_by && form.some((x) => x.options_by?.strict && x.options_by.field === f.key)
@@ -152,7 +157,7 @@ function Summary({ f, form, data, ro, onCatalog }) {
   return <p class="small muted cc-fb-sum">{out.join(' · ')}{(first || f.options_by?.strict) && !ro && <> · <button type="button" class="link" onClick={onCatalog}>Editar opciones</button></>}</p>
 }
 
-function Rules({ f, before, put, data, ro, onCatalog }) {
+function Rules({ f, role, before, put, data, ro, onCatalog }) {
   const mark = isMark(f)
   const s = f.show_if
   const o = f.options_by
@@ -165,12 +170,14 @@ function Rules({ f, before, put, data, ro, onCatalog }) {
     <div class="cc-fb-rules">
       {!mark && (
         <>
-          <Field label="Dato del contacto" hint={f.prop ? 'El campo se abre con lo que dice la ficha del contacto.' : undefined}>
-            <select value={f.prop || ''} disabled={ro} onChange={(e) => {
+          <Field label="Dato del contacto" hint={f.prop ? 'El campo se abre con lo que dice la ficha del contacto.' : role ? 'Lo reconocimos por el nombre del campo. Puedes elegir otro dato o ninguno.' : undefined}>
+            <select value={f.prop || (role || f.auto !== false ? '' : '-')} disabled={ro} onChange={(e) => {
+              if (e.target.value === '-') return put({ prop: null, auto: false })
               const p = data.find((x) => x.key === e.target.value)
-              put({ prop: p?.key || null, ...(p && { type: p.type, ...(p.type === 'list' && !f.options.length ? { options: p.options } : {}) }) })
+              put({ prop: p?.key || null, auto: true, ...(p && { type: p.type, ...(p.type === 'list' && !f.options.length ? { options: p.options } : {}) }) })
             }}>
-              <option value="">Ninguno: solo se guarda en la interacción</option>
+              <option value="">{role ? `Automático: ${role.label.toLowerCase()} del contacto` : f.auto === false ? 'Automático: según el nombre del campo' : 'Ninguno: solo se guarda en la interacción'}</option>
+              {(role || f.auto === false) && <option value="-">Ninguno: solo se guarda en la interacción</option>}
               {data.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
             </select>
           </Field>

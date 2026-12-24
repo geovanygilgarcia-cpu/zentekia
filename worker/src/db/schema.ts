@@ -3,6 +3,7 @@
   Regla: toda tabla con datos de un cliente lleva tenant_id NOT NULL e índice compuesto.
   Importes en micro-USD (1 USD = 1,000,000) como enteros.
 */
+import { fillNames } from '../lib/contact-fields'
 import { RETIRED_HOSTED, SEED_MODELS } from './seed'
 
 const DDL = [
@@ -267,7 +268,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '27'
+const SCHEMA_VERSION = '28'
 
 let ready: Promise<void> | null = null
 
@@ -311,6 +312,8 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV26(db)
       // v27: código SIP con el que terminó cada llamada saliente (lib/sip-codes.ts)
       await addColumns(db, 'cc_calls', [['sip_code', 'INTEGER']])
+      // v28: a los contactos sin nombre, el que ya se había capturado en el formulario
+      await fillNames(db, (await db.prepare("SELECT id, tenant_id, config_json FROM cc_campaigns WHERE json_array_length(config_json, '$.form') > 0 ORDER BY updated_at DESC").all<{ id: string; tenant_id: string; config_json: string }>()).results)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {

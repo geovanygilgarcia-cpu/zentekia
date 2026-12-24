@@ -35,14 +35,14 @@ export function clearDrafts() {
 export function useDraft(api, userId, refId, on) {
   const key = `${userId}_${refId}`
   const [state, setState] = useState('')
-  const box = useRef({ data: null, timer: null })
+  const box = useRef({ data: null, timer: null, sending: null })
   const send = () => {
     const b = box.current
     clearTimeout(b.timer)
     const data = b.data
     if (!data) return
     b.data = null
-    api
+    b.sending = api
       .put('cc/form-draft', { ref: refId, data })
       .then(() => !b.data && setState('saved'))
       .catch((e) => {
@@ -77,10 +77,28 @@ export function useDraft(api, userId, refId, on) {
       clearTimeout(box.current.timer)
       box.current.timer = setTimeout(send, WAIT_MS)
     },
-    /** El más reciente entre el de este equipo y el del servidor */
-    newest(remote) {
-      const mine = local.get(key)
+    /** El más reciente entre el de este equipo y el del servidor. since = lo anterior es de otra llamada, ya cerrada */
+    newest(remote, since = 0) {
+      let mine = local.get(key)
+      if (mine && mine.at < since) {
+        local.set(key, null)
+        mine = null
+      }
       return mine && (!remote || mine.at > remote.at) ? mine : remote || null
+    },
+    /** Antes de guardar el resultado: espera al envío en curso y frena el que sigue, para que no reviva al borrarse.
+        Regresa cómo reanudarlo si no se pudo guardar */
+    async hold() {
+      const b = box.current
+      await b.sending
+      clearTimeout(b.timer)
+      const data = b.data
+      b.data = null
+      return () => {
+        if (!data || b.data) return
+        b.data = data
+        send()
+      }
     },
     drop() {
       clearTimeout(box.current.timer)
