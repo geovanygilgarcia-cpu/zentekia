@@ -141,6 +141,8 @@ export interface ContactRow {
   assigned_user_id: string | null
   conversation_id: string | null
   created_at: number
+  /** v21: la persona (cc_people); null si no tiene un teléfono válido */
+  person_id?: string | null
 }
 
 export interface FlowRow {
@@ -268,8 +270,9 @@ export class CcOpsRepo {
     const t = Date.now()
     const stmts = [
       this.db
-        .prepare('INSERT INTO cc_dispositions (id, tenant_id, cc_id, campaign_id, conversation_id, contact_id, user_id, code, label, outcome, form_json, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(id, this.tenantId, d.cc_id, d.campaign_id, d.conversation_id, d.contact_id, d.user_id, d.code, d.label, d.outcome, d.form_json, d.note, t),
+        .prepare(`INSERT INTO cc_dispositions (id, tenant_id, cc_id, campaign_id, conversation_id, contact_id, user_id, code, label, outcome, form_json, note, created_at, person_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+          COALESCE((SELECT person_id FROM cc_contacts WHERE tenant_id = ? AND id = ?), (SELECT person_id FROM conversations WHERE tenant_id = ? AND id = ?)))`)
+        .bind(id, this.tenantId, d.cc_id, d.campaign_id, d.conversation_id, d.contact_id, d.user_id, d.code, d.label, d.outcome, d.form_json, d.note, t, this.tenantId, d.contact_id, this.tenantId, d.conversation_id),
     ]
     if (d.conversation_id)
       stmts.push(
@@ -455,24 +458,6 @@ export class CcOpsRepo {
       this.tenantId, campaignId,
     )
   }
-  async createList(ccId: string, campaignId: string, name: string, rows: Array<{ name: string | null; phone: string | null; email: string | null; data: Record<string, string> }>, excluded: Set<string>): Promise<{ id: string; total: number; excluded: number }> {
-    const id = crypto.randomUUID()
-    const t = Date.now()
-    await this.q('INSERT INTO cc_lists (id, tenant_id, cc_id, campaign_id, name, total, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, this.tenantId, ccId, campaignId, name, rows.length, t).run()
-    let ex = 0
-    // D1 acepta lotes grandes, pero en pedazos de 100 sentencias se evita topar el límite por petición
-    for (let i = 0; i < rows.length; i += 100) {
-      const stmts = rows.slice(i, i + 100).map((r) => {
-        const isEx = Boolean(r.phone && excluded.has(phoneKey(r.phone)))
-        if (isEx) ex++
-        return this.db
-          .prepare("INSERT INTO cc_contacts (id, tenant_id, list_id, campaign_id, name, phone, email, data_json, status, attempts, next_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)")
-          .bind(crypto.randomUUID(), this.tenantId, id, campaignId, r.name, r.phone, r.email, JSON.stringify(r.data), isEx ? 'excluded' : 'pending', t)
-      })
-      await this.db.batch(stmts)
-    }
-    return { id, total: rows.length, excluded: ex }
-  }
   async deleteList(campaignId: string, listId: string) {
     await this.db.batch([
       this.db.prepare('DELETE FROM cc_contacts WHERE tenant_id = ? AND campaign_id = ? AND list_id = ?').bind(this.tenantId, campaignId, listId),
@@ -528,14 +513,6 @@ export class CcOpsRepo {
        ORDER BY d.created_at DESC LIMIT 1`,
       this.tenantId, campaignId, key,
     ).first<{ form_json: string; created_at: number }>()
-  }
-  /** Nombre y correo que dio en la llamada. En un contacto importado solo llena lo que venía vacío. */
-  async contactIdentity(c: ContactRow, f: { name: string | null; email: string | null }) {
-    if (!f.name && !f.email) return
-    const own = c.list_id === `in-${c.campaign_id}`
-    const name = own ? f.name || c.name : c.name || f.name
-    const email = own ? f.email || c.email : c.email || f.email
-    if (name !== c.name || email !== c.email) await this.q('UPDATE cc_contacts SET name = ?, email = ? WHERE tenant_id = ? AND id = ?', name, email, this.tenantId, c.id).run()
   }
   /** Contactos de WhatsApp pendientes para un envío masivo de plantilla */
   pendingForBlast(campaignId: string, listId: string | null, limit: number) {

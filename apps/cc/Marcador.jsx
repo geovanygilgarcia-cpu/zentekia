@@ -17,7 +17,8 @@ import { toast } from '../shared/toast.jsx'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import { DispositionPicker, FormFields } from './Workspace.jsx'
-import { can } from './lib.jsx'
+import { can, phoneText } from './lib.jsx'
+import { PersonPanel } from './Contactos.jsx'
 import { SoftphoneBar } from './Softphone.jsx'
 import { ContactCalls } from './Llamadas.jsx'
 
@@ -275,7 +276,7 @@ function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after 
     }
   }
   const onLine = s.call?.live && s.call.contact_id === c.id
-  const phone = c.phone ? (c.phone.length > 10 ? `+${c.phone}` : c.phone) : ''
+  const phone = phoneText(c.phone)
   return (
     <div class="cols" style="margin-top:12px">
       <div class="col-main">
@@ -290,7 +291,7 @@ function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after 
               {onCall && c.phone && !onLine && <button class="b b-primary" disabled={callBusy || readOnly} onClick={onCall}><Icon name="phone" size={14} /> Llamar</button>}
               {onCall && c.phone && <a class="b b-outline" href={`tel:${phone}`} title="Con el teléfono de tu equipo"><Icon name="phone" size={14} /> Mi teléfono</a>}
               {/* wa.me necesita lada de país: a 10 dígitos se asume México (52) */}
-              {c.phone && <a class="b b-outline" href={`https://wa.me/${c.phone.length === 10 ? `52${c.phone}` : c.phone}`} target="_blank" rel="noopener noreferrer"><Icon name="whatsapp" size={14} /> WhatsApp</a>}
+              {c.phone && <a class="b b-outline" href={`https://wa.me/${c.phone.length === 10 ? `52${c.phone}` : c.phone.replace(/\D/g, '')}`} target="_blank" rel="noopener noreferrer"><Icon name="whatsapp" size={14} /> WhatsApp</a>}
             </div>
           </div>
           {s.call && s.call.contact_id === c.id && !s.call.live && <p class="small muted">Última llamada: {s.call.label}.</p>}
@@ -305,7 +306,7 @@ function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after 
             </dl>
           )}
         </div>
-        <ContactCalls api={api} contactId={c.id} refresh={s.call?.live ? 'live' : s.call?.id} readOnly={readOnly} />
+        {c.person_id ? <PersonPanel key={c.id} api={api} personId={c.person_id} refresh={s.call?.live ? 'live' : s.call?.id} readOnly={readOnly} /> : <ContactCalls api={api} contactId={c.id} refresh={s.call?.live ? 'live' : s.call?.id} readOnly={readOnly} />}
       </div>
       <div class="col-side">
         <form class="card" onSubmit={save}>

@@ -5,6 +5,7 @@
   Los handlers no escriben SQL: todo pasa por aquí.
 */
 import type { TenantRole } from '../env'
+import { linkConversation } from './people-repo'
 import type {
   AgentRow,
   AlertRow,
@@ -350,6 +351,7 @@ export class TenantRepo {
        WHERE tenant_id = ? AND id = ?`,
       a.summary, a.lead_status, a.lead_score, a.interest, a.next_step, a.contact_name, a.contact_email, a.contact_phone, a.contact_company, analyzedAt, this.tenantId, convId,
     ).run()
+    if (a.contact_phone) await linkConversation(this.db, this.tenantId, convId)
   }
   /** Pendientes de análisis de este cliente (para el botón "Analizar pendientes") */
   pendingAnalysisIds(agentId: string | undefined, limit: number) {
@@ -371,6 +373,7 @@ export class TenantRepo {
     const { sets, vals } = setClause(f, ['lead_stage', 'lead_status', 'contact_name', 'contact_email', 'contact_phone', 'contact_company'])
     if (!sets.length) return
     await this.q(`UPDATE conversations SET ${sets.join(', ')} WHERE tenant_id = ? AND id = ?`, ...vals, this.tenantId, convId).run()
+    if (f.contact_phone) await linkConversation(this.db, this.tenantId, convId)
   }
   /** Indicadores de prospectos para la cabecera de Conversaciones */
   async leadStats(f: ConvFilter) {

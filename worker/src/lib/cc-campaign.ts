@@ -69,6 +69,15 @@ export const campaignConfigSchema = z.object({
   require_disposition: z.boolean().default(true),
   form: z.array(formField).max(40).default([]),
   wrap_sec: z.number().int().min(0).max(1800).default(0),
+  /** Mismo teléfono dentro de la ventana = duplicado (0 = siempre), al cargar listas, crear a mano o por API */
+  dedup: z
+    .object({
+      window: z.number().int().min(0).max(100_000).default(30),
+      unit: z.enum(['minutes', 'hours', 'days']).default('days'),
+      /** skip = se omite · update = actualiza sus datos · retry = además vuelve a la lista con intentos nuevos */
+      action: z.enum(['skip', 'update', 'retry']).default('update'),
+    })
+    .prefault({}),
   modes: z
     .object({
       web: z.enum(MODES).default('human'),
@@ -334,6 +343,6 @@ export function prefillForm(cfg: CampaignConfig, contact: { phone: string | null
   const k = contactFields(cfg)
   if (k.name && contact.name && contact.phone) out[k.name] ||= contact.name
   if (k.email && contact.email) out[k.email] ||= contact.email
-  if (k.phone && contact.phone) out[k.phone] = contact.phone.length > 10 && cfg.form.find((f) => f.key === k.phone)?.type !== 'number' ? `+${contact.phone}` : contact.phone
+  if (k.phone && contact.phone) out[k.phone] = contact.phone.length > 10 && !contact.phone.startsWith('+') && cfg.form.find((f) => f.key === k.phone)?.type !== 'number' ? `+${contact.phone}` : contact.phone
   return out
 }

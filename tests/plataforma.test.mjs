@@ -2304,6 +2304,175 @@ test('contact center v20: historial de llamadas y grabaciones (copia a R2, permi
   assert.equal((await raw(sup, `${pd}/v1/${l2.json.path}`)).status, 404)
 })
 
+/* ---------- contactos por teléfono (v21) ---------- */
+/** Cliente con Contact Center, dueño y los usuarios que se pidan ya dentro */
+async function ccTeam(prefix, users) {
+  const slug = `${prefix}-${run}`
+  const pd = `/p/${slug}`
+  const t = await admin.post('/admin/v1/tenants', { name: prefix, slug, monthly_limit_usd: 20, enabled_models: [], owner_username: 'dueno', owner_password: 'ClaveDuenoTel1', products: { va: false, cc: true, cc_seats: 6, cc_name: slug } })
+  assert.equal(t.status, 200, t.text)
+  const login = async (u, pw) => {
+    const br = new Browser()
+    const r = await br.post(`${pd}/v1/auth/login`, { email: `${u}@${slug}`, password: pw })
+    assert.equal(r.status, 200, `${u}: ${r.text}`)
+    br.csrf = r.json.csrf
+    /** API del Contact Center */
+    br.cc = (m, p, b) => br.req(m, `${pd}/v1/cc/${p}`, b)
+    return br
+  }
+  const own = await login('dueno', 'ClaveDuenoTel1')
+  const bulk = await own.post(`${pd}/v1/cc/users/bulk`, { rows: users.map(([username, role]) => ({ username, name: username.toUpperCase(), role })) })
+  assert.equal(bulk.status, 200, bulk.text)
+  const out = { own, pd, tenantId: t.json.id, ccId: (await ccsOf(t.json.id))[0].id }
+  for (const c of bulk.json.created) out[c.login.split('@')[0]] = await login(c.login.split('@')[0], c.password)
+  return out
+}
+/** Campaña activa, sin horario, con el marcador que se pida */
+async function ccCampaign(own, name, patch = {}, dialer = {}) {
+  const id = (await own.cc('POST', 'campaigns', { name })).json.id
+  const base = (await own.cc('GET', `campaigns/${id}`)).json.config
+  const config = { ...base, voice: true, wrap_sec: 0, schedule: { ...base.schedule, days: [] }, ...patch, dialer: { ...base.dialer, mode: 'preview', legal_hours: { ...base.dialer.legal_hours, enabled: false }, ...dialer } }
+  const r = await own.cc('PUT', `campaigns/${id}`, { config })
+  assert.equal(r.status, 200, r.text)
+  assert.equal((await own.cc('POST', `campaigns/${id}/status`, { status: 'active' })).status, 200)
+  return { id, config }
+}
+
+test('contactos v21: normalizar teléfonos y valores de propiedades (unidad)', async () => {
+  const m = await unit("export * from './worker/src/lib/phone.ts'; export { propValue } from './worker/src/db/people-repo.ts'")
+  for (const same of ['5512345678', '55 1234 5678', '(55) 1234-5678', '+52 55 1234 5678', '+5215512345678', '5215512345678', '0445512345678', '015512345678', '00525512345678', 5512345678]) assert.equal(m.normPhone(same), '+525512345678', String(same))
+  assert.equal(m.normPhone('+1 415 555 2671'), '+14155552671')
+  assert.equal(m.normPhone('+252555123405'), '+252555123405')
+  for (const bad of ['', null, '12345', '5.51E+09', 'sin teléfono', '55123456789012345', '+52551234567', '+0551234567', '55+1234567890']) assert.equal(m.normPhone(bad), null, String(bad))
+  assert.equal(m.propValue({ type: 'number', options: [] }, '$1,250.50'), '1250.5')
+  assert.equal(m.propValue({ type: 'number', options: [] }, 'mucho'), null)
+  assert.equal(m.propValue({ type: 'date', options: [] }, '3/2/2026'), '2026-02-03')
+  assert.equal(m.propValue({ type: 'date', options: [] }, '31/02/2026'), null)
+  assert.equal(m.propValue({ type: 'list', options: ['Tarjeta', 'Crédito'] }, 'tarjeta'), 'Tarjeta')
+})
+
+test('contact center v21: contactos únicos por teléfono, propiedades, duplicados por campaña, carga con mapeo, API e historial', async () => {
+  const { own, ag1, ag2, sup, pd, tenantId } = await ccTeam('cont', [['ag1', 'agent'], ['ag2', 'agent'], ['sup', 'supervisor']])
+  const { id: camp, config } = await ccCampaign(own, 'Tarjetas')
+
+  // Propiedades: con tipo, sin repetir y sin pisar los datos fijos
+  assert.equal((await ag1.cc('POST', 'props', { label: 'Edad', type: 'number' })).status, 403)
+  assert.equal((await own.cc('POST', 'props', { label: 'Edad', type: 'number' })).json.key, 'edad')
+  assert.equal((await own.cc('POST', 'props', { label: 'Tipo de producto', type: 'list', options: ['Oro', 'Clásica'] })).json.key, 'tipo_de_producto')
+  assert.equal((await own.cc('POST', 'props', { label: 'edad' })).status, 409)
+  assert.equal((await own.cc('POST', 'props', { label: 'Teléfono' })).status, 400)
+
+  // Carga: el mismo número escrito de tres formas es uno; sin teléfono o inválido no entra y se dice por qué
+  const imp = await own.cc('POST', `campaigns/${camp}/lists`, {
+    name: 'Enero',
+    rows: [
+      { phone: '55 1111 0005', name: 'Ana', edad: '30', tipo_de_producto: 'oro', folio: 'A1' },
+      { phone: '+5215511110005', name: 'Ana Pérez', edad: '31' },
+      { phone: '5511110006', name: 'Beto', edad: 'treinta' },
+      { phone: '12345', name: 'Corto' },
+      { name: 'Sin teléfono', email: 'x@y.com' },
+    ],
+  })
+  assert.equal(imp.status, 200, imp.text)
+  assert.deepEqual([imp.json.total, imp.json.duplicates, imp.json.skipped], [2, 1, 2])
+  assert.deepEqual(imp.json.errors.map((e) => [e.row, e.reason]), [[4, 'Teléfono inválido'], [5, 'Falta el teléfono']])
+  assert.deepEqual(imp.json.warnings.map((e) => [e.row, e.field]), [[3, 'Edad']])
+  const all = (await own.cc('GET', 'people')).json
+  assert.equal(all.total, 2)
+  const ana = all.items.find((p) => p.phone === '+525511110005')
+  assert.equal(ana.name, 'Ana Pérez')
+  assert.deepEqual(ana.props, { edad: '31', tipo_de_producto: 'Oro' })
+  assert.equal((await own.cc('GET', `people?q=${encodeURIComponent('55 1111 0005')}`)).json.total, 1)
+
+  // Regla de duplicados: actualizar (la de siempre), omitir y volver a marcar
+  const up = (await own.cc('POST', `campaigns/${camp}/lists`, { name: 'Repetida', rows: [{ phone: '5511110005', edad: '32' }] })).json
+  assert.deepEqual([up.total, up.duplicates, up.duplicate_action, up.id], [0, 1, 'update', null])
+  assert.equal((await own.cc('GET', `people/${ana.id}`)).json.props.edad, '32')
+  const setDedup = async (dedup) => assert.equal((await own.cc('PUT', `campaigns/${camp}`, { config: { ...config, dedup } })).status, 200)
+  await setDedup({ window: 30, unit: 'days', action: 'skip' })
+  const sk = (await own.cc('POST', `campaigns/${camp}/contacts`, { phone: '5511110005', props: { edad: '99' } })).json
+  assert.deepEqual([sk.added, sk.duplicate, sk.person.props.edad], [false, true, '32'], 'omitir no toca los datos')
+  // Fuera de la ventana ya no es duplicado: entra otra vez, con la misma persona
+  await setDedup({ window: 1, unit: 'hours', action: 'skip' })
+  sql(`UPDATE cc_contacts SET created_at = created_at - 7200000 WHERE tenant_id = '${tenantId}' AND campaign_id = '${camp}'`)
+  const again = (await own.cc('POST', `campaigns/${camp}/contacts`, { phone: '5511110005' })).json
+  assert.deepEqual([again.added, again.person.id], [true, ana.id])
+  await setDedup({ window: 0, unit: 'days', action: 'update' })
+  // Ventana 0 = siempre duplicado; ocho altas simultáneas dan un solo contacto y una sola persona
+  const many = await Promise.all(['5511110077', '+525511110077', '5215511110077', '55-1111-0077', '5511110077', '0445511110077', '5511110077', '(55)11110077'].map((phone) => own.cc('POST', `campaigns/${camp}/contacts`, { phone })))
+  assert.equal(many.filter((r) => r.json.added).length, 1, 'solo una alta gana')
+  assert.equal(new Set(many.map((r) => r.json.person.id)).size, 1)
+
+  // API: la llave se ve una vez y solo da acceso a las campañas de su Contact Center
+  assert.equal((await sup.cc('POST', 'api-keys', { name: 'CRM' })).status, 403)
+  const key = (await own.cc('POST', 'api-keys', { name: 'CRM' })).json.key
+  assert.match(key, /^zkc_/)
+  assert.ok(!(await own.cc('GET', 'api-keys')).text.includes(key))
+  const call = (path, body, k = key) => fetch(`${BASE}/v1/cc-api/${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
+  assert.equal((await call('campaigns', null, 'zkc_llave_que_no_existe_000000')).status, 401)
+  assert.deepEqual((await (await call('campaigns')).json()).items.map((c) => c.id), [camp])
+  const viaApi = await (await call(`campaigns/${camp}/contacts`, { contacts: [{ telefono: '5511110088', nombre: 'Por API', edad: 40 }, { telefono: '5511110005' }, { nombre: 'Nadie' }] })).json()
+  assert.deepEqual([viaApi.added, viaApi.duplicates, viaApi.invalid], [1, 1, 1])
+  const other = await ccTeam('cont2', [['ag1', 'agent']])
+  const { id: camp2 } = await ccCampaign(other.own, 'Ajena')
+  assert.equal((await call(`campaigns/${camp2}/contacts`, { contacts: [{ telefono: '5511110099' }] })).status, 404)
+  assert.equal((await other.own.cc('GET', `people/${ana.id}`)).status, 404, 'otro cliente no ve el contacto')
+
+  // Un asesor no ve a quien no ha atendido; al tomarlo en el marcador, sí
+  assert.equal((await ag1.cc('GET', `people/${ana.id}`)).status, 404)
+  assert.equal((await ag1.cc('GET', 'people')).json.total, 0)
+  let nx = null
+  for (let i = 0; i < 6 && nx?.person_id !== ana.id; i++) {
+    if (nx) await ag1.cc('POST', `dialer/contacts/${nx.id}/result`, { code: 'contacto_efectivo/resuelto' })
+    nx = (await ag1.cc('POST', 'dialer/next', { campaign_id: camp })).json.contact
+  }
+  assert.equal(nx.person_id, ana.id)
+  assert.equal((await ag1.cc('GET', `people/${ana.id}`)).json.name, 'Ana Pérez')
+  assert.equal((await ag2.cc('GET', `people/${ana.id}`)).status, 404)
+
+  // Historial: llamada, tipificación con nota y nota suelta, con filtros
+  const mc = await ag1.cc('POST', 'calls/manual', { contact_id: nx.id })
+  assert.equal(mc.status, 200, mc.text)
+  await until(async () => (await ag1.cc('GET', `dialer/session?campaign=${camp}`)).json.call?.status === 'bridged')
+  assert.equal((await ag1.cc('POST', `calls/${mc.json.call.id}/hangup`)).status, 200)
+  assert.equal((await ag1.cc('POST', `dialer/contacts/${nx.id}/result`, { code: 'contacto_efectivo/venta', note: 'Quiere la Oro' })).status, 200)
+  assert.equal((await ag1.cc('POST', `people/${ana.id}/notes`, { text: 'Prefiere por la tarde' })).status, 200)
+  const h = (await ag1.cc('GET', `people/${ana.id}/history`)).json
+  assert.deepEqual(h.items.map((x) => x.type), ['note', 'disposition', 'call'])
+  assert.equal(h.items[1].note, 'Quiere la Oro')
+  assert.equal(h.items[2].agent, 'AG1')
+  assert.deepEqual((await ag1.cc('GET', `people/${ana.id}/history?channel=call`)).json.items.map((x) => x.type), ['disposition', 'call'])
+  assert.deepEqual((await ag1.cc('GET', `people/${ana.id}/history?channel=whatsapp`)).json.items, [])
+  assert.equal((await ag1.cc('GET', `people/${ana.id}/history?before=${h.items[1].at}`)).json.items[0].type, 'call')
+
+  // El chat del mismo teléfono cae en el mismo contacto
+  const wk = (await own.cc('GET', 'channels')).json.items[0].widget_key
+  const conv = (await widgetChat(wk, new URL(BASE).origin, 'Hola')).conv
+  assert.equal((await own.put(`${pd}/v1/conversations/${conv}/lead`, { contact_phone: '55 1111 0005' })).status, 200)
+  const web = (await own.cc('GET', `people/${ana.id}/history?channel=web`)).json.items
+  assert.deepEqual(web.map((x) => [x.type, x.id]), [['conversation', conv]])
+  assert.equal((await own.cc('GET', `conversations/${conv}/work`)).json.person_id, ana.id)
+
+  // «Volver a marcarle»: el duplicado regresa a la lista con intentos nuevos
+  await setDedup({ window: 0, unit: 'days', action: 'retry' })
+  assert.equal((await own.cc('POST', `campaigns/${camp}/contacts`, { phone: '5511110005' })).json.duplicate, true)
+  const back = (await own.cc('GET', `campaigns/${camp}/contacts`)).json.items.find((c) => c.id === nx.id)
+  assert.deepEqual([back.status, back.attempts], ['pending', 0])
+
+  // Editar la ficha y borrar una propiedad
+  assert.equal((await ag1.cc('PUT', `people/${ana.id}`, { props: { edad: 'x' } })).status, 400)
+  assert.equal((await ag1.cc('PUT', `people/${ana.id}`, { name: 'Ana P.', props: { tipo_de_producto: 'Clásica' } })).json.props.tipo_de_producto, 'Clásica')
+  assert.equal((await own.cc('DELETE', 'props/edad')).status, 200)
+  assert.deepEqual((await own.cc('GET', `people/${ana.id}`)).json.props, { tipo_de_producto: 'Clásica' })
+})
+
+/** Módulos del Worker compilados para probarlos sin servidor */
+async function unit(contents) {
+  const { build } = await import('esbuild')
+  const r = await build({ stdin: { contents, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'ts' }, bundle: true, format: 'esm', platform: 'neutral', write: false, logLevel: 'silent' })
+  return import(`data:text/javascript;base64,${Buffer.from(r.outputFiles[0].text).toString('base64')}`)
+}
+
 /** Cambia algo directo en la base local de la prueba (p. ej. envejecer un registro) */
 function sql(command) {
   const r = spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'd1', 'execute', 'DB', '--local', '--persist-to', 'tests/.state', '--config', 'tests/wrangler.test.toml', '--command', command], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' })

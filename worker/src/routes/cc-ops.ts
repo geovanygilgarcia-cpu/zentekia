@@ -20,7 +20,8 @@
   Configuración
     GET|POST projects · PUT projects/:id  proyectos: agrupan campañas (Contact Center → Proyectos → Campañas)
     GET|POST campaigns · GET|PUT campaigns/:id · POST campaigns/:id/status   (project_id en POST y PUT)
-    GET|POST campaigns/:id/lists · DELETE campaigns/:id/lists/:lid · GET campaigns/:id/contacts
+    Contactos (directorio, ficha, historial, propiedades y carga de listas): ver routes/cc-people.ts
+    GET campaigns/:id/lists · DELETE campaigns/:id/lists/:lid · GET campaigns/:id/contacts
     POST campaigns/:id/whatsapp-send      envío de plantilla a los contactos pendientes (por tandas)
     GET|POST exclusions · DELETE exclusions/:phone
     GET|POST flows · GET|PUT|DELETE flows/:id · POST flows/:id/publish · POST flows/:id/test · PUT channels/:id/flow
@@ -44,6 +45,7 @@ import { InboxRepo, convCcSql, type InboxConversation } from '../db/inbox-repo'
 import { ChannelRepo } from '../db/channel-repo'
 import { ContactCenterRepo, publicCc } from '../db/cc-repo'
 import { CcOpsRepo, phoneKey, type CampaignRow, type ContactRow } from '../db/cc-ops-repo'
+import { PeopleRepo } from '../db/people-repo'
 import { parseJson, type AgentConfig, type ContactCenterRow, type TenantRow, type UserRow } from '../db/types'
 import { clientIp, fail, json, randomToken, readJson } from '../lib/http'
 import { match, toCsv } from '../lib/router'
@@ -69,9 +71,10 @@ import {
   type CampaignConfig,
 } from '../lib/cc-campaign'
 import { buildLive, buildReport } from '../lib/cc-reports'
-import { ccTelRoutes, dialerLive } from './cc-tel'
+import { ccTelRoutes, dialerLive, publicContact } from './cc-tel'
 import { ccIvrRoutes } from './cc-ivr'
 import { ccRecordingRoutes } from './cc-recordings'
+import { ccPeopleRoutes } from './cc-people'
 import { Dialer, dayStartIn } from '../telephony/dialer'
 import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
 import { aiAllowed, closeByUser, InboxError, addNote, inboxEvent, userEvent } from '../inbox/core'
@@ -214,6 +217,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       copilot_default: route?.mode === 'copilot',
       ai_mode: route?.mode ? MODE_LABEL[route.mode] : null,
       ai_available: Boolean(route?.ai),
+      person_id: (conv as { person_id?: string | null }).person_id ?? null,
     })
   }
 
@@ -455,35 +459,17 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return json({ ok: true })
   }
 
-  /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) · llamadas y grabaciones (cc-recordings.ts) ---------- */
+  /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) · llamadas y grabaciones (cc-recordings.ts) · contactos (cc-people.ts) ---------- */
   const telCtx = { env, request, url, tenant, me, cc, perms, need, isAdmin, check: () => void guard(request, env, auth), campaignOr404, audit }
-  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub))
+  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub))
   if (tel) return tel
 
   /* ---------- marcador: listas, contactos, exclusiones ---------- */
-  const contactRow = z.object({ name: z.string().trim().max(120).nullable().optional(), phone: z.string().trim().max(40).nullable().optional(), email: z.string().trim().max(200).nullable().optional() }).catchall(z.union([z.string(), z.number(), z.null()]))
   if ((p = match('campaigns/:id/lists', sub))) {
     if (m === 'GET') {
       guard(request, env, auth)
       const c = await campaignOr404(p.id!)
       return json({ items: await ops.lists(c.id), stats: await ops.contactStats(c.id) })
-    }
-    if (m === 'POST') {
-      need('dialer.manage')
-      const c = await campaignOr404(p.id!)
-      const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(120), rows: z.array(contactRow).min(1).max(20_000) }))
-      const rows = b.rows
-        .map((r) => {
-          const data: Record<string, string> = {}
-          for (const [k, v] of Object.entries(r)) if (!['name', 'phone', 'email'].includes(k) && v != null && String(v).trim()) data[k.toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 40)] = String(v).slice(0, 500)
-          const phone = digits(r.phone ?? '')
-          return { name: r.name?.trim() || null, phone: phone.length >= 8 ? phone : null, email: r.email?.trim().toLowerCase() || null, data }
-        })
-        .filter((r) => r.phone || r.email)
-      if (!rows.length) fail(400, 'rows', 'Ningún renglón trae un teléfono (8 dígitos o más) o un correo.')
-      const r = await ops.createList(cc.id, c.id, b.name, rows, await ops.exclusionSet(cc.id))
-      await audit('cc.list_imported', { campaign_id: c.id, total: r.total, excluded: r.excluded })
-      return json({ ...r, skipped: b.rows.length - rows.length })
     }
   }
   if ((p = match('campaigns/:id/lists/:lid', sub)) && m === 'DELETE') {
@@ -555,7 +541,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const form = cleanForm(cfg, b.form)
     await ops.addDisposition({ cc_id: cc.id, campaign_id: c.id, conversation_id: null, contact_id: contact!.id, user_id: me.id, code: d!.code, label: d!.label, outcome: d!.outcome, form_json: JSON.stringify(form), note: b.note || null })
     const keys = contactFields(cfg)
-    await ops.contactIdentity(contact!, { name: (keys.name && form[keys.name]?.slice(0, 200)) || null, email: (keys.email && form[keys.email]?.slice(0, 200)) || null })
+    await new PeopleRepo(env.DB, tenant.id, cc.id).identify(contact!, { name: (keys.name && form[keys.name]?.slice(0, 200)) || null, email: (keys.email && form[keys.email]?.slice(0, 200)) || null })
     // Reintentos: no contacto vuelve a la lista después del tiempo mínimo; volver a llamar, a la hora acordada
     const attemptsLeft = contact!.attempts < cfg.dialer.retries
     const now = Date.now()
@@ -1077,7 +1063,6 @@ async function applyCampaign(env: Env, tenant: TenantRow, repo: TenantRepo, cfg:
   void env
 }
 
-const publicContact = (c: ContactRow) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, data: parseJson<Record<string, string>>(c.data_json, {}), attempts: c.attempts, last_code: c.last_code, list_id: c.list_id })
 
 const hms = (ms: number | null | undefined) => {
   if (ms == null) return ''

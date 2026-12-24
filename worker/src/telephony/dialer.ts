@@ -18,6 +18,8 @@
 import type { Env } from '../env'
 import { CcOpsRepo, phoneKey, type CampaignRow, type ContactRow } from '../db/cc-ops-repo'
 import { campaignConfig, findDisposition, inSchedule, type CampaignConfig } from '../lib/cc-campaign'
+import { PeopleRepo } from '../db/people-repo'
+import { normPhone, storedPhone } from '../lib/phone'
 import { parseJson } from '../db/types'
 import { stateOf } from '../inbox/cc-runtime'
 import { userEvent } from '../inbox/core'
@@ -437,6 +439,9 @@ export class Dialer {
   private async inboundContact(call: CallRow, cfg: CampaignConfig | null): Promise<string> {
     const t = Date.now()
     const key = phoneKey(call.to_num)
+    // La persona de ese teléfono (la crea si es la primera vez que llama)
+    const phone = normPhone(call.to_num)
+    const person = phone ? await new PeopleRepo(this.env.DB, this.tenantId, call.cc_id).upsert(phone, { keep: true }) : null
     if (key.length >= 8) {
       const found = await this.q("SELECT id FROM cc_contacts WHERE tenant_id = ? AND campaign_id = ? AND status <> 'in_progress' AND phone IS NOT NULL AND substr(phone, -10) = ? ORDER BY created_at DESC LIMIT 1", this.tenantId, call.campaign_id, key).first<{ id: string }>()
       if (found) {
@@ -449,7 +454,7 @@ export class Dialer {
     const id = crypto.randomUUID()
     await this.env.DB.batch([
       this.q("INSERT INTO cc_lists (id, tenant_id, cc_id, campaign_id, name, total, created_at) VALUES (?, ?, ?, ?, 'Llamadas entrantes', 1, ?) ON CONFLICT(id) DO UPDATE SET total = total + 1", list, this.tenantId, call.cc_id, call.campaign_id, t),
-      this.q("INSERT INTO cc_contacts (id, tenant_id, list_id, campaign_id, name, phone, data_json, status, attempts, next_at, last_at, created_at) VALUES (?, ?, ?, ?, ?, ?, '{}', 'in_progress', 0, 0, ?, ?)", id, this.tenantId, list, call.campaign_id, key ? null : 'Número privado', key ? call.to_num.replace(/\D/g, '') : null, t, t),
+      this.q("INSERT INTO cc_contacts (id, tenant_id, list_id, campaign_id, name, phone, email, person_id, data_json, status, attempts, next_at, last_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', 'in_progress', 0, 0, ?, ?)", id, this.tenantId, list, call.campaign_id, person?.name ?? (key ? null : 'Número privado'), phone ? storedPhone(phone) : key ? call.to_num.replace(/\D/g, '') : null, person?.email ?? null, person?.id ?? null, t, t),
     ])
     return id
   }
@@ -541,6 +546,8 @@ export function dayStartIn(tz: string, at = Date.now()) {
 
 /** Número en formato E.164: 10 dígitos = México (+52) */
 export function e164(phone: string): string {
+  const n = normPhone(phone)
+  if (n) return n
   const d = phone.replace(/\D/g, '')
   if (phone.trim().startsWith('+')) return `+${d}`
   return d.length === 10 ? `+52${d}` : `+${d}`

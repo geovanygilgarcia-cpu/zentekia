@@ -305,3 +305,36 @@
 .cc-hist li { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); }
 .cc-hist li:first-child { border-top: 0; padding-top: 0; }
 @media (max-width: 760px) { .tbl .cc-rec { align-items: flex-end; } .tbl .cc-rec-acts { justify-content: flex-end; } }
+/* ---------- contactos (v21) ---------- */
+.cc-people-q { flex: 1 1 260px; max-width: 420px; }
+.cc-people-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.cc-person-camps, .cc-props { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.cc-person-camps li { display: grid; gap: 2px; }
+.cc-props { margin-bottom: 14px; }
+.cc-props li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.cc-props li > :last-child { flex: none; }
+.cc-tl-filters { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.cc-tl-filters select { width: auto; max-width: 100%; margin: 0; padding: 7px 9px; font-size: 13px; }
+.cc-tl-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.cc-tl { list-style: none; margin: 14px 0; padding: 0; display: grid; gap: 14px; }
+.cc-tl li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
+.cc-tl-ic { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--line); }
+.cc-tl-t { font-weight: 600; font-size: 14px; }
+.cc-tl-t .cc-tag { margin-left: 8px; }
+.cc-code { margin: 0 0 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--line); font: 12px/1.5 var(--mono); overflow-x: auto; }
+.cc-key { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.cc-key .mono { overflow-wrap: anywhere; }
+.cc-map { display: grid; gap: 8px; max-height: 44vh; overflow-y: auto; }
+.cc-map-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.cc-map-row select { margin: 0; }
+.cc-map-col { display: grid; min-width: 0; }
+.cc-map-col .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-imp-res { margin: 0; display: grid; gap: 10px; }
+.cc-imp-res div { display: flex; justify-content: space-between; gap: 16px; }
+.cc-imp-res dt { color: var(--muted); }
+.cc-imp-res dd { margin: 0; font-weight: 700; }
+.cc-dedup { display: grid; grid-template-columns: 90px 1fr; gap: 8px; }
+@media (max-width: 640px) {
+  .cc-map-row { grid-template-columns: 1fr; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  .cc-people-acts { margin-left: 0; }
+}

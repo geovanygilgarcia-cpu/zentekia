@@ -26,6 +26,7 @@ const EYEBROW = {
   Marcador: 'Contact Center · Saliente',
   'Historial de llamadas': 'Contact Center · Llamadas',
   'Mis llamadas': 'Contact Center · Llamadas',
+  Contactos: 'Contact Center · Personas',
   'Chat web': 'Contact Center · Canal',
   Reportes: 'Cuenta · Resultados',
   'Tus precios': 'Cuenta · Reventa',
