@@ -14,17 +14,17 @@ import { ago } from './Agenda.jsx'
 import { Kpi, Modal, can, clock, pct, stateCls, useTick } from './lib.jsx'
 import { toast } from '../shared/toast.jsx'
 
-export default function Supervision({ api, me, sp, boot, reloadBoot, readOnly }) {
+export default function Supervision({ api, me, sp, boot, chat, reloadBoot, readOnly }) {
   const [tab, setTab] = useState('live')
   return (
     <>
-      <PageHead title="Supervisión" sub="Equipo en vivo, colas y alertas. Para escuchar o intervenir un chat, ábrelo en la Bandeja." />
+      <PageHead title="Supervisión" sub={'Equipo en vivo, colas y alertas.' + (chat ? ' Para escuchar o intervenir un chat, ábrelo en la Bandeja.' : '')} />
       <div class="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'live'} class={tab === 'live' ? 'on' : ''} onClick={() => setTab('live')}>En vivo</button>
         <button role="tab" aria-selected={tab === 'pauses'} class={tab === 'pauses' ? 'on' : ''} onClick={() => setTab('pauses')}>Pausas y alertas</button>
         <button role="tab" aria-selected={tab === 'config'} class={tab === 'config' ? 'on' : ''} onClick={() => setTab('config')}>Colas, equipo y respuestas</button>
       </div>
-      {tab === 'live' && <Live api={api} me={me} sp={sp} readOnly={readOnly} />}
+      {tab === 'live' && <Live api={api} me={me} sp={sp} chat={chat} readOnly={readOnly} />}
       {tab === 'pauses' && <PauseSettings api={api} me={me} readOnly={readOnly} />}
       {tab === 'config' && <InboxConfig api={api} boot={boot} reloadBoot={reloadBoot} readOnly={readOnly} />}
     </>
@@ -151,7 +151,7 @@ function Live({ api, me, sp, readOnly }) {
                 </tbody>
               </table>
             </div>
-            <p class="small muted" style="margin-bottom:0">Chats: escucha, susurra o interviene desde la Bandeja (pestaña «Todas abiertas»). Llamadas: abajo, en «Marcador y llamadas».</p>
+            <p class="small muted" style="margin-bottom:0">{chat && 'Chats: escucha, susurra o interviene desde la Bandeja (pestaña «Todas abiertas»). '}Llamadas: abajo, en «Marcador y llamadas».</p>
           </div>
           <Overdue items={d.agenda_overdue} />
           {d.dialer?.campaigns?.length > 0 && <DialerPanel api={api} me={me} sp={sp} dl={d.dialer} act={act} reload={load} readOnly={readOnly} />}

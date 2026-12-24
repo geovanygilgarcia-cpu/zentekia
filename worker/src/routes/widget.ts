@@ -29,6 +29,7 @@ import { onHandoff } from '../tools'
 import { InboxRepo, type ConvStatus } from '../db/inbox-repo'
 import type { ConversationRow } from '../db/types'
 import { channelRoute } from '../lib/cc-campaign'
+import { ccChatOff } from '../lib/cc-chat'
 import { runChannelFlow } from '../inbox/cc-runtime'
 import { aiAllowed, aiTurnsSinceEscalation, asksForHuman, closedElsewhere, contactCenterOn, escalate, inboxEvent, inboxSettings, publicName, type EscalationReason } from '../inbox/core'
 import { clientIp, fail, json, randomToken, readJson, SECURITY_HEADERS } from '../lib/http'
@@ -144,7 +145,7 @@ export async function widgetRoutes(env: Env, request: Request, url: URL, path: s
     const logo = found.w.logo_data || (t.logo_version && env.FILES) ? `${ownOrigin}/v1/widget/logo?key=${found.w.widget_key}&v=${t.logo_version ?? found.w.version}` : null
     const cfg = publicConfig(found.tenant, found.w, found.agent, logo)
     cfg.turnstile = Boolean(found.tenant.turnstile && env.TURNSTILE_SITE_KEY)
-    return json({ ...cfg, online: withinHours(t), chat: chatEnabled(found.agent), voice: voiceReady(env, found.agent) }, 200, { ...cors, 'Cache-Control': 'public, max-age=60' })
+    return json({ ...cfg, online: withinHours(t), chat: chatEnabled(found.agent) && !(await ccChatOff(env, found.agent)), voice: voiceReady(env, found.agent) }, 200, { ...cors, 'Cache-Control': 'public, max-age=60' })
   }
 
   if (path === '/v1/widget/logo' && m === 'GET') {
@@ -310,6 +311,8 @@ async function chat(env: Env, request: Request, ctx: ExecutionContext, t: Widget
   let conv = convId ? await repo.conversation(convId) : null
   // Una conversación finalizada no se reabre: el siguiente mensaje inicia otra
   if (!conv || conv.visitor_id !== t.v || conv.agent_id !== agent.id || conv.ended_at) {
+    // Contact Center con el chat apagado: no entran conversaciones nuevas (las abiertas siguen)
+    if (await ccChatOff(env, agent)) fail(403, 'chat_off', 'El chat no está disponible por ahora.')
     convId = crypto.randomUUID()
     await repo.createConversation({ id: convId, agent_id: agent.id, visitor_id: t.v, origin: t.o, country: (request as Request & { cf?: { country?: string } }).cf?.country ?? null })
     conv = null

@@ -1,7 +1,8 @@
 /*
   Números del Contact Center.
     - Numeros (sección): a dónde entra cada número (una campaña o un IVR) y con cuáles salen las campañas.
-    - OutNumbers, RetryRules y RedialAgenda: tarjetas de la pestaña «Marcador y listas» de la campaña.
+    - CampaignPhone: teléfono de la campaña (pestaña «Canales»): recibe, llama o ambas, y con qué números.
+    - RetryRules y RedialAgenda: tarjetas de la pestaña «Marcador y listas» de la campaña.
   Dar de alta números es de Zentekia (panel de administración).
 */
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
@@ -47,7 +48,7 @@ export default function Numeros({ api, readOnly }) {
             </table>
           </div>
         )}
-        <p class="small muted" style="margin-bottom:0">Para mover un número a otro destino, primero libéralo. Un número sin destino lo contesta el IVR activo que atiende «todos», si hay uno. Los números de salida se eligen en cada campaña, en «Marcador y listas».</p>
+        <p class="small muted" style="margin-bottom:0">Para mover un número a otro destino, primero libéralo. Un número sin destino lo contesta el IVR activo que atiende «todos», si hay uno. Los números de salida se eligen en cada campaña, en «Canales».</p>
       </div>
     </>
   )
@@ -55,28 +56,83 @@ export default function Numeros({ api, readOnly }) {
 
 const useNumbers = (api) => useLoad(() => api.get('cc/numbers')).data
 
+/**
+ * ¿La campaña recibe, llama o ambas? No se guarda aparte: «solo entrada» es el modo «Solo entrantes» del marcador, y
+ * recibe quien tiene un número de entrada o un IVR que le manda llamadas. `both` = se eligió «Ambas» y aún falta el número.
+ */
+export function phoneUse({ cfg, c, numbers, inIds, both }) {
+  const ivrs = (numbers?.ivrs ?? []).filter((i) => i.campaigns.includes(c.id))
+  const receives = inIds.length > 0 || ivrs.length > 0
+  return { ivrs, receives, on: cfg.voice || receives, dir: cfg.dialer.mode === 'inbound' ? 'in' : receives || both ? 'both' : 'out' }
+}
+
+const DIRS = [
+  ['in', 'Solo entrada', 'Recibe llamadas y no marca.'],
+  ['out', 'Solo salida', 'Los asesores o el marcador llaman.'],
+  ['both', 'Entrada y salida', 'Recibe llamadas y también marca.'],
+]
+export const DIR_LABEL = Object.fromEntries(DIRS.map(([k, t]) => [k, t]))
+
+/** Teléfono de la campaña: dirección y números de entrada y de salida entre los disponibles del Contact Center */
+export function CampaignPhone({ c, numbers, inIds, setIn, use, setDir, d, set, ro }) {
+  if (!numbers) return <p class="small muted">Cargando números…</p>
+  const { dir, ivrs, receives } = use
+  const ivrNames = ivrs.map((i) => `«${i.name}»`).join(', ')
+  const ins = numbers.items.filter((n) => n.can_in)
+  return (
+    <div class="cc-telnums">
+      <div class="cc-dirs" role="radiogroup" aria-label="Uso del teléfono">
+        {DIRS.map(([k, t, s]) => {
+          const off = k === 'out' && ivrs.length > 0
+          return (
+            <label key={k} class={'cc-dir' + (dir === k ? ' on' : '') + (off ? ' off' : '')}>
+              <input type="radio" name="phone-dir" checked={dir === k} disabled={ro || off} onChange={() => setDir(k)} />
+              <span><b>{t}</b><span class="small muted">{off ? `Recibe por el IVR ${ivrNames}. Quítala ahí para dejarla solo de salida.` : s}</span></span>
+            </label>
+          )
+        })}
+      </div>
+      {numbers.items.length === 0 && <div class="alert alert-warn small">Este Contact Center todavía no tiene números. Zentekia los da de alta; escríbenos para agregar uno y aquí podrás elegirlo.</div>}
+      {dir !== 'out' && (
+        <section>
+          <div class="l">Números de entrada</div>
+          {ivrs.map((i) => <p key={i.id} class="small" style="margin:4px 0">También recibe por el IVR <a href={`#/ivr/${i.id}`}>{i.name}</a>{i.status === 'active' ? '' : ' (en pausa)'}{i.numbers.length > 0 && <>: <span class="mono">{i.numbers.join(', ')}</span></>}</p>)}
+          {numbers.items.length > 0 && ins.length === 0 && <p class="small muted">Ninguno de tus números recibe llamadas. Pide a Zentekia que habilite uno para entrada.</p>}
+          {ins.map((n) => {
+            const other = n.dest && !(n.dest.type === 'campaign' && n.dest.id === c.id)
+            return (
+              <label key={n.id} class="check cc-check">
+                <input type="checkbox" checked={inIds.includes(n.id)} disabled={ro || other} onChange={(e) => setIn(e.target.checked ? [...inIds, n.id] : inIds.filter((x) => x !== n.id))} />
+                <span><span class="mono">{n.number}</span>{n.label ? ` · ${n.label}` : ''}{other && <span class="small muted" style="display:block">Lo usa {n.dest.type === 'ivr' ? 'el IVR' : 'la campaña'} «{n.dest.name}». <a href="#/numeros">Liberar en Números</a></span>}</span>
+              </label>
+            )
+          })}
+          {!receives && ins.length > 0 && <p class="small cc-warn">{dir === 'in' ? 'Falta por dónde entran las llamadas: elige un número o agrega la campaña a un IVR.' : 'Elige un número o agrega la campaña a un IVR. Sin eso queda como solo salida.'} <a href="#/ivr">Ver IVR</a></p>}
+        </section>
+      )}
+      {dir === 'in' && d.out_numbers.length > 0 && <p class="small muted">Las llamadas agendadas salen con <span class="mono">{d.out_numbers.join(', ')}</span>. {!ro && <button type="button" class="link" onClick={() => set({ out_numbers: [] })}>Quitar</button>}</p>}
+      {dir !== 'in' && numbers.items.length > 0 && <OutNumbers items={numbers.items.filter((n) => n.can_out)} c={c} d={d} set={set} ro={ro} />}
+    </div>
+  )
+}
+
 /** Con qué números sale la campaña y en qué orden */
-export function OutNumbers({ api, c, d, set, ro }) {
-  const data = useNumbers(api)
-  if (!data) return null
-  const items = data.items.filter((n) => n.can_out)
-  const inbound = data.items.filter((n) => n.dest?.type === 'campaign' && n.dest.id === c.id)
+function OutNumbers({ items, c, d, set, ro }) {
   const on = d.out_numbers
   const gone = on.filter((x) => !items.some((n) => n.number === x))
   const toggle = (x, v) => set({ out_numbers: v ? [...on, x] : on.filter((y) => y !== x) })
   const first = (x) => set({ out_numbers: [x, ...on.filter((y) => y !== x)] })
   return (
-    <div class="card">
-      <div class="card-title">Números de la campaña</div>
-      <p class="small muted" style="margin-top:0">Entrada: {inbound.length ? inbound.map((n) => n.number).join(', ') : 'ninguno directo'}. <a href="#/numeros">Cambiar en Números</a></p>
-      <div class="l">Salen con</div>
-      {items.length === 0 && <p class="small muted">No hay números habilitados para salida. Zentekia los da de alta; mientras, se usa el número general de la cuenta.</p>}
+    <section>
+      <div class="l">Números de salida</div>
+      {items.length === 0 && <p class="small muted">Ninguno de tus números puede hacer llamadas. Pide a Zentekia que habilite uno; mientras, se usa el número general de la cuenta.</p>}
       {[...on.filter((x) => !gone.includes(x)), ...items.map((n) => n.number).filter((x) => !on.includes(x))].map((x) => {
         const n = items.find((y) => y.number === x)
         const pos = on.indexOf(x)
+        const shared = n.out.filter((name) => name !== c.name)
         return (
           <div key={x} class="cc-outnum">
-            <label class="check"><input type="checkbox" checked={pos >= 0} disabled={ro} onChange={(e) => toggle(x, e.target.checked)} /> <span><span class="mono">{x}</span>{n.label ? ` · ${n.label}` : ''}</span></label>
+            <label class="check"><input type="checkbox" checked={pos >= 0} disabled={ro} onChange={(e) => toggle(x, e.target.checked)} /> <span><span class="mono">{x}</span>{n.label ? ` · ${n.label}` : ''}{shared.length > 0 && <span class="small muted" style="display:block">También lo usa {shared.join(', ')}</span>}</span></label>
             {d.out_pick === 'priority' && pos === 0 && on.length > 1 && <span class="small muted">Primero</span>}
             {d.out_pick === 'priority' && pos > 0 && !ro && <button type="button" class="link small" onClick={() => first(x)}>Poner primero</button>}
           </div>
@@ -92,7 +148,7 @@ export function OutNumbers({ api, c, d, set, ro }) {
           </select>
         </Field>
       )}
-    </div>
+    </section>
   )
 }
 

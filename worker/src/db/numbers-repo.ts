@@ -62,6 +62,34 @@ export class NumbersRepo {
   async releaseOf(type: 'campaign' | 'ivr', destId: string) {
     await this.q('UPDATE cc_numbers SET dest_type = NULL, dest_id = NULL WHERE tenant_id = ? AND cc_id = ? AND dest_type = ? AND dest_id = ?', this.tenantId, this.ccId, type, destId).run()
   }
+  /**
+   * Deja a la campaña justo con estos números de entrada: toma los libres y suelta los que ya no van.
+   * Devuelve el problema (y no cambia nada) si alguno no existe, es solo de salida o ya tiene otro destino.
+   */
+  async setCampaignInbound(campaignId: string, ids: string[]): Promise<string | null> {
+    const inv = await this.list()
+    const own = (n: NumberRow) => n.dest_type === 'campaign' && n.dest_id === campaignId
+    const taken = async (n: NumberRow) => `El número ${n.number} ya entra a ${(await this.destName(n)) ?? 'otro destino'}. Libéralo ahí antes de asignarlo.`
+    const want: NumberRow[] = []
+    for (const id of new Set(ids)) {
+      const n = inv.find((x) => x.id === id)
+      if (!n) return 'Uno de los números de entrada ya no está en este Contact Center.'
+      if (!n.can_in) return `El número ${n.number} es solo de salida.`
+      if (n.dest_id && !own(n)) return taken(n)
+      want.push(n)
+    }
+    const added: NumberRow[] = []
+    for (const n of want.filter((x) => !own(x))) {
+      if (!(await this.assign(n.id, 'campaign', campaignId))) {
+        // Alguien lo tomó en este momento: se deshace lo que ya se había asignado
+        for (const a of added) await this.release(a.id)
+        return taken((await this.get(n.id)) ?? n)
+      }
+      added.push(n)
+    }
+    for (const n of inv) if (own(n) && !want.includes(n)) await this.release(n.id)
+    return null
+  }
   /** El IVR guarda su lista en su configuración: se mantiene igual al inventario */
   async syncIvr(ivrId: string) {
     const r = await this.q('SELECT config_json FROM cc_ivrs WHERE tenant_id = ? AND id = ?', this.tenantId, ivrId).first<{ config_json: string }>()

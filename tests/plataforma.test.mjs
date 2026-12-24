@@ -1054,6 +1054,50 @@ test('contact center: cliente solo con agentes humanos, canal sin IA, licencias 
   assert.equal(st.total_micro, 30_000_000)
 })
 
+test('contact center: la Bandeja depende del canal de chat (sin usar, encendido, apagado y chats abiertos)', async () => {
+  const D = { br: new Browser(), slug: `chat-sw-${run}` }
+  const pd = `/p/${D.slug}`
+  const t = await admin.post('/admin/v1/tenants', { name: 'Solo llamadas', slug: D.slug, owner_email: `owner@${D.slug}.com`, monthly_limit_usd: 10, enabled_models: [], products: { va: false, cc: true, cc_seats: 2, cc_name: `chatsw-${run}` } })
+  assert.equal(t.status, 200, t.text)
+  await acceptInvite(D.br, pd, t.json.invite_link, 'ClaveChatSw123')
+  const X = { 'X-CC': (await ccsOf(t.json.id))[0].id }
+  const boot = async () => (await D.br.get(`${pd}/v1/inbox/bootstrap`, X)).json.chat
+  const set = (enabled) => D.br.put(`${pd}/v1/cc/chat`, { enabled }, X)
+  const site = `https://${D.slug}.example`
+  await D.br.put(`${pd}/v1/security`, { allowed_origins: [site] })
+  const ch = (await D.br.get(`${pd}/v1/cc/channels`, X)).json.items[0]
+  const widgetOn = async () => (await (await fetch(`${BASE}/v1/widget/config?key=${ch.widget_key}`)).json()).chat
+
+  // el canal con el que nace no cuenta como chat en uso, pero sigue recibiendo: el primer mensaje enciende la Bandeja
+  assert.deepEqual(await boot(), { enabled: false, chosen: false, open: 0 })
+  assert.equal(await widgetOn(), true)
+  const v = await visitorChat(ch.widget_key, site, 'Hola')
+  assert.equal(v.done.status, 'waiting_human')
+  assert.deepEqual(await boot(), { enabled: true, chosen: false, open: 1 })
+
+  // apagado: no entran chats nuevos; el que estaba abierto sigue y se cuenta hasta cerrarlo
+  assert.equal((await set(false)).status, 200)
+  assert.deepEqual(await boot(), { enabled: false, chosen: true, open: 1 })
+  assert.equal(await widgetOn(), false)
+  assert.equal((await widgetChat(ch.widget_key, site, 'Otro')).status, 403)
+  assert.equal((await chatOn(v.token, v.conv, 'sigo aquí')).done.status, 'waiting_human')
+  assert.equal((await D.br.post(`${pd}/v1/inbox/conversations/${v.conv}/close`, {}, X)).status, 200)
+  assert.deepEqual(await boot(), { enabled: false, chosen: true, open: 0 })
+
+  // encendido otra vez; crear un canal de chat también lo enciende
+  assert.equal((await set(true)).json.chat.enabled, true)
+  assert.equal(await widgetOn(), true)
+  await set(false)
+  assert.equal((await D.br.post(`${pd}/v1/cc/channels`, { name: 'Ventas' }, X)).status, 200)
+  assert.equal((await boot()).enabled, true)
+
+  // un asesor no lo puede cambiar
+  const ag = new Browser()
+  const inv = await D.br.post(`${pd}/v1/team/invite`, { email: `ana@${D.slug}.com`, role: 'agent' }, X)
+  await acceptInvite(ag, pd, inv.json.link, 'ClaveAnaSw123')
+  assert.equal((await ag.put(`${pd}/v1/cc/chat`, { enabled: false })).status, 403)
+})
+
 test('contact center: alta desde el admin, usuarios usuario@contactcenter, simultáneos y renombrar', async () => {
   const slug = `cc-sim-${run}`
   const pd = `/p/${slug}`
@@ -2664,6 +2708,28 @@ test('contact center v23: números con un solo destino, rotación de salida, ago
   assert.deepEqual(list.find((n) => n.number === OUT1).out.sort(), ['Cobranza', 'Ventas'], 'un número sale en varias campañas')
   assert.match((await admin.del(`${nums}/${inId}`)).text, /Todavía entra a la campaña «Ventas»/)
   assert.match((await admin.put(`${nums}/${out1}`, { can_in: true, can_out: false })).text, /número de salida de/)
+  // Desde la campaña: los números de entrada se toman y se sueltan al guardar; los ocupados no, y entonces no cambia nada
+  const inn = (c, in_numbers, more = {}) => own.cc('PUT', `campaigns/${c}`, { in_numbers, ...more })
+  const IN2 = `+525574 00${last}`.replace(' ', '')
+  const in2 = await mk(IN2, true, false)
+  const destOf = async (n) => (await own.cc('GET', 'numbers')).json.items.find((x) => x.number === n).dest?.id ?? null
+  const taken = await inn(camp2, [in2, inId], { name: 'No debe cambiar' })
+  assert.equal(taken.status, 409)
+  assert.match(taken.text, /ya entra a la campaña «Ventas»/)
+  assert.deepEqual([await destOf(IN2), (await own.cc('GET', `campaigns/${camp2}`)).json.name], [null, 'Cobranza'])
+  assert.match((await inn(camp2, [out1])).text, /es solo de salida/)
+  assert.equal((await inn(camp2, ['no-existe'])).status, 409)
+  assert.equal((await ag1.cc('PUT', `campaigns/${camp2}`, { in_numbers: [] })).status, 403)
+  assert.equal((await inn(camp2, [in2])).status, 200)
+  assert.equal(await destOf(IN2), camp2)
+  assert.equal((await own.cc('PUT', `campaigns/${camp2}`, { name: 'Cobranza' })).status, 200)
+  assert.equal(await destOf(IN2), camp2, 'sin in_numbers no se toca')
+  assert.equal((await inn(camp2, [])).status, 200)
+  assert.deepEqual([await destOf(IN2), await destOf(IN)], [null, camp], 'solo suelta los suyos')
+  const line = (await own.cc('POST', 'ivrs', { name: 'Línea', campaign_id: camp2 })).json.id
+  assert.deepEqual((await own.cc('GET', 'numbers')).json.ivrs.map((i) => [i.id, i.campaigns]), [[line, [camp2]]], 'se sabe qué IVR le manda llamadas')
+  assert.equal((await own.cc('DELETE', `ivrs/${line}`)).status, 200)
+
   const put = (dialer, patch = {}) => own.cc('PUT', `campaigns/${camp}`, { config: { ...config, ...patch, dialer: { ...config.dialer, ...dialer } } })
   assert.match((await put({ out_numbers: ['+525599999999'] })).text, /no está habilitado para llamadas de salida/)
 

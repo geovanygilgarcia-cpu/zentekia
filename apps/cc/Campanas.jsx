@@ -2,14 +2,14 @@
   Campañas: canales, equipo, horario, tipificaciones, formulario, metas y SLA, modo de atención por canal
   (sin IA · IA primero · copiloto · solo IA), marcador y listas de contactos. Borrador → activa → pausada.
 */
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import { FormBuilder } from './Constructor.jsx'
 import { AddContactDialog, DedupCard, ImportDialog } from './Importar.jsx'
-import { OutNumbers, RedialAgenda, RetryRules } from './Numeros.jsx'
+import { CampaignPhone, DIR_LABEL, phoneUse, RedialAgenda, RetryRules } from './Numeros.jsx'
 import { Modal, slug } from './lib.jsx'
 
 const STATUS = { draft: 'Borrador', active: 'Activa', paused: 'Pausada', archived: 'Archivada' }
@@ -242,9 +242,19 @@ function Editor({ api, id, tab, readOnly, me }) {
   const [dirty, setDirty] = useState(false)
   const [err, setErr] = useState(null)
   const [busy, run] = useAction()
+  // Teléfono: inventario, números de entrada elegidos (se guardan con la campaña) y «Ambas» mientras falta el número
+  const [numbers, setNumbers] = useState(null)
+  const [inIds, setInIds] = useState([])
+  const [both, setBoth] = useState(false)
+  // Lo que había antes de cambiar la dirección, por si se arrepiente sin haber guardado
+  const before = useRef({})
   const load = () =>
-    Promise.all([api.get(`cc/campaigns/${id}`), api.get('cc/campaigns')])
-      .then(([x, m]) => {
+    Promise.all([api.get(`cc/campaigns/${id}`), api.get('cc/campaigns'), api.get('cc/numbers')])
+      .then(([x, m, n]) => {
+        setNumbers(n)
+        setInIds(n.items.filter((k) => k.dest?.type === 'campaign' && k.dest.id === id).map((k) => k.id))
+        setBoth(false)
+        before.current = {}
         setC(x)
         setCfg(x.config)
         setName(x.name)
@@ -262,8 +272,46 @@ function Editor({ api, id, tab, readOnly, me }) {
     setCfg({ ...cfg, ...patch })
     setDirty(true)
   }
+  const setIn = (ids) => {
+    setInIds(ids)
+    setDirty(true)
+  }
+  const use = phoneUse({ cfg, c, numbers, inIds, both })
+  /** Cambia el modo del marcador. «Solo entrantes» no lleva números de salida */
+  const setMode = (mode) => {
+    const d = cfg.dialer
+    if (mode === 'inbound' && d.mode !== 'inbound') before.current = { ...before.current, mode: d.mode, out: d.out_numbers }
+    const out_numbers = mode === 'inbound' ? (d.mode === 'inbound' ? d.out_numbers : []) : d.mode === 'inbound' && !d.out_numbers.length ? before.current.out || [] : d.out_numbers
+    up({ dialer: { ...d, mode, out_numbers } })
+  }
+  const setDir = (dir) => {
+    if (dir === 'out') {
+      if (inIds.length) before.current.in = inIds
+      setIn([])
+    } else if (!inIds.length && before.current.in) setIn(before.current.in)
+    setBoth(dir === 'both')
+    setMode(dir === 'in' ? 'inbound' : cfg.dialer.mode === 'inbound' ? before.current.mode || 'progressive' : cfg.dialer.mode)
+  }
+  const setPhone = (on) => {
+    if (!on) {
+      if (inIds.length) before.current.in = inIds
+      setIn([])
+      setBoth(false)
+    } else if (!inIds.length && before.current.in) setIn(before.current.in)
+    up({ voice: on })
+  }
+  const pickIn = (ids) => {
+    setIn(ids)
+    // Al quitar el último número sigue en «Ambas» para poder elegir otro
+    if (use.dir === 'both') setBoth(true)
+    if (!cfg.voice) up({ voice: true })
+  }
+  const phone = { c, numbers, inIds, setIn: pickIn, use, setDir }
+  // Solo se mandan si cambiaron: así no se sueltan los que alguien más asignó mientras tanto
+  const savedIn = (numbers?.items ?? []).filter((n) => n.dest?.type === 'campaign' && n.dest.id === id).map((n) => n.id)
+  const inChanged = savedIn.length !== inIds.length || savedIn.some((x) => !inIds.includes(x))
   const save = async () => {
-    const r = await run(() => api.put(`cc/campaigns/${id}`, { name, config: cfg, project_id: projectId || null }), 'Campaña guardada')
+    const r = await run(() => api.put(`cc/campaigns/${id}`, { name, config: cfg, project_id: projectId || null, in_numbers: inChanged ? inIds : undefined }), 'Campaña guardada')
     if (r) load()
     return r
   }
@@ -302,13 +350,13 @@ function Editor({ api, id, tab, readOnly, me }) {
       <div class="tabs" role="tablist">
         {TABS.map((x) => <a key={x.id} role="tab" class={'cc-tab' + (t.id === x.id ? ' on' : '')} href={`#/campanas/${id}/${x.id}`}>{x.label}</a>)}
       </div>
-      {t.id === 'general' && <TabChannels cfg={cfg} up={up} meta={meta} ro={ro} />}
+      {t.id === 'general' && <TabChannels cfg={cfg} up={up} meta={meta} ro={ro} phone={phone} setPhone={setPhone} />}
       {t.id === 'equipo' && <TabTeam cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'tipificacion' && <TabDispositions cfg={cfg} up={up} ro={ro} />}
       {t.id === 'formulario' && <FormBuilder api={api} form={cfg.form} set={(form) => up({ form })} ro={ro} />}
       {t.id === 'metas' && <TabGoals cfg={cfg} up={up} ro={ro} />}
       {t.id === 'modos' && <TabModes cfg={cfg} up={up} meta={meta} ro={ro} />}
-      {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} />}
+      {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} phone={phone} setMode={setMode} />}
     </>
   )
 }
@@ -320,7 +368,8 @@ const Check = ({ checked, onChange, disabled, children }) => (
   </label>
 )
 
-function TabChannels({ cfg, up, meta, ro }) {
+function TabChannels({ cfg, up, meta, ro, phone, setPhone }) {
+  const { use } = phone
   const toggle = (id, on) => up({ channel_ids: on ? [...cfg.channel_ids, id] : cfg.channel_ids.filter((x) => x !== id) })
   return (
     <div class="card" style="max-width:820px">
@@ -333,9 +382,10 @@ function TabChannels({ cfg, up, meta, ro }) {
         </Check>
       ))}
       <hr class="cc-hr" />
-      <Check checked={cfg.voice} disabled={ro} onChange={(v) => up({ voice: v })}>
-        Telefonía <span class="small muted">· marcador y softphone (Twilio; sin credenciales funciona simulada). Se configura en la pestaña Marcador.</span>
+      <Check checked={use.on} disabled={ro || (use.on && use.ivrs.length > 0)} onChange={setPhone}>
+        <b>Telefonía</b> <span class="small muted">· {use.on && use.ivrs.length > 0 ? `para quitarla, sácala primero del IVR «${use.ivrs[0].name}»` : 'elige si recibe llamadas, las hace o ambas, y con qué números'}</span>
       </Check>
+      {use.on && <CampaignPhone {...phone} d={cfg.dialer} set={(patch) => up({ dialer: { ...cfg.dialer, ...patch } })} ro={ro} />}
       <Check checked={cfg.email} disabled onChange={() => {}}>
         Correo <span class="small muted">· próximamente</span>
       </Check>
@@ -490,7 +540,7 @@ function TabModes({ cfg, up, meta, ro }) {
   )
 }
 
-function TabDialer({ api, c, cfg, up, ro, me }) {
+function TabDialer({ api, c, cfg, up, ro, me, phone, setMode }) {
   const d = cfg.dialer
   const set = (patch) => up({ dialer: { ...d, ...patch } })
   const { data: lists, reload: reloadLists } = useLoad(() => api.get(`cc/campaigns/${c.id}/lists`), [c.id])
@@ -549,7 +599,14 @@ function TabDialer({ api, c, cfg, up, ro, me }) {
           )}
         </div>
         <DedupCard cfg={cfg} up={up} ro={ro} />
-        <OutNumbers api={api} c={c} d={d} set={set} ro={ro} />
+        <div class="card">
+          <div class="card-title">Números de la campaña</div>
+          <p class="small muted" style="margin:0">
+            {DIR_LABEL[phone.use.dir]}.
+            {phone.use.dir !== 'out' && ` Entrada: ${[...(phone.numbers?.items ?? []).filter((n) => phone.inIds.includes(n.id)).map((n) => n.number), ...phone.use.ivrs.map((i) => `IVR «${i.name}»`)].join(', ') || 'sin número'}.`}
+            {phone.use.dir !== 'in' && ` Salida: ${d.out_numbers.join(', ') || 'el número general de la cuenta'}.`} <a href={`#/campanas/${c.id}/general`}>Cambiar en Canales</a>
+          </p>
+        </div>
         <RetryRules d={d} set={set} ro={ro} />
         <RedialAgenda d={d} set={set} cfg={cfg} up={up} ro={ro} api={api} />
         <div class="card">
@@ -581,9 +638,9 @@ function TabDialer({ api, c, cfg, up, ro, me }) {
       <div class="col-side">
         <div class="card">
           <div class="card-title">Marcador</div>
-          {[['preview', 'Vista previa', 'El asesor ve el contacto y llama con un clic cuando quiere.'], ['progressive', 'Progresivo', 'Una llamada por asesor libre: nunca hay abandono.'], ['predictive', 'Predictivo', 'Marca varias por asesor libre según la contestación y frena si el abandono pasa la meta.'], ['auto', 'Automático (mensaje)', 'Sin asesores: quien contesta escucha un mensaje.'], ['inbound', 'Solo entrantes', 'No marca: los asesores se conectan y reciben las llamadas que manda el IVR.']].map(([k, t, s]) => (
+          {[['preview', 'Vista previa', 'El asesor ve el contacto y llama con un clic cuando quiere.'], ['progressive', 'Progresivo', 'Una llamada por asesor libre: nunca hay abandono.'], ['predictive', 'Predictivo', 'Marca varias por asesor libre según la contestación y frena si el abandono pasa la meta.'], ['auto', 'Automático (mensaje)', 'Sin asesores: quien contesta escucha un mensaje.'], ['inbound', 'Solo entrantes', 'No marca: los asesores se conectan y reciben las llamadas de sus números o del IVR.']].map(([k, t, s]) => (
             <label key={k} class="check cc-check">
-              <input type="radio" name="dialer" checked={d.mode === k} disabled={ro} onChange={() => set({ mode: k })} />
+              <input type="radio" name="dialer" checked={d.mode === k} disabled={ro} onChange={() => setMode(k)} />
               <span><b>{t}</b><div class="small muted">{s}</div></span>
             </label>
           ))}

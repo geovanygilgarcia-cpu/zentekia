@@ -37,6 +37,7 @@ import { WaError } from '../channels/whatsapp'
 import { productsOf } from '../lib/products'
 import { ContactCenterRepo, publicCc } from '../db/cc-repo'
 import { currentCc } from '../lib/cc'
+import { ccChat } from '../lib/cc-chat'
 import { logPresence } from '../inbox/cc-runtime'
 import { channelRoute } from '../lib/cc-campaign'
 import { CcOpsRepo } from '../db/cc-ops-repo'
@@ -123,6 +124,8 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
       cc: cc
         ? { id: cc.id, name: cc.label || cc.name, domain: cc.name, ai: Boolean(cc.ai), concurrent: { limit: cc.concurrent, online }, enabled: pr.cc }
         : { id: null, name: tenant.name, domain: null, ai: false, concurrent: { limit: null, online }, enabled: pr.cc },
+      // Con el chat apagado (y sin conversaciones abiertas) la Bandeja no sale en el menú
+      chat: cc ? await ccChat(env, cc) : { enabled: true, chosen: false, open: 0 },
       ccs: all.filter((x) => x.status === 'active').map((x) => publicCc(x)),
       can_switch_cc: !auth!.user.cc_id || Boolean(auth!.session.impersonator_id),
       me: { id: c.user.id, name: c.user.name, email: c.user.email, role: role(c), lead: isLead(c), read_only: Boolean(c.session.read_only) },

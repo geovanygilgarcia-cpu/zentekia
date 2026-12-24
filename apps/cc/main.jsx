@@ -2,7 +2,7 @@
   Zentekia Contact Center (/cc/ del portal de cada cliente).
   Producto aparte de los agentes virtuales: aquí entran los agentes humanos, se ponen en línea y atienden
   chat web y WhatsApp. Mismo inicio de sesión y misma API que el portal (cookie del cliente + /v1).
-    #/bandeja                espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
+    #/bandeja                (con el canal de chat encendido o chats abiertos) espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
     #/marcador               listas de las campañas, contacto por contacto
     #/agenda                 llamadas agendadas: las propias y las de la cola
     #/llamadas               historial de llamadas y grabaciones (el asesor, las suyas)
@@ -67,7 +67,7 @@ const ADMIN = ['owner', 'editor']
 
 /** Secciones: perm = permiso del Contact Center; roles = roles base (para las secciones de siempre) */
 const SECTIONS = [
-  { id: 'bandeja', label: 'Bandeja', icon: 'inbox', perm: 'workspace', group: 'Atención' },
+  { id: 'bandeja', label: 'Bandeja', icon: 'inbox', perm: 'workspace', group: 'Atención', needsChat: true },
   { id: 'marcador', label: 'Marcador', icon: 'phone', perm: 'workspace', group: 'Atención', needsCampaign: true },
   { id: 'agenda', label: 'Agenda', icon: 'calendar', perm: 'workspace', group: 'Atención', needsCampaign: true },
   { id: 'llamadas', label: 'Llamadas', own: 'Mis llamadas', icon: 'clock', anyPerm: ['recordings.listen', 'workspace'], group: 'Atención' },
@@ -100,6 +100,8 @@ function ContactCenter({ me, logout, reloadMe }) {
   const [error, setError] = useState(null)
   const [dialerOn, setDialerOn] = useState(false)
   const [agendaSoon, setAgendaSoon] = useState(false)
+  // Con el chat apagado, la Bandeja que apareció por chats abiertos se queda para alcanzar a tipificar el último
+  const [keepInbox, setKeepInbox] = useState(false)
   const role = me.impersonating ? 'owner' : me.user.role
   const readOnly = Boolean(me.read_only)
   const ccKey = `zk_cc_${root.dataset.slug}`
@@ -130,6 +132,7 @@ function ContactCenter({ me, logout, reloadMe }) {
     api.setHeader('X-CC', id)
     setBoot(null)
     setCcMe(null)
+    setKeepInbox(false)
     api.get('inbox/bootstrap').then(setBoot).then(loadMe).catch((e) => setError(e.message))
   }
   useEffect(() => {
@@ -147,7 +150,11 @@ function ContactCenter({ me, logout, reloadMe }) {
     }
   }, [])
   const cme = boot && ccMe ? { ...ccMe, user_id: boot.me.id, lead: boot.me.lead } : null
-  const allowed = (s) => (s.anyPerm ? s.anyPerm.some((p) => can(cme, p)) : s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
+  useEffect(() => {
+    if (boot?.chat.open) setKeepInbox(true)
+  }, [boot])
+  const inboxOn = Boolean(boot && (boot.chat.enabled || boot.chat.open || keepInbox))
+  const allowed = (s) => (!s.needsChat || inboxOn) && (s.anyPerm ? s.anyPerm.some((p) => can(cme, p)) : s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
   const sections = cme ? SECTIONS.filter(allowed) : []
   const s = sections.find((x) => x.id === r.section) || sections[0]
   // El marcador y el softphone viven aquí para que el asesor siga conectado (y en su llamada) al cambiar de sección
@@ -190,6 +197,8 @@ function ContactCenter({ me, logout, reloadMe }) {
   }
   // Avisos de supervisión y cambios de estado: llegan en cualquier sección
   function onEvent(ev) {
+    // Con el chat apagado o sin usar, un evento de chat puede hacer aparecer la Bandeja o cambiar su contador
+    if (boot && !boot.chat.enabled && ev.conversation_id) loadBoot()
     if (ev.type === 'supervisor.message') toast(`💬 ${ev.from}: ${ev.text}`)
     if (ev.type === 'supervisor.whisper') toast(`🔈 ${ev.from}: ${ev.text}`)
     if (ev.type === 'supervisor.state') {
@@ -228,7 +237,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   else if (s.id === 'numeros') view = <Numeros api={api} readOnly={readOnly} />
   else if (s.id === 'llamadas') view = <Llamadas api={api} me={cme} readOnly={readOnly} />
   else if (s.id === 'contactos') view = <Contactos key={r.a || 'list'} api={api} me={cme} personId={r.a} readOnly={readOnly} agenda={agenda} callNow={callNow} />
-  else if (s.id === 'supervision') view = <Supervision api={api} me={cme} sp={softphone} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
+  else if (s.id === 'supervision') view = <Supervision api={api} me={cme} sp={softphone} boot={boot} chat={inboxOn} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
   else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />
   else if (s.id === 'ivr') view = <Ivr key={r.a || 'list'} api={api} ivrId={r.a} readOnly={readOnly} />
@@ -237,7 +246,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   else if (s.id === 'backoffice') view = <Backoffice api={api} readOnly={readOnly} caseId={r.a} />
   else if (s.id === 'calidad') view = <Calidad api={api} me={cme} readOnly={readOnly} />
   else if (s.id === 'acceso') view = <Acceso api={api} me={cme} readOnly={readOnly} />
-  else if (s.id === 'canales') view = <Canales key={boot.cc.id} {...props} cc={boot.cc} channelId={r.a} tab={r.b} />
+  else if (s.id === 'canales') view = <Canales key={boot.cc.id} {...props} cc={boot.cc} onChat={() => { setKeepInbox(false); loadBoot() }} channelId={r.a} tab={r.b} />
   else if (s.id === 'equipo') view = <Equipo key={boot.cc.id} {...props} />
   else if (s.id === 'seguridad') view = <Seguridad {...props} />
   else view = <MiCuenta {...props} offerVa={!HAS_VA && role === 'owner'} />

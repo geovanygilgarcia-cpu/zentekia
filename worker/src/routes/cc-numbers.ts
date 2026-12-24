@@ -1,7 +1,7 @@
 /*
   Números del Contact Center (v23) · /v1/cc/numbers…   (la llama routes/cc-ops.ts)
 
-    GET  numbers              inventario, a dónde entra cada número y con cuáles salen las campañas
+    GET  numbers              inventario, a dónde entra cada número, con cuáles salen las campañas y a cuáles manda cada IVR
     PUT  numbers/:id/route    { type: 'campaign' | 'ivr' | null, id }  a dónde entran sus llamadas
 
   Dar de alta, cambiar o quitar números es del Super Admin (routes/admin.ts). Un número ocupado no se pasa de un destino
@@ -13,6 +13,7 @@ import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import { CcOpsRepo } from '../db/cc-ops-repo'
 import { NumbersRepo } from '../db/numbers-repo'
+import { ivrCampaigns, ivrConfig, type IvrRow } from '../telephony/ivr'
 import type { TelCtx } from './cc-tel'
 
 export async function ccNumberRoutes(x: TelCtx, sub: string): Promise<Response | null> {
@@ -25,7 +26,7 @@ export async function ccNumberRoutes(x: TelCtx, sub: string): Promise<Response |
     x.check()
     if (!x.perms.has('campaigns.manage') && !x.perms.has('flows.manage')) fail(403, 'forbidden', 'Tu rol no tiene permiso para configurar números.')
   }
-  const ivrs = () => env.DB.prepare('SELECT id, name, status FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? ORDER BY created_at').bind(tenant.id, cc.id).all<{ id: string; name: string; status: string }>().then((r) => r.results)
+  const ivrs = () => env.DB.prepare('SELECT * FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? ORDER BY created_at').bind(tenant.id, cc.id).all<IvrRow>().then((r) => r.results)
 
   if (sub === 'numbers' && m === 'GET') {
     need()
@@ -42,7 +43,10 @@ export async function ccNumberRoutes(x: TelCtx, sub: string): Promise<Response |
         out: used.filter((c) => c.cfg.out_numbers.includes(n.number) || (c.cfg.redial.enabled && c.cfg.redial.number === n.number)).map((c) => c.name),
       })),
       campaigns: camps.map((c) => ({ id: c.id, name: c.name, status: c.status })),
-      ivrs: lines,
+      ivrs: lines.map((i) => {
+        const cfg = ivrConfig(i)
+        return { id: i.id, name: i.name, status: i.status, numbers: cfg?.numbers ?? [], campaigns: cfg ? ivrCampaigns(cfg).map((c) => c.id) : [] }
+      }),
     })
   }
 
