@@ -279,6 +279,8 @@ export function fakeProvider(id: string): ModelProvider {
     id,
     async *stream(req) {
       const q = req.messages[req.messages.length - 1]?.content ?? ''
+      // Pruebas de la regla de seguridad del Contact Center: el modelo «falla» y la conversación pasa a personas
+      if (q.includes('SIMULA-FALLA')) throw new ProviderError('unavailable', 'Falla simulada del modelo.', true)
       const fuentes = [...req.system.matchAll(/<fuente n="\d+" titulo="([^"]*)">/g)].map((m) => m[1])
       const ctx = fuentes.length ? ` (usé la base de conocimiento: ${fuentes.join(', ')})` : ''
       // Con la herramienta de finalizar activa, «adiós» simula que el modelo cierra (marca partida a propósito)

@@ -23,7 +23,7 @@ export class PlatformRepo {
   }
   async listTenants(from: number, to: number) {
     const r = await this.q(
-      `SELECT t.id, t.slug, t.name, t.status, t.plan_id, t.monthly_limit_micro, t.limit_behavior, t.enabled_models, t.created_at, t.onboarded,
+      `SELECT t.id, t.slug, t.name, t.status, t.plan_id, t.monthly_limit_micro, t.limit_behavior, t.enabled_models, t.created_at, t.onboarded, t.products_json,
          t.price_message_micro, t.price_minute_micro, t.msg_included_in, t.msg_included_out,
          COALESCE(u.tin, 0) AS tokens_in, COALESCE(u.tout, 0) AS tokens_out, COALESCE(u.cost, 0) AS cost_micro,
          (SELECT COUNT(*) FROM alerts a WHERE a.tenant_id = t.id AND a.read_at IS NULL) AS open_alerts,
@@ -42,6 +42,18 @@ export class PlatformRepo {
        VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
       t.id, t.slug, t.name, t.plan_id, t.monthly_limit_micro, t.currency, t.limit_behavior, t.enabled_models, t.data_key_enc, Date.now(), t.products_json ?? null,
     ).run()
+  }
+  /** Cliente que ya usa ese nombre de Contact Center (los nombres son únicos: son el dominio de los usuarios) */
+  tenantByCcName(name: string, exceptId = '') {
+    return this.q('SELECT id, name FROM tenants WHERE products_json LIKE ? AND id != ?', `%"cc_name":"${name}"%`, exceptId).first<{ id: string; name: string }>()
+  }
+  /** Usuarios del cliente que entran con usuario@nombre-del-contact-center */
+  ccLoginCount(tenantId: string, ccName: string) {
+    return this.q('SELECT COUNT(*) AS n FROM users WHERE tenant_id = ? AND email LIKE ?', tenantId, `%@${ccName}`).first<{ n: number }>().then((r) => r?.n ?? 0)
+  }
+  /** Al renombrar el Contact Center, erik@viejo pasa a erik@nuevo */
+  async renameCcLogins(tenantId: string, from: string, to: string) {
+    await this.q('UPDATE users SET email = substr(email, 1, length(email) - ?) || ? WHERE tenant_id = ? AND email LIKE ?', from.length, to, tenantId, `%@${from}`).run()
   }
   /** Clientes con contact center (para cobrar licencias aunque no tengan consumo de IA) */
   async contactCenterTenants() {
@@ -108,12 +120,17 @@ export class PlatformRepo {
   }
   async setPassword(uid: string, hash: string) {
     await this.q("UPDATE users SET password_hash = ?, status = 'active' WHERE id = ?", hash, uid).run()
+    // Las ligas de recuperación pendientes ya no sirven
+    await this.dropOneTime(uid, 'reset')
   }
   async setTotp(uid: string, secretEnc: string | null, enabled: boolean) {
     await this.q('UPDATE users SET totp_secret_enc = ?, totp_enabled = ? WHERE id = ?', secretEnc, enabled ? 1 : 0, uid).run()
   }
   async setName(uid: string, name: string) {
     await this.q('UPDATE users SET name = ? WHERE id = ?', name, uid).run()
+  }
+  async setRecoveryEmail(uid: string, email: string) {
+    await this.q('UPDATE users SET recovery_email = ? WHERE id = ?', email, uid).run()
   }
   async touchLogin(uid: string) {
     await this.q('UPDATE users SET last_login_at = ? WHERE id = ?', Date.now(), uid).run()
@@ -140,6 +157,7 @@ export class PlatformRepo {
   async purgeSessions() {
     await this.q('DELETE FROM sessions WHERE expires_at < ?', Date.now()).run()
     await this.q('DELETE FROM one_time_tokens WHERE expires_at < ?', Date.now() - 86_400_000).run()
+    await this.q('DELETE FROM auth_attempts WHERE reset_at < ?', Date.now()).run()
   }
 
   async insertOneTime(t: { token_hash: string; kind: string; user_id: string | null; tenant_id: string | null; data: string | null; expires_at: number }) {
@@ -149,6 +167,9 @@ export class PlatformRepo {
     return this.q('SELECT * FROM one_time_tokens WHERE token_hash = ? AND kind = ? AND used_at IS NULL AND expires_at > ?', hash, kind, Date.now()).first<{
       token_hash: string; kind: string; user_id: string | null; tenant_id: string | null; data: string | null; expires_at: number
     }>()
+  }
+  async dropOneTime(uid: string, kind: string) {
+    await this.q('DELETE FROM one_time_tokens WHERE user_id = ? AND kind = ?', uid, kind).run()
   }
   /** Marca el token como usado de forma atómica (solo gana una petición) */
   async consumeOneTime(hash: string): Promise<boolean> {
@@ -306,6 +327,11 @@ export class PlatformRepo {
        ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.created_at DESC LIMIT ?`,
       ...vals, f.limit,
     ).all().then((r) => r.results)
+  }
+  /** Última vez que el cliente hizo algo (p. ej. product.requested); null = nunca */
+  async lastAuditAt(tenantId: string, action: string): Promise<number | null> {
+    const r = await this.q('SELECT MAX(created_at) AS at FROM audit_log WHERE tenant_id = ? AND action = ?', tenantId, action).first<{ at: number | null }>()
+    return r?.at ?? null
   }
   tenantAudit(tenantId: string, limit: number) {
     return this.q('SELECT action, actor_email, detail, ip, created_at FROM audit_log WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?', tenantId, limit).all().then((r) => r.results)

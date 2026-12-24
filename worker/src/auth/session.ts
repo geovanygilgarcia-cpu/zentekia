@@ -5,12 +5,13 @@
     Con un nombre por portal, un portal nunca lee la cookie de otro aunque compartan host (*.workers.dev).
   - En la base solo se guarda el SHA-256 del id de sesión.
   - CSRF: toda operación que cambia datos exige el encabezado X-CSRF con el token de la sesión.
-  - TOTP obligatorio para superadmin y owners (TOTP_OBLIGATORIO="true").
+  - TOTP obligatorio para el superadmin (salvo TOTP_OBLIGATORIO="false"); los clientes lo activan si quieren o si su Contact Center lo exige.
 */
 import type { Env, Role } from '../env'
 import { PlatformRepo } from '../db/platform-repo'
 import type { SessionRow, TenantRow, UserRow } from '../db/types'
 import { fail, randomToken, sha256Hex, clientIp } from '../lib/http'
+import { ccSingleSession } from '../lib/cc-perms'
 
 const TTL_MS = 12 * 60 * 60 * 1000
 
@@ -56,8 +57,11 @@ export async function createSession(
   const raw = randomToken(32)
   const csrf = randomToken(18)
   const repo = new PlatformRepo(env.DB)
+  const idHash = await sha256Hex(raw)
+  // Contact Center con «sesión única»: al entrar se cierran las demás sesiones de la persona
+  if (o.kind === 'portal' && !o.impersonatorId && (await ccSingleSession(env.DB, o.user))) await repo.deleteUserSessions(o.user.id, idHash)
   await repo.insertSession({
-    id_hash: await sha256Hex(raw),
+    id_hash: idHash,
     user_id: o.user.id,
     tenant_id: o.tenantId,
     kind: o.kind,
@@ -104,7 +108,9 @@ export interface Guard {
 /** Verificación de cada endpoint protegido (RBAC + MFA + CSRF + solo lectura en impersonación) */
 export function guard(request: Request, env: Env, ctx: AuthContext | null, g: Guard = {}): AuthContext {
   if (!ctx) return fail(401, 'unauthenticated', 'Tu sesión terminó. Vuelve a entrar.')
-  if (totpNeeded(env, ctx.user) && !ctx.session.mfa_ok && !ctx.session.impersonator_id) {
+  // Toda sesión que debía pasar por el código (porque la persona lo tiene, su rol o su Contact Center lo exige)
+  // nace con mfa_ok = 0 hasta verificarlo
+  if (!ctx.session.mfa_ok && !ctx.session.impersonator_id) {
     fail(403, 'mfa_required', 'Completa la verificación en dos pasos.')
   }
   const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
@@ -119,15 +125,4 @@ export function guard(request: Request, env: Env, ctx: AuthContext | null, g: Gu
     if (!g.roles.includes(role)) fail(403, 'forbidden', 'Tu rol no tiene permiso para esto.')
   }
   return ctx
-}
-
-/* ---------- límite de intentos de login (por IP + correo) ---------- */
-const attempts = new Map<string, number[]>()
-export function tooManyAttempts(key: string, max = 6, windowMs = 10 * 60_000): boolean {
-  const t = Date.now()
-  const list = (attempts.get(key) || []).filter((x) => t - x < windowMs)
-  list.push(t)
-  attempts.set(key, list)
-  if (attempts.size > 5000) attempts.clear()
-  return list.length > max
 }

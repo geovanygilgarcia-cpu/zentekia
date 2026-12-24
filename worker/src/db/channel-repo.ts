@@ -5,6 +5,7 @@
   como la widget_key del widget); de ahí sale el tenant y todo lo demás se hace con ChannelRepo.
 */
 import type { InboxConversation } from './inbox-repo'
+import { linkConversation } from './people-repo'
 
 export interface ChannelRow {
   id: string
@@ -95,13 +96,16 @@ export class ChannelRepo {
   /* ---------- conversaciones del canal ---------- */
   /** Conversación abierta de ese contacto en ese número (una por contacto y canal) */
   openConversation(channelId: string, visitorId: string) {
+    // WhatsApp identifica a los celulares de México como 521…; la lista los guarda como 52…: es la misma persona
+    const mx = visitorId.match(/^wa:521?(\d{10})$/)
     return this.q(
-      'SELECT * FROM conversations WHERE tenant_id = ? AND channel_id = ? AND visitor_id = ? AND ended_at IS NULL ORDER BY last_message_at DESC LIMIT 1',
-      this.tenantId, channelId, visitorId,
+      'SELECT * FROM conversations WHERE tenant_id = ? AND channel_id = ? AND visitor_id IN (?, ?) AND ended_at IS NULL ORDER BY last_message_at DESC LIMIT 1',
+      this.tenantId, channelId, mx ? `wa:52${mx[1]}` : visitorId, mx ? `wa:521${mx[1]}` : visitorId,
     ).first<InboxConversation & { channel_id: string | null; wa_window_expires_at: number | null }>()
   }
   async attach(convId: string, channelId: string, contact: { phone: string; name: string | null }) {
     await this.q('UPDATE conversations SET channel_id = ?, contact_phone = COALESCE(contact_phone, ?), contact_name = COALESCE(contact_name, ?) WHERE tenant_id = ? AND id = ?', channelId, contact.phone, contact.name, this.tenantId, convId).run()
+    await linkConversation(this.db, this.tenantId, convId)
   }
   /** Cada mensaje del cliente renueva la ventana de 24 h (nunca la acorta: los eventos pueden llegar desordenados) */
   async renewWindow(convId: string, until: number) {

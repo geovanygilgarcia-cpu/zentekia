@@ -20,7 +20,7 @@ Instalación en el sitio del cliente (una línea):
 - **Clientes (tenants) aislados**: el `tenant_id` siempre sale del servidor (llave del widget validada o sesión del portal).
   Todas las consultas pasan por `worker/src/db/tenant-repo.ts`, que agrega `tenant_id` a cada una.
   Vectores en un namespace por cliente y un segundo filtro en D1. Pruebas automáticas de aislamiento en `tests/`.
-- **Acceso**: correo + contraseña (PBKDF2-SHA256, 100 000 iteraciones), TOTP obligatorio para superadmin y owners,
+- **Acceso**: correo + contraseña (PBKDF2-SHA256, 100 000 iteraciones), TOTP obligatorio para el superadmin (opcional para los usuarios de clientes, salvo que su Contact Center lo exija),
   cookies `__Host-` HttpOnly/Secure/SameSite=Lax, CSRF en cada cambio, roles owner/editor,
   e impersonación de soporte en solo lectura y con auditoría.
 - **Widget**: iframe aislado con `frame-ancestors` igual a los dominios permitidos de cada cliente,
@@ -75,14 +75,98 @@ uno, otro o los dos (`tenants.products_json`, migración v11):
   inicio de sesión. Ahí entran los agentes humanos: se ponen en línea, reciben chats de la web y de WhatsApp, los atienden,
   transfieren y cierran. Secciones: Bandeja (pantalla completa), Supervisión (equipo en línea, colas, respuestas rápidas,
   métricas), Canales, Equipo y licencias, Seguridad y Mi cuenta.
-  - **Se cobra por licencia de agente humano**: cada usuario con rol «agente» o «supervisor» ocupa una. No se puede invitar
-    a más de las contratadas. El cierre de periodo agrega la línea «Licencias de Contact Center» (licencias × precio; precio
-    especial por cliente o el general de `DEFAULT_SEAT_PRICE_MICRO`, hoy 25 USD).
+  - **Varios Contact Centers por cliente** (tabla `contact_centers`, migración v12). Solo el superadmin los da de alta
+    (Clientes → detalle → Contact Centers, o al crear el cliente). Cada uno tiene:
+    - **nombre único en Zentekia** (`nieves`), que es el dominio de sus usuarios: `asesor1@nieves`, `admin@nieves`;
+    - **modo sin IA** (los chats entran directo a la cola) o **con IA** (sus canales pueden tener un asistente que contesta
+      primero y pasa a un asesor cuando el cliente lo pide, con la marca `[HUMANO]` o por frases);
+    - **licencias, precio por licencia y usuarios simultáneos propios**. El cierre de periodo agrega una línea por cada
+      Contact Center (licencias × precio especial o el general `DEFAULT_SEAT_PRICE_MICRO`, hoy 25 USD).
+  - **Quién ve qué** (`users.cc_id`): el **dueño del cliente** (cc_id NULL) ve todos sus Contact Centers y cambia entre ellos en
+    `/cc/` (encabezado `X-CC`). El **administrador de un Contact Center** y sus **asesores y supervisores** solo ven el suyo:
+    conversaciones (por el canal: `agents.cc_id`), equipo, canales, colas, respuestas rápidas y métricas. El reparto solo
+    asigna a personas del Contact Center de la conversación. Los asistentes de IA del cliente (Agentes virtuales) pasan al
+    Contact Center principal (el primero dado de alta). Los usuarios de un Contact Center no entran al portal de agentes virtuales.
+  - **Entrada única**: `dev.zentekia.com/cc/` (con dominio: `cc.zentekia.com`). Se escribe `asesor1@nieves` y la contraseña;
+    por «nieves» se encuentra el cliente y, con un token de un solo uso, se abre su `/cc/` ya con sesión.
+  - El administrador crea usuarios con usuario y contraseña (`POST team/agents`), les cambia la contraseña
+    (`POST team/:id/password`, cierra sus sesiones).
+    Los **administradores** la recuperan solos con «¿Olvidaste tu contraseña?»: registran un correo en «Mi cuenta» (se
+    confirma con un código) y ahí les llega la liga (`worker/src/auth/recovery.ts`; requiere `RESEND_API_KEY`). Renombrar un Contact Center renombra esos accesos.
+  - **Usuarios simultáneos**: cuántas personas de ESE Contact Center pueden estar «En línea» a la vez (no pasa las licencias;
+    vacío = sin límite). Se valida en `PUT inbox/presence` con una sola sentencia condicional (`InboxRepo.goOnlineIfRoom`).
+  - **Página de prueba** `<portal>/prueba/<widget_key>`: sitio de ejemplo con la burbuja del canal (liga y QR en Canales).
   - **Canales sin IA**: chat web y WhatsApp que entran directo a la cola (por dentro son asistentes con `mode: 'human'`, así
     reutilizan widget, instalación, WhatsApp y bandeja). Un cliente solo con Contact Center nace con el canal «Chat web».
+  - **Cliente solo con Contact Center**: el menú de `/cc/` no muestra Agentes virtuales. El dueño los puede solicitar en
+    «Mi cuenta» (`products/request`, una vez al día): queda en Auditoría y llega por correo a Zentekia. Al crear un cliente
+    ningún producto viene marcado; hay que elegirlo.
   - Sin agentes virtuales la IA nunca contesta ni se cobra (tampoco el resumen automático: se usa el análisis básico).
 - La bandeja y el traspaso IA → persona requieren el Contact Center. Los clientes existentes quedan solo con Agentes
   virtuales hasta que se les active.
+
+## Contact Center · operación (v13, mockup de módulos)
+
+Todo vive en `/cc/` y en la API `/v1/cc/…` (`worker/src/routes/cc-ops.ts`). Migración **v13** automática (no hay SQL a mano).
+
+- **Permisos** (`lib/cc-perms.ts`): cada persona tiene un rol base (`owner`, `editor`, `supervisor`, `agent` y el nuevo
+  `backoffice`) y, opcional, un **rol personalizado** del Contact Center que elige exactamente qué módulos ve
+  (atender, supervisión, acciones de supervisión, campañas, reportes, backoffice, calidad, marcador, flujos, plantillas,
+  roles y acceso). Dueño y administradores siempre tienen todo; solo ellos pueden dar poderes de administración.
+- **Roles y acceso**: verificación en dos pasos **obligatoria por Contact Center** (también en la entrada única),
+  **sesión única** (al entrar se cierran las demás) y **alta masiva** de usuarios `usuario@cc` desde CSV.
+- **Campañas** (`lib/cc-campaign.ts`, tabla `cc_campaigns`): canales, equipo (si se elige, solo ellos reciben), cola,
+  skills, horario con zona horaria y qué hacer fuera de horario (mensaje y buzón · solo cola · mensaje y cerrar),
+  metas (nivel de servicio 80/20, contactabilidad, TMO), **árbol de tipificación** de dos niveles con tipo de resultado,
+  **formulario** del agente (se arma en la sección Formularios y la campaña elige cuál usa) con el logo de la campaña,
+  postllamada, marcador y **modo de atención por canal**: `Sin IA` · `IA primero` · `Copiloto` · `Solo IA`.
+  Un canal solo puede estar en una campaña activa. Las conversaciones toman la campaña de su canal al entrar a la bandeja.
+  - **Regla de seguridad**: si la IA falla (o el Contact Center no tiene IA), la conversación pasa a la cola humana
+    (motivo `ai_error`), en chat web y WhatsApp.
+  - Una cola sin integrantes ya no deja conversaciones atoradas: recibe cualquiera del Contact Center (o del equipo de la campaña).
+- **Espacio del agente**: estados (Disponible, Postllamada, Descanso, Comida, Capacitación, Reunión, Ausente, Desconectado)
+  con bitácora `cc_state_log`; panel **Gestión** junto al chat con formulario, tipificación («Tipificar y cerrar»;
+  si la campaña la pide, el cierre sin tipificar se rechaza con `disposition_required`), **copiloto** (respuesta
+  sugerida, resumen y tipificación; el agente decide) y **derivar a backoffice**. La postllamada vuelve sola a
+  Disponible (la aplica el reparto aunque el navegador se cierre).
+- **Supervisión en vivo** (`lib/cc-reports.ts`): en cola, nivel de servicio, TMO, ASA, abandono y agentes en línea de hoy;
+  agentes con estado y tiempo en estado; colas con espera máxima; alertas (umbral de SLA, descansos largos, cola sin
+  nadie disponible). Acciones: forzar estado, mensaje al agente (solo le llega a esa persona por su WebSocket),
+  **susurro** en chats (nota que ve quien atiende) e intervenir.
+- **Reportería**: ofrecidas/atendidas/abandonadas por intervalo (15, 30, 60 min), nivel de servicio, ASA, TMO, abandono,
+  ocupación y contactabilidad; tiempo por estado y agente; tipificaciones. Exporta a Excel y CSV y **programa envíos
+  por correo** (diario o semanal, los manda el cron).
+- **Backoffice**: casos (`cc_cases`) con número, SLA, responsable, prioridad, bitácora, intentos de contacto y la
+  conversación de origen con el formulario.
+- **Calidad**: formularios con criterios ponderados (un criterio crítico en 0 deja la nota en 0), muestreo aleatorio de
+  conversaciones cerradas por personas y evaluaciones con promedio por agente.
+- **Mis campañas** (`apps/cc/MisCampanas.jsx`): el asesor ve en su menú las campañas que le tocan, por nombre y con sus canales
+  (hasta 5; con más, una lista). Cada una abre solo lo que usa: espera de llamadas, marcación, chats o ambas en pestañas.
+  Qué usa cada campaña lo calcula `lib/cc-my-campaigns.ts`. Las ligas a `#/marcador` siguen funcionando.
+- **Marcador** (vista previa / progresivo): listas CSV por campaña, **lista de exclusión** (compara los últimos 10 dígitos),
+  reintentos con tiempo mínimo, «volver a llamar» a una hora; dos agentes nunca reciben el mismo contacto. Envío de una
+  **plantilla de WhatsApp** a los contactos pendientes (variables mapeadas a campos del contacto).
+- **Flujos** (`inbox/flows.ts`): editor visual con menú, pregunta (valida correo, teléfono, número), condición (modo de IA,
+  horario o variable), plantilla, agente IA (con salida alternativa a personas), humano (a una cola), espera y fin.
+  Borrador y versiones publicadas, simulador y asignación por canal. Atiende las conversaciones nuevas antes que la IA o la cola.
+- **Plantillas HSM**: estado en Meta (aprobada, pendiente, rechazada y motivo) y alta de plantillas nuevas con vista
+  previa (360dialog y YCloud).
+
+- **Contactos** (v21, `db/people-repo.ts`): una persona por teléfono en cada Contact Center, con propiedades propias, notas e
+  historial de llamadas, WhatsApp y chat. Regla de duplicados por campaña (ventana y qué hacer), carga de CSV con mapeo de
+  columnas y API con llave: `POST /v1/cc-api/campaigns/<campaña>/contacts`.
+- **Formularios** (v22): campos ligados a la ficha, reglas para mostrar campos y opciones dependientes, versiones (lo ya
+  guardado se lee con las etiquetas de entonces) y borrador automático.
+  Desde la v26 tienen su propia sección (`routes/cc-forms.ts`, tabla `cc_forms`): uno sirve para varias campañas y al
+  guardarlo cambia en todas. Cada campaña guarda una copia en `config_json.form`, que mantiene `CcOpsRepo.syncForm`; no se
+  edita a mano. Pestañas, secciones, columnas y **listas en cascada** (Marca → Modelo → Año, escritas, pegadas de Excel o
+  por CSV: `lib/form-catalog.ts`). Uno en uso no se puede eliminar. Las respuestas son de cada campaña. Arriba sale el logo
+  de la campaña, si no el del proyecto y si no el del Contact Center (`lib/cc-logos.ts`).
+- **Números, remarcado y agendas** (v23): ver `TELEFONIA.md`.
+
+Pendiente (necesita decisiones de infraestructura): **telefonía** (troncal SIP, softphone WebRTC, grabación,
+escucha/susurro/intervención de llamadas, ACD de voz y marcador predictivo/automático), **canal de correo** y el
+**portal del revendedor** con marca blanca. Los modos de voz y correo ya existen en la campaña, deshabilitados.
 
 ## WhatsApp · fase 2 (360dialog y YCloud)
 
@@ -125,7 +209,7 @@ npx wrangler vectorize create zentekia-kb --dimensions=1024 --metric=cosine
 npx wrangler secret put MASTER_KEY --config worker/wrangler.toml        # pega el resultado de: openssl rand -base64 32
 npx wrangler secret put ADMIN_PASSWORD --config worker/wrangler.toml    # contraseña inicial del superadmin
 npx wrangler secret put ADMIN_EMAIL --config worker/wrangler.toml       # tu correo de superadmin
-# opcional: correos de invitación y alertas
+# opcional: correos de invitación, alertas y recuperación de contraseña
 npx wrangler secret put RESEND_API_KEY --config worker/wrangler.toml
 # 3) Publicar
 npm run deploy

@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks'
+import { useEffect, useState } from 'preact/hooks'
 import { date } from '../../shared/api.js'
 import Qr from '../../shared/Qr.jsx'
 import { SIZES, useTextSize, useTheme } from '../../shared/Theme.jsx'
@@ -72,6 +72,74 @@ function Contrasena({ api }) {
       {mismatch && <div class="alert alert-warn" style="margin-top:12px">Las dos contraseñas nuevas no coinciden.</div>}
       <button class="b b-primary" style="margin-top:18px" disabled={busy || !cur || !next || next !== again}>Cambiar contraseña</button>
     </form>
+  )
+}
+
+/** A dónde llega la liga de «¿Olvidaste tu contraseña?». Se confirma con un código antes de guardarse. */
+function Recuperacion({ api, me, reload }) {
+  const rec = me.user.recovery
+  const [step, setStep] = useState(null) // 'email' | 'code'
+  const [email, setEmail] = useState('')
+  const [pw, setPw] = useState('')
+  const [code, setCode] = useState('')
+  const [busy, run] = useAction()
+  const current = rec.email || (rec.login_is_email ? me.user.email : null)
+  const close = () => {
+    setStep(null)
+    setEmail('')
+    setPw('')
+    setCode('')
+  }
+  const send = async (e) => {
+    e.preventDefault()
+    if (await run(() => api.post('auth/recovery-email', { email: email.trim(), password: pw }), 'Te mandamos un código')) {
+      setPw('')
+      setStep('code')
+    }
+  }
+  const confirm = async (e) => {
+    e.preventDefault()
+    if (await run(() => api.post('auth/recovery-email/confirm', { code }), 'Correo de recuperación guardado')) {
+      close()
+      reload()
+    }
+  }
+  return (
+    <div class="card acc-card">
+      <div class="acc-head">
+        <span class="acc-ic"><Icon name="shield" /></span>
+        <div class="grow"><div class="card-title">Correo de recuperación</div><div class="small muted">Si olvidas tu contraseña, ahí te llega la liga para crear otra.</div></div>
+        <span class={'badge ' + (current ? 'badge-ok' : 'badge-warn')}>{current ? 'Listo' : 'Falta'}</span>
+      </div>
+      {!step && (
+        <>
+          <p class="acc-text">{current ? <>La liga llega a <b>{current}</b>.</> : 'Entras con usuario, así que todavía no tenemos a dónde mandarte la liga. Registra un correo que revises.'}</p>
+          <button type="button" class={'b ' + (current ? 'b-outline' : 'b-primary')} onClick={() => setStep('email')}>{current ? 'Cambiar correo' : 'Agregar correo'}</button>
+        </>
+      )}
+      {step === 'email' && (
+        <form onSubmit={send}>
+          <Field label="Correo"><input type="email" autocomplete="email" maxLength={200} value={email} onInput={(e) => setEmail(e.target.value)} required /></Field>
+          <Password label="Tu contraseña" hint="Para confirmar que eres tú." autocomplete="current-password" value={pw} onInput={setPw} />
+          <div class="row" style="margin-top:16px">
+            <button type="button" class="b b-ghost" onClick={close}>Cancelar</button>
+            <button class="b b-primary" disabled={busy || !email.trim() || !pw}>Mandar código</button>
+          </div>
+        </form>
+      )}
+      {step === 'code' && (
+        <form onSubmit={confirm}>
+          <p class="acc-text">Escribe el código de 6 dígitos que mandamos a <b>{email.trim()}</b>. Vence en 15 minutos.</p>
+          <Field label="Código de 6 dígitos">
+            <input class="acc-code mono" inputmode="numeric" autocomplete="one-time-code" maxLength={6} placeholder="000000" value={code} onInput={(e) => setCode(e.target.value.replace(/\D/g, ''))} required />
+          </Field>
+          <div class="row" style="margin-top:16px">
+            <button type="button" class="b b-ghost" onClick={() => { setCode(''); setStep('email') }}>Atrás</button>
+            <button class="b b-primary" disabled={busy || code.length !== 6}>Confirmar</button>
+          </div>
+        </form>
+      )}
+    </div>
   )
 }
 
@@ -198,7 +266,37 @@ function Preferencias() {
   )
 }
 
-export default function MiCuenta({ api, me, reloadMe, readOnly }) {
+/** Cliente solo con Contact Center: aquí (y no en el menú) el dueño puede pedir Agentes virtuales */
+function OtrosProductos({ api, readOnly }) {
+  const [at, setAt] = useState(undefined) // undefined = cargando
+  const [notes, setNotes] = useState('')
+  const [busy, run] = useAction()
+  useEffect(() => {
+    api.get('products/request').then((r) => setAt(r.requested_at)).catch(() => setAt(null))
+  }, [])
+  const recent = at && Date.now() - at < 86_400_000 // el servidor acepta una solicitud al día
+  const send = async (e) => {
+    e.preventDefault()
+    const r = await run(() => api.post('products/request', { product: 'va', notes: notes.trim() || undefined }), 'Solicitud enviada')
+    if (r) setAt(r.requested_at)
+  }
+  return (
+    <form class="card acc-card" onSubmit={send}>
+      <div class="acc-head"><span class="acc-ic"><Icon name="spark" /></span><div><div class="card-title">Agentes virtuales</div><div class="small muted">Asistentes de IA para chat, voz y WhatsApp. Tu cuenta no los tiene contratados.</div></div></div>
+      {at && <p class="acc-text">Los solicitaste el <b>{date(at)}</b>. Zentekia te contacta para activarlos.</p>}
+      {!recent && (
+        <>
+          <Field label="¿Para qué los quieres? (opcional)">
+            <textarea rows={3} maxLength={1500} value={notes} onInput={(e) => setNotes(e.target.value)} disabled={readOnly} />
+          </Field>
+          {!readOnly && <button class="b b-outline" style="margin-top:16px" disabled={busy || at === undefined}>{at ? 'Volver a solicitar' : 'Solicitar'}</button>}
+        </>
+      )}
+    </form>
+  )
+}
+
+export default function MiCuenta({ api, me, reloadMe, readOnly, offerVa }) {
   return (
     <>
       <PageHead title="Mi cuenta" sub="Tu nombre, tu contraseña, la verificación en dos pasos y el tamaño de letra." />
@@ -206,6 +304,7 @@ export default function MiCuenta({ api, me, reloadMe, readOnly }) {
         <div class="acc-col">
           <Datos api={api} me={me} reload={reloadMe} readOnly={readOnly} />
           <Preferencias />
+          {offerVa && <OtrosProductos api={api} readOnly={readOnly} />}
         </div>
         <div class="acc-col">
           {readOnly ? (
@@ -214,6 +313,7 @@ export default function MiCuenta({ api, me, reloadMe, readOnly }) {
             <>
               <DosPasos api={api} me={me} reload={reloadMe} />
               <Contrasena api={api} />
+              {me.user.recovery && <Recuperacion api={api} me={me} reload={reloadMe} />}
             </>
           )}
         </div>

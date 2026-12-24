@@ -20,7 +20,10 @@ import { onHandoff } from '../tools'
 import { mergedTheme, withinHours } from '../widget-theme'
 import { aiAllowed, aiTurnsSinceEscalation, asksForHuman, closedElsewhere, contactCenterOn, escalate, inboxEvent, inboxSettings, type EscalationReason } from '../inbox/core'
 import { json } from '../lib/http'
-import { channelCreds, sendTextToContact, webhookSecret } from './outbound'
+import { channelCreds, sendTemplateToContact, sendTextToContact, webhookSecret } from './outbound'
+import { channelRoute } from '../lib/cc-campaign'
+import { runChannelFlow } from '../inbox/cc-runtime'
+import { InboxRepo } from '../db/inbox-repo'
 import { connectorFor, digits, type WaInbound } from './whatsapp'
 
 const WINDOW_MS = 24 * 60 * 60 * 1000
@@ -129,12 +132,35 @@ export async function processInbound(env: Env, ctx: ExecutionContext, tenantId: 
 
   const s = inboxSettings(agent)
   const portalBase = undefined
-  // Sin IA (número del contact center o cliente sin agentes virtuales): directo a la cola de personas
-  if (!aiAllowed(tenant, agent)) {
+  const waConv = { ...conv, channel: 'whatsapp', channel_id: ch.id }
+  // Contact Center (v13): modo de atención de la campaña del canal y flujo (menús, preguntas, condiciones)
+  const route = await channelRoute(env, tenant, agent, 'whatsapp', aiAllowed(tenant, agent))
+  const flow = contactCenterOn(env, tenant) ? await runChannelFlow(env, tenantId, agent, conv, conv.id, ev.text, fresh, route, true) : null
+  if (flow) {
+    for (const [i, text] of flow.messages.entries()) await sendTextToContact(env, tenantId, waConv, flow.messageIds[i]!, text).catch(() => {})
+    for (const t of flow.templates) {
+      const m = await new InboxRepo(env.DB, tenantId).insert({ conversation_id: conv.id, role: 'assistant', sender: 'system', author_id: null, kind: 'text', content: `📋 ${t.preview}` })
+      await sendTemplateToContact(env, tenantId, waConv, m.id, t).catch(() => {})
+    }
+    if (flow.action === 'wait') {
+      await inboxEvent(env, tenantId, 'conversation.updated', { conversation_id: conv.id })
+      return
+    }
+    if (flow.action === 'end') {
+      if (await repo.endConversation(conv.id, 'agent')) await closedElsewhere(env, tenantId, conv.id)
+      return
+    }
+    if (flow.action === 'human' || !route.ai) {
+      await escalate(env, ctx, tenant, agent, conv.id, 'flow', { portalBase, queueId: flow.queue_id })
+      return
+    }
+  }
+  // Sin IA (número del contact center, modo «Sin IA» o «Copiloto», o cliente sin agentes virtuales): directo a la cola
+  if (!route.ai) {
     if (contactCenterOn(env, tenant)) await escalate(env, ctx, tenant, agent, conv.id, 'direct', { portalBase })
     return
   }
-  if (s.enabled && contactCenterOn(env, tenant)) {
+  if (s.enabled && route.handoff && contactCenterOn(env, tenant)) {
     let reason: EscalationReason | null = null
     if (asksForHuman(ev.text, s)) reason = 'keyword'
     else if (!fresh && s.max_ai_turns > 0 && (await aiTurnsSinceEscalation(env.DB, tenantId, conv)) >= s.max_ai_turns) reason = 'max_turns'
@@ -155,6 +181,11 @@ export async function processInbound(env: Env, ctx: ExecutionContext, tenantId: 
   } catch (e) {
     console.error(JSON.stringify({ level: 'warn', msg: 'wa_model_error', tenant_id: tenantId, error: e instanceof Error ? e.message : String(e) }))
     await repo.addAlert('provider_error', new Date().toISOString().slice(0, 10), 'El modelo no pudo responder un mensaje de WhatsApp. Revisa la configuración en la sección Modelo.').catch(() => {})
+    // Regla de seguridad del Contact Center: si la IA falla, sigue la cola humana
+    if (contactCenterOn(env, tenant) && (agent.cc_id || s.enabled)) {
+      const r = await escalate(env, ctx, tenant, agent, conv.id, 'ai_error', { portalBase }).catch(() => null)
+      if (r?.escalated) return
+    }
     const t = theme?.error_message
     if (t) await reply(t)
     return
@@ -168,7 +199,7 @@ export async function processInbound(env: Env, ctx: ExecutionContext, tenantId: 
     return
   }
   if (r.handoff) {
-    if (s.enabled && contactCenterOn(env, tenant)) await escalate(env, ctx, tenant, agent, conv.id, 'ai_tool', { portalBase })
+    if (s.enabled && route.handoff && contactCenterOn(env, tenant)) await escalate(env, ctx, tenant, agent, conv.id, 'ai_tool', { portalBase })
     ctx.waitUntil(onHandoff(env, tenant, repo, agent, conv.id, '').catch((e) => console.error('handoff', e)))
   }
 }

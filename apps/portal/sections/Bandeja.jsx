@@ -6,7 +6,7 @@ import { Fragment } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import './bandeja.css'
 import Markdown from '../../shared/Markdown.jsx'
-import { date } from '../../shared/api.js'
+import { date, serverNow } from '../../shared/api.js'
 import { toast } from '../../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction } from './common.jsx'
 import { Icon } from './icons.jsx'
@@ -33,7 +33,7 @@ const TICK = { sent: '✓', delivered: '✓✓', read: '✓✓', failed: '⚠ no
 
 const ago = (t) => {
   if (!t) return ''
-  const s = Math.max(0, Math.round((Date.now() - t) / 1000))
+  const s = Math.max(0, Math.round((serverNow() - t) / 1000))
   if (s < 60) return 'ahora'
   if (s < 3600) return `${Math.floor(s / 60)} min`
   if (s < 86400) return `${Math.floor(s / 3600)} h`
@@ -42,7 +42,7 @@ const ago = (t) => {
 const dur = (ms) => (ms == null ? '—' : ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${(ms / 3_600_000).toFixed(1)} h`)
 const who = (c) => c.contact_name || c.contact_email || c.contact_phone || c.title || 'Visitante'
 
-function beep() {
+export function beep() {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)()
     const o = ctx.createOscillator()
@@ -56,8 +56,8 @@ function beep() {
   } catch {}
 }
 
-/** WebSocket de la bandeja con reconexión y ping */
-function useInboxSocket(api, onEvent, enabled) {
+/** WebSocket de la bandeja con reconexión y ping. Mientras está abierto, la persona cuenta como conectada. */
+export function useInboxSocket(api, onEvent, enabled) {
   const cb = useRef(onEvent)
   cb.current = onEvent
   const [live, setLive] = useState(false)
@@ -137,16 +137,27 @@ export function Presence({ api, boot, reload, readOnly }) {
       <select id="ib-presence" value={boot.presence.status} disabled={busy || readOnly} onChange={(e) => set(e.target.value)}>
         {Object.entries(PRESENCE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
       </select>
+      {boot.cc?.concurrent?.limit != null && (
+        <span class={'ib-conc' + (boot.cc.concurrent.online >= boot.cc.concurrent.limit ? ' full' : '')} title="Personas en línea / usuarios simultáneos permitidos">
+          {boot.cc.concurrent.online}/{boot.cc.concurrent.limit}
+        </span>
+      )}
     </div>
   )
 }
 
-export function Inbox({ api, boot, reloadBoot, readOnly }) {
+/**
+ * renderWork(detail, reload, close) = panel de gestión del Contact Center (formulario, tipificación, copiloto):
+ * se muestra como pestaña «Gestión» junto a «Contacto».
+ * hub = { live, listen(fn) }: WebSocket que ya tiene abierto la app (Contact Center). Sin él, la bandeja abre el suyo.
+ * campaign = solo los chats de esa campaña.
+ */
+export function Inbox({ api, boot, reloadBoot, readOnly, renderWork, hub, campaign }) {
   const lead = boot.me.lead
   const [view, setView] = useState(() => (lead ? 'waiting' : 'mine'))
   const [queue, setQueue] = useState('')
   const [list, setList] = useState(null)
-  const [counts, setCounts] = useState(boot.counts)
+  const [counts, setCounts] = useState(campaign ? {} : boot.counts)
   const [sel, setSel] = useState(null)
   const [detail, setDetail] = useState(null)
   const [showContact, setShowContact] = useState(false)
@@ -155,7 +166,7 @@ export function Inbox({ api, boot, reloadBoot, readOnly }) {
   const refreshT = useRef(null)
 
   const loadList = () =>
-    api.get(`inbox/conversations?view=${view}${queue ? `&queue=${encodeURIComponent(queue)}` : ''}`).then((r) => {
+    api.get(`inbox/conversations?view=${view}${queue ? `&queue=${encodeURIComponent(queue)}` : ''}${campaign ? `&campaign=${encodeURIComponent(campaign)}` : ''}`).then((r) => {
       setList(r.items)
       setCounts(r.counts)
     }).catch(() => {})
@@ -176,26 +187,28 @@ export function Inbox({ api, boot, reloadBoot, readOnly }) {
     return () => clearInterval(t)
   }, [])
 
-  const live = useInboxSocket(
-    api,
-    (ev) => {
-      // Varios eventos seguidos: una sola recarga
-      clearTimeout(refreshT.current)
-      refreshT.current = setTimeout(loadList, 250)
-      if (ev.type === 'reconnected') return loadDetail()
-      if (ev.conversation_id && ev.conversation_id === selRef.current) loadDetail()
-      if (ev.type === 'presence.changed') reloadBoot()
-      if (ev.type === 'conversation.escalated' && boot.presence.status !== 'offline') {
-        beep()
-        toast('Nueva conversación en espera')
-      }
-      if (ev.type === 'conversation.assigned' && ev.user_id === boot.me.id && ev.conversation_id !== selRef.current) {
-        beep()
-        toast('Te asignaron una conversación')
-      }
-    },
-    boot.ready,
-  )
+  const onEvent = (ev) => {
+    if (ev.type?.startsWith('supervisor.')) return
+    // Varios eventos seguidos: una sola recarga
+    clearTimeout(refreshT.current)
+    refreshT.current = setTimeout(loadList, 250)
+    if (ev.type === 'reconnected') return loadDetail()
+    if (ev.conversation_id && ev.conversation_id === selRef.current) loadDetail()
+    if (ev.type === 'presence.changed') reloadBoot()
+    if (ev.type === 'conversation.escalated' && boot.presence.status !== 'offline') {
+      beep()
+      toast('Nueva conversación en espera')
+    }
+    if (ev.type === 'conversation.assigned' && ev.user_id === boot.me.id && ev.conversation_id !== selRef.current) {
+      beep()
+      toast('Te asignaron una conversación')
+    }
+  }
+  const cb = useRef(onEvent)
+  cb.current = onEvent
+  const own = useInboxSocket(api, onEvent, boot.ready && !hub)
+  useEffect(() => hub?.listen((ev) => cb.current(ev)), [])
+  const live = hub ? hub.live : own
 
   // Contador de conversaciones sin asignar en la pestaña del navegador
   useEffect(() => {
@@ -281,16 +294,24 @@ export function Inbox({ api, boot, reloadBoot, readOnly }) {
             }}
             onBack={() => setSel(null)}
             onContact={() => setShowContact((x) => !x)}
+            onCloseRequest={renderWork && detail.campaign ? () => setShowContact(true) || window.dispatchEvent(new CustomEvent('zk:work-tab')) : null}
           />
         )}
       </section>
 
-      {sel && detail && <ContactPanel d={detail} boot={boot} onClose={() => setShowContact(false)} />}
+      {sel && detail && (
+        <ContactPanel
+          d={detail}
+          boot={boot}
+          onClose={() => setShowContact(false)}
+          work={renderWork ? renderWork(detail, () => { loadDetail(); loadList() }) : null}
+        />
+      )}
     </div>
   )
 }
 
-function Conversation({ api, boot, d, readOnly, reload, onBack, onContact }) {
+function Conversation({ api, boot, d, readOnly, reload, onBack, onContact, onCloseRequest }) {
   const c = d.conversation
   const me = boot.me
   const mine = c.status === 'human_active' && c.assignee_user_id === me.id
@@ -309,6 +330,18 @@ function Conversation({ api, boot, d, readOnly, reload, onBack, onContact }) {
     const el = listRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [d.messages.length])
+
+  // El copiloto (Contact Center) puede dejar una respuesta sugerida en el campo de texto
+  useEffect(() => {
+    const f = (e) => {
+      if (!d.can_reply) return
+      setMode('text')
+      setText(e.detail || '')
+      inputRef.current?.focus()
+    }
+    window.addEventListener('zk:compose', f)
+    return () => window.removeEventListener('zk:compose', f)
+  }, [d.can_reply])
 
   const slash = text.startsWith('/') ? text.slice(1).toLowerCase() : null
   const quick = useMemo(() => (slash == null ? [] : boot.quick_replies.filter((q) => q.shortcut.startsWith(slash)).slice(0, 6)), [slash, boot.quick_replies])
@@ -350,7 +383,7 @@ function Conversation({ api, boot, d, readOnly, reload, onBack, onContact }) {
             </>
           )}
           {canAct && (c.status === 'human_active' || c.status === 'waiting_human') && (mine || me.lead || c.status === 'waiting_human') && (
-            <button class="b" disabled={busy} onClick={() => confirm('¿Cerrar la conversación? El visitante verá que terminó.') && act('close', {}, 'Conversación cerrada')}>Cerrar</button>
+            <button class="b" disabled={busy} onClick={() => (onCloseRequest && c.assignee_user_id ? onCloseRequest() : confirm('¿Cerrar la conversación? El visitante verá que terminó.') && act('close', {}, 'Conversación cerrada'))}>Cerrar</button>
           )}
           <button class="icon-x ib-contact-btn" onClick={onContact} aria-label="Datos del contacto"><Icon name="user" size={16} /></button>
         </div>
@@ -537,8 +570,21 @@ function TransferDialog({ api, boot, c, assignOnly, onClose, done }) {
   )
 }
 
-function ContactPanel({ d, boot, onClose }) {
+function ContactPanel({ d, boot, onClose, work }) {
   const c = d.conversation
+  const [tab, setTab] = useState(work ? 'work' : 'contact')
+  useEffect(() => {
+    const f = () => setTab('work')
+    window.addEventListener('zk:work-tab', f)
+    return () => window.removeEventListener('zk:work-tab', f)
+  }, [])
+  if (work && tab === 'work')
+    return (
+      <aside class="ib-contact card" aria-label="Gestión de la interacción">
+        <PanelTabs tab={tab} setTab={setTab} onClose={onClose} />
+        {work}
+      </aside>
+    )
   const facts = [
     ['Nombre', c.contact_name],
     ['Correo', c.contact_email],
@@ -550,10 +596,14 @@ function ContactPanel({ d, boot, onClose }) {
   ].filter(([, v]) => v)
   return (
     <aside class="ib-contact card" aria-label="Datos del contacto">
-      <div class="ib-contact-head">
-        <span class="lead-sec-t" style="margin:0">Contacto</span>
-        <button class="icon-x ib-contact-close" onClick={onClose} aria-label="Cerrar datos del contacto"><Icon name="x" size={14} /></button>
-      </div>
+      {work ? (
+        <PanelTabs tab={tab} setTab={setTab} onClose={onClose} />
+      ) : (
+        <div class="ib-contact-head">
+          <span class="lead-sec-t" style="margin:0">Contacto</span>
+          <button class="icon-x ib-contact-close" onClick={onClose} aria-label="Cerrar datos del contacto"><Icon name="x" size={14} /></button>
+        </div>
+      )}
       {c.escalation_reason && (
         <div class="ib-box">
           <span class="lead-sec-t">Motivo del traspaso</span>
@@ -599,6 +649,18 @@ function ContactPanel({ d, boot, onClose }) {
         </div>
       )}
     </aside>
+  )
+}
+
+function PanelTabs({ tab, setTab, onClose }) {
+  return (
+    <div class="ib-contact-head ib-panel-tabs">
+      <div class="seg seg-xs" role="tablist">
+        <button type="button" role="tab" aria-selected={tab === 'work'} class={'b' + (tab === 'work' ? ' on' : '')} onClick={() => setTab('work')}>Gestión</button>
+        <button type="button" role="tab" aria-selected={tab === 'contact'} class={'b' + (tab === 'contact' ? ' on' : '')} onClick={() => setTab('contact')}>Contacto</button>
+      </div>
+      <button class="icon-x ib-contact-close" onClick={onClose} aria-label="Cerrar panel"><Icon name="x" size={14} /></button>
+    </div>
   )
 }
 

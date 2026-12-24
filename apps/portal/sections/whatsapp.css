@@ -20,7 +20,7 @@
 .ib-tick.read { color: #53bdeb; }
 .ib-tick.failed { color: var(--danger, #ef4444); }
 .ib-tpl { display: flex; flex-direction: column; gap: 8px; }
-.ib-tpl select, .ib-tpl input { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: 13.5px var(--font); }
+.ib-tpl select, .ib-tpl input { width: 100%; padding: 8px 10px; font: 13.5px var(--font); }
 .ib-tpl-preview { font-size: 13px; white-space: pre-wrap; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
 .ib-media { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12.5px; }
 @media (max-width: 700px) { .wa-prov { grid-template-columns: 1fr; } }

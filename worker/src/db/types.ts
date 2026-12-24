@@ -32,13 +32,37 @@ export interface UserRow {
   tenant_id: string | null
   email: string
   name: string | null
-  role: 'superadmin' | 'owner' | 'editor' | 'supervisor' | 'agent'
+  role: 'superadmin' | 'owner' | 'editor' | 'supervisor' | 'agent' | 'backoffice'
   password_hash: string | null
   totp_secret_enc: string | null
   totp_enabled: number
   status: 'active' | 'invited' | 'disabled'
   created_at: number
   last_login_at: number | null
+  /** Contact Center al que pertenece; null = dueño o administrador del cliente (ve todos) */
+  cc_id?: string | null
+  /** Rol personalizado del Contact Center (permisos por encima del rol base) */
+  cc_role_id?: string | null
+  /** Correo confirmado al que llega la liga para recuperar la contraseña (administradores) */
+  recovery_email?: string | null
+}
+
+export interface ContactCenterRow {
+  id: string
+  tenant_id: string
+  /** Nombre único en la plataforma: dominio de sus usuarios (asesor1@nieves) */
+  name: string
+  /** Nombre visible opcional («Nieves · Soporte»); null = el nombre corto */
+  label: string | null
+  /** 1 = la IA contesta primero y pasa a un asesor cuando el cliente lo pide; 0 = directo a asesores */
+  ai: number
+  seats: number
+  seat_price_micro: number | null
+  concurrent: number | null
+  status: 'active' | 'disabled'
+  created_at: number
+  /** Ajustes de acceso y supervisión (MFA obligatorio, sesión única, alertas): ver lib/cc-perms.ts */
+  settings_json?: string | null
 }
 
 export interface SessionRow {
@@ -99,8 +123,12 @@ export interface AgentConfig {
    * Sin definir = asistente virtual con IA.
    */
   mode?: 'ai' | 'human'
+  /** Canal con IA de un Contact Center «con IA»: contesta aunque el cliente no tenga agentes virtuales */
+  cc_ai?: boolean
   /** Herramientas opcionales del asistente (sección Herramientas del portal) */
   tools?: ToolsConfig
+  /** Flujo publicado del Contact Center que atiende primero en este canal (menús, preguntas, condiciones) */
+  flow_id?: string | null
 }
 
 export type WebhookEvent = 'conversation.analyzed' | 'lead.detected' | 'handoff.requested'
@@ -184,6 +212,8 @@ export interface AgentRow {
   config_json: string
   created_at: number
   updated_at: number
+  /** Canal de un Contact Center; null = asistente del cliente (agentes virtuales) */
+  cc_id?: string | null
 }
 
 export interface WidgetTheme {
@@ -303,6 +333,12 @@ export interface ConversationRow {
   analyzed_at?: number | null
   analysis_attempts?: number
   lead_notified?: number
+  /** v13: campaña del Contact Center, tipificación y estado del flujo */
+  campaign_id?: string | null
+  disposition_code?: string | null
+  disposition_label?: string | null
+  disposed_at?: number | null
+  flow_json?: string | null
 }
 
 export type LeadStatus = 'hot' | 'warm' | 'cold' | 'none'

@@ -27,6 +27,8 @@ export function json(data: unknown, status = 200, extra: Record<string, string> 
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      // Hora del servidor: los relojes de la pantalla (llamada, postllamada) no dependen del reloj del equipo
+      'X-Now': String(Date.now()),
       ...SECURITY_HEADERS,
       ...extra,
     },
