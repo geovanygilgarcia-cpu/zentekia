@@ -20,7 +20,8 @@ function tabsOf(shown) {
   return tabs.filter((t) => t.items.length)
 }
 
-export function FormFields({ fields, values, set, disabled }) {
+/** hint(campo) = lo que va debajo de cada uno */
+export function FormFields({ fields, values, set, disabled, hint }) {
   const [tab, setTab] = useState(null)
   const tabs = tabsOf(visibleFields(fields, values))
   if (!tabs.length) return null
@@ -38,7 +39,7 @@ export function FormFields({ fields, values, set, disabled }) {
       <div class="cc-ff-grid">
         {at.items.map((f) => f.type === 'section'
           ? <h4 key={f.key} class="cc-ff-sec">{f.label}</h4>
-          : <div key={f.key} class={`cc-ff-${widthOf(f)}`}><Input f={f} fields={fields} v={values[f.key] ?? ''} on={(e) => set({ ...values, [f.key]: e.target.value })} disabled={disabled} /></div>)}
+          : <div key={f.key} class={`cc-ff-${widthOf(f)}`}><Input f={f} fields={fields} v={values[f.key] ?? ''} on={(e) => set({ ...values, [f.key]: e.target.value })} disabled={disabled} />{hint?.(f)}</div>)}
       </div>
     </div>
   )

@@ -25,8 +25,9 @@ import { DispositionPicker } from './Workspace.jsx'
 import { FormFields, emptyFields } from './FormFields.jsx'
 import { BrandMark } from './Marca.jsx'
 import { DraftNote, useDraft } from './draft.jsx'
+import { ScriptHint, ScriptPanel, scriptData } from './Guion.jsx'
 import { formValues } from '../../worker/src/lib/form-rules.ts'
-import { IvrData, can, phoneText } from './lib.jsx'
+import { IvrData, can, phoneText, resultLabel } from './lib.jsx'
 import { PersonPanel } from './Contactos.jsx'
 import { SoftphoneBar } from './Softphone.jsx'
 import { WhenFields, whenBody } from './Agenda.jsx'
@@ -355,12 +356,13 @@ function Manual({ agenda, api, me, s, draft, camp, mode, readOnly, reload }) {
 
 /** Contacto en curso: datos, botón de llamar (manual), formulario y tipificación */
 function ContactWork(p) {
-  return <Work key={p.s.contact.id} {...p} />
+  // since: si la misma persona vuelve a entrar es otra llamada, y empieza limpia
+  return <Work key={`${p.s.contact.id}:${p.s.contact.since}`} {...p} />
 }
 function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, after }) {
   const c = s.contact
   // Lo que lleva escrito se conserva al ir a otra sección y volver (draft) y al cerrar la pestaña (saver)
-  const [f, setF] = useState(() => (draft.current?.id === c.id ? draft.current : { id: c.id, form: {}, code: '', note: '', cb: '' }))
+  const [f, setF] = useState(() => (draft.current?.id === c.id && draft.current.since === c.since ? draft.current : { id: c.id, since: c.since, form: {}, code: '', note: '', cb: '' }))
   const { form, code, note, cb } = f
   const [lost, setLost] = useState(null) // no cargó el formulario: se reintenta solo
   const [busy, run] = useAction()
@@ -383,9 +385,9 @@ function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, a
         .then((known) => {
           if (!on) return
           setLost(null)
-          const d = saver.newest(known.draft)
+          const d = saver.newest(known.draft, c.since || 0)
           // Lo que alcanzó a escribir mientras cargaba manda sobre lo guardado
-          setF((x) => (draft.current = { id: c.id, known, restored: d?.at, form: { ...known.form, ...d?.form, ...x.form }, code: x.code || d?.code || '', note: x.note || d?.note || '', cb: x.cb || d?.cb || '', when: x.when || d?.when }))
+          setF((x) => (draft.current = { id: c.id, since: c.since, rename: x.rename, known, restored: d?.at, form: { ...known.form, ...d?.form, ...x.form }, code: x.code || d?.code || '', note: x.note || d?.note || '', cb: x.cb || d?.cb || '', when: x.when || d?.when }))
         })
         .catch((e) => {
           if (!on) return
@@ -399,21 +401,27 @@ function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, a
     }
   }, [])
   const fields = f.known?.fields
+  // Nombre del contacto: el que ya tiene o el que se va escribiendo en el formulario
+  const named = c.name && c.name !== 'Número privado' ? c.name : null
+  const typed = String((f.known?.name_key && form[f.known.name_key]) || '').trim()
+  const linked = fields?.some((x) => x.prop === 'name' && x.sync)
   const outcome = code ? s.campaign.dispositions.find((d) => d.code === code.split('/')[0])?.outcome : null
   const save = async (e) => {
     e.preventDefault()
-    const r = await run(() => api.post(`cc/dialer/contacts/${c.id}/result`, { code, form: formValues(fields, form), note: note || undefined, agenda: outcome === 'callback' && cb ? whenBody(f.when, cb, me) : undefined }), 'Resultado guardado')
+    const resume = await saver.hold()
+    const r = await run(() => api.post(`cc/dialer/contacts/${c.id}/result`, { code, rename: !named || Boolean(f.rename), form: formValues(fields, form), note: note || undefined, agenda: outcome === 'callback' && cb ? whenBody(f.when, cb, me) : undefined }), 'Resultado guardado')
     if (r) {
       draft.current = null
       saver.drop()
       reload()
       agenda.load()
       after?.(r)
-    }
+    } else resume()
   }
   const onLine = s.call?.live && s.call.contact_id === c.id
   const phone = phoneText(c.phone)
   const known = f.known
+  const say = scriptData({ name: named || typed || known?.name, me, campaign: s.campaign.name, phone, fields: fields || [], values: form })
   const mine = s.call?.contact_id === c.id
   const data = Object.entries(c.data)
   const aside = data.length > 0 || (mine && (s.call.ivr_data?.length > 0 || !s.call.live))
@@ -424,9 +432,12 @@ function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, a
         <div class="cc-form-head">
           <BrandMark src={known?.logo ? `${api.base}/${known.logo}` : null} name={s.campaign.name} size={52} wide />
           <div>
-            <div class="cc-dial-name">{c.name || known?.name || 'Sin nombre'}</div>
+            <div class="cc-dial-name">{named || typed || known?.name || c.name || 'Sin nombre'}</div>
+            {named && typed && typed !== named && !linked && !readOnly && (
+              <label class="check small cc-rename"><input type="checkbox" checked={Boolean(f.rename)} onChange={(e) => set({ rename: e.target.checked })} /> Cambiar el nombre del contacto a «{typed}»</label>
+            )}
             <div class="mono">{phone}{c.email ? ` · ${c.email}` : ''}</div>
-            <div class="small muted">{s.call?.direction === 'in' && s.call.contact_id === c.id ? `Llamada entrante${s.call.ivr_path ? ` · eligió ${s.call.ivr_path}` : ''}` : `Intento ${c.attempts} de ${s.campaign.dialer.retries}`}{c.last_code ? ` · último: ${c.last_code}` : ''}</div>
+            <div class="small muted">{s.call?.direction === 'in' && s.call.contact_id === c.id ? `Llamada entrante${s.call.ivr_path ? ` · eligió ${s.call.ivr_path}` : ''}` : `Intento ${c.attempts} de ${s.campaign.dialer.retries}`}{c.last_code ? ` · último: ${resultLabel(s.campaign.dispositions, c.last_code)}` : ''}</div>
           </div>
           <div class="cc-dial-actions">
             {onCall && c.phone && !onLine && <button type="button" class="b b-primary" disabled={callBusy || readOnly} onClick={onCall}><Icon name="phone" size={14} /> Llamar</button>}
@@ -441,11 +452,12 @@ function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, a
           </p>
         )}
         <DraftNote draft={saver} restored={f.restored} />
-        {fields ? <FormFields fields={fields} values={form} set={(v) => set({ form: v })} disabled={readOnly} /> : lost ? <p class="small cc-bad" role="status">No cargó el formulario ({lost}). Reintentando…</p> : <div class="loading">Cargando formulario…</div>}
+        {fields ? <FormFields fields={fields} values={form} set={(v) => set({ form: v })} disabled={readOnly} hint={(x) => <ScriptHint script={known.script} at="field" of={x.key} data={say} />} /> : lost ? <p class="small cc-bad" role="status">No cargó el formulario ({lost}). Reintentando…</p> : <div class="loading">Cargando formulario…</div>}
         {fields?.length === 0 && <p class="small muted">Esta campaña no tiene formulario.{can(me, 'campaigns.manage') && <> <a href={`#/campanas/${s.campaign.id}/formulario`}>Elegir uno</a></>}</p>}
         <div class="cc-close-out">
           <div>
             <DispositionPicker tree={s.campaign.dispositions} value={code} onChange={(v) => set({ code: v })} disabled={readOnly} />
+            <ScriptHint script={known?.script} at="result" of={code} data={say} />
             {outcome === 'callback' && <WhenFields me={me} team={agenda.team} tz={s.campaign.tz} at={cb} when={f.when} onChange={(at, when) => set({ cb: at, when })} hint="Sin fecha, vuelve a la lista después del tiempo entre intentos." />}
           </div>
           <Field label="Nota"><textarea rows="3" value={note} maxLength={2000} disabled={readOnly} onInput={(e) => set({ note: e.target.value })} /></Field>
@@ -453,6 +465,7 @@ function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, a
         <button class="b b-primary" style="margin-top:14px" disabled={busy || readOnly || !code || !fields}>Guardar resultado</button>
       </form>
       <div class="col-side">
+        {known?.script && <ScriptPanel script={known.script} data={say} />}
         {aside && (
           <div class="card">
             {mine && <IvrData title="Datos que dio en el IVR" items={s.call.ivr_data} />}

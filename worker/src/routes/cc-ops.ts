@@ -22,6 +22,7 @@
     GET|POST projects · PUT projects/:id  proyectos: agrupan campañas (Contact Center → Proyectos → Campañas)
     GET|POST campaigns · GET|PUT campaigns/:id · POST campaigns/:id/status   (project_id y form_id en POST y PUT)
     Formularios que comparten las campañas: ver routes/cc-forms.ts
+    PUT campaigns/:id/script              { script }  «Qué decir» del asesor (lib/script.ts)
     PUT campaigns/:id/logo · PUT projects/:id/logo   { logo }  data URL; null lo quita
     GET campaigns/:id/inbound-check       «¿Por qué no entra mi llamada?»: ver telephony/inbound-check.ts
     Contactos (directorio, ficha, historial, propiedades y carga de listas): ver routes/cc-people.ts
@@ -71,7 +72,6 @@ import {
   campaignConfigSchema,
   channelRoute,
   cleanForm,
-  contactFields,
   defaultCampaignConfig,
   scheduleProblem,
   findDisposition,
@@ -83,6 +83,8 @@ import {
   validateForm,
   type CampaignConfig,
 } from '../lib/cc-campaign'
+import { contactFields, fillNames } from '../lib/contact-fields'
+import { scriptSchema } from '../lib/script'
 import { buildLive, buildReport } from '../lib/cc-reports'
 import { ccTelRoutes, dialerLive, publicContact } from './cc-tel'
 import { ccIvrRoutes } from './cc-ivr'
@@ -234,10 +236,11 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return { agents, props, numbers }
   }
   /** Con qué se abre el formulario de una persona en una campaña, y lo que el asesor dejó escrito sin guardar */
-  const openForm = async (cfg: CampaignConfig, campaignId: string, personId: string | null, base: { phone: string | null; name: string | null; email: string | null }, ref: string) => {
+  // since = desde cuándo lo tiene en curso: un borrador anterior es de una llamada que ya se cerró
+  const openForm = async (cfg: CampaignConfig, campaignId: string, personId: string | null, base: { phone: string | null; name: string | null; email: string | null }, ref: string, since = 0) => {
     const [last, person, draft] = await Promise.all([ops.lastForm(campaignId, personId), personId ? new PeopleRepo(env.DB, tenant.id, cc.id).person(personId) : null, ops.draft(me.id, ref)])
     const who = { phone: person?.phone ?? base.phone, name: person?.name ?? base.name, email: person?.email ?? base.email, props: parseJson<Record<string, string>>(person?.props_json, {}) }
-    return { form: prefillForm(cfg, who, parseJson<Record<string, unknown>>(last?.form_json, {})), saved_at: last?.created_at ?? null, draft: draft ? { ...draft.data, at: draft.updated_at } : null }
+    return { form: prefillForm(cfg, who, parseJson<Record<string, unknown>>(last?.form_json, {})), saved_at: last?.created_at ?? null, name: who.name, draft: draft && draft.updated_at >= since ? { ...draft.data, at: draft.updated_at } : null }
   }
   /** Campos ligados con «actualizar»: lo que se guardó pasa a la ficha del contacto */
   const syncPerson = async (cfg: CampaignConfig, form: Record<string, string>, personId: string | null | undefined) => {
@@ -246,6 +249,12 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const [person, defs] = await Promise.all([people.person(personId), people.props()])
     const patch = person && personPatch(cfg, form, defs, person)
     if (patch) await people.update(personId, patch)
+  }
+  /** Formularios sin vínculo: el nombre y el correo se reconocen por su etiqueta */
+  const guessed = (cfg: CampaignConfig, form: Record<string, string>) => {
+    const keys = contactFields(cfg)
+    const get = (prop: 'name' | 'email', max: number) => (keys[prop] && !cfg.form.some((f) => f.prop === prop) && form[keys[prop]]?.trim().slice(0, max)) || null
+    return { name: get('name', 120), email: get('email', 200) }
   }
 
   if ((p = match('conversations/:id/work', sub)) && m === 'GET') {
@@ -259,7 +268,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const [disps, kase] = await Promise.all([ops.dispositionsOf(conv.id), ops.caseOfConversation(conv.id)])
     const personId = (conv as { person_id?: string | null }).person_id ?? null
     return json({
-      campaign: campRow && cfg ? { id: campRow.id, name: campRow.name, logo: (await logosOf(env.DB, cc)).campaign(campRow), dispositions: cfg.dispositions, form: cfg.form, require_disposition: cfg.require_disposition && cfg.dispositions.length > 0, wrap_sec: cfg.wrap_sec, mode: route?.mode ?? null } : null,
+      campaign: campRow && cfg ? { id: campRow.id, name: campRow.name, logo: (await logosOf(env.DB, cc)).campaign(campRow), dispositions: cfg.dispositions, form: cfg.form, script: cfg.script, require_disposition: cfg.require_disposition && cfg.dispositions.length > 0, wrap_sec: cfg.wrap_sec, mode: route?.mode ?? null } : null,
       dispositions: disps.map((d) => ({ id: d.id, code: d.code, label: d.label, outcome: d.outcome, form: parseJson(d.form_json, {}), note: d.note, user: d.user_name || d.user_email, created_at: d.created_at })),
       case: kase ? { id: kase.id, number: kase.number, status: kase.status, due_at: kase.due_at } : null,
       // Copiloto: modo copiloto de la campaña, o cualquier Contact Center con IA si lo pide la persona
@@ -287,7 +296,15 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (err) fail(400, 'form', err)
     const form = cleanForm(cfg, b.form)
     await ops.addDisposition({ cc_id: cc.id, campaign_id: campRow!.id, conversation_id: conv.id, contact_id: null, user_id: me.id, code: d!.code, label: d!.label, outcome: d!.outcome, form_json: JSON.stringify(form), form_version: campRow!.form_version, note: b.note || null })
-    await syncPerson(cfg, form, (conv as { person_id?: string | null }).person_id)
+    const personId = (conv as { person_id?: string | null }).person_id
+    await syncPerson(cfg, form, personId)
+    // El nombre que se capturó, si la persona todavía no tiene
+    const said = guessed(cfg, form).name
+    if (said) {
+      const people = new PeopleRepo(env.DB, tenant.id, cc.id)
+      if (personId && !(await people.person(personId))?.name) await people.update(personId, { name: said })
+      await env.DB.prepare("UPDATE conversations SET contact_name = ? WHERE tenant_id = ? AND id = ? AND COALESCE(contact_name, '') = ''").bind(said, tenant.id, conv.id).run()
+    }
     await ops.dropDraft(me.id, `conv:${conv.id}`)
     await new InboxRepo(env.DB, tenant.id).insert({ conversation_id: conv.id, role: 'system', sender: 'system', author_id: me.id, kind: 'event', content: `Resultado: ${d!.label}.` })
     await inboxEvent(env, tenant.id, 'conversation.updated', { conversation_id: conv.id })
@@ -447,6 +464,15 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return json({ ok: true })
   }
 
+  if ((p = match('campaigns/:id/script', sub)) && m === 'PUT') {
+    need('campaigns.manage')
+    const c = await campaignOr404(p.id!)
+    const b = await readJson(request, z.object({ script: scriptSchema }), 200_000)
+    await env.DB.prepare("UPDATE cc_campaigns SET config_json = json_set(config_json, '$.script', json(?)), updated_at = ? WHERE tenant_id = ? AND id = ?").bind(JSON.stringify(b.script), Date.now(), tenant.id, c.id).run()
+    await audit('cc.script_updated', { campaign_id: c.id, items: b.script.length })
+    return json({ ok: true })
+  }
+
   if ((p = match('projects/:id/logo', sub) ?? match('campaigns/:id/logo', sub)) && m === 'PUT') {
     need('campaigns.manage')
     const owner = sub.startsWith('projects/') ? await projectOr404(p.id!) : await campaignOr404(p.id!)
@@ -524,10 +550,12 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       const problem = await new NumbersRepo(env.DB, tenant.id, cc.id).setCampaignInbound(c.id, b.in_numbers)
       if (problem) fail(409, 'number', problem)
     }
-    // La copia del formulario se queda como estaba: applyForm la pone al día y guarda la versión si cambió
-    const config_json = b.config && JSON.stringify({ ...b.config, form: parseJson<{ form?: unknown[] }>(c.config_json, {}).form ?? [] })
+    // «Qué decir» se guarda aparte. La copia del formulario se queda como estaba: applyForm la pone al día y guarda la versión si cambió
+    const kept = parseJson<{ form?: unknown[]; script?: unknown[] }>(c.config_json, {})
+    const config_json = b.config && JSON.stringify({ ...b.config, form: kept.form ?? [], script: kept.script ?? [] })
     await ops.updateCampaign(cc.id, c.id, { name: b.name, config_json, project_id: b.project_id === undefined ? undefined : b.project_id || null, form_id: b.form_id === undefined ? undefined : b.form_id || null })
     if (newForm || c.form_id) await ops.applyForm(c.id, me.id)
+    if (newForm?.length) await fillNames(env.DB, [await campaignOr404(c.id)])
     if (b.config && c.status === 'active') await applyCampaign(env, tenant, repo, b.config)
     await audit('cc.campaign_updated', { campaign_id: c.id, in_numbers: b.in_numbers, form_id: b.form_id })
     return json({ ok: true })
@@ -618,9 +646,9 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (!contact || contact.assigned_user_id !== me.id || contact.status !== 'in_progress') fail(404, 'not_found', 'Ese contacto no lo tienes en curso.')
     const c = await campaignOr404(contact!.campaign_id)
     const cfg = campaignConfig(c)
-    const r = await openForm(cfg, contact!.campaign_id, contact!.person_id ?? null, contact!, `contact:${contact!.id}`)
+    const r = await openForm(cfg, contact!.campaign_id, contact!.person_id ?? null, contact!, `contact:${contact!.id}`, contact!.last_at ?? 0)
     const key = contactFields(cfg).name
-    return json({ ...r, fields: cfg.form, logo: (await logosOf(env.DB, cc)).campaign(c), name: contact!.name || (key && r.form[key]) || null })
+    return json({ ...r, fields: cfg.form, logo: (await logosOf(env.DB, cc)).campaign(c), name: r.name || contact!.name || (key && r.form[key]) || null, name_key: key, script: cfg.script })
   }
   // Borrador del formulario: se guarda solo mientras el asesor escribe (también por POST, al cerrar la pestaña)
   if (sub === 'form-draft' && (m === 'PUT' || m === 'POST')) {
@@ -641,7 +669,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (!contact || contact.assigned_user_id !== me.id || contact.status !== 'in_progress') fail(404, 'not_found', 'Ese contacto no lo tienes en curso.')
     const c = await campaignOr404(contact!.campaign_id)
     const cfg = campaignConfig(c)
-    const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.string(), z.unknown()).default({}), note: z.string().trim().max(2000).optional(), callback_at: z.number().int().optional(), agenda: z.object(agendaWhen).optional() }))
+    const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.string(), z.unknown()).default({}), note: z.string().trim().max(2000).optional(), callback_at: z.number().int().optional(), agenda: z.object(agendaWhen).optional(), rename: z.boolean().optional() }))
     const d = findDisposition(cfg, b.code)
     if (!d) fail(400, 'disposition', 'Elige un resultado de la lista.')
     if (d!.outcome === 'effective') {
@@ -655,10 +683,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     await ops.addDisposition({ cc_id: cc.id, campaign_id: c.id, conversation_id: null, contact_id: contact!.id, user_id: me.id, code: d!.code, label: d!.label, outcome: d!.outcome, form_json: JSON.stringify(form), form_version: c.form_version, call_id: await ops.callToDispose(contact!.id, me.id), note: b.note || null })
     await ops.dropDraft(me.id, `contact:${contact!.id}`)
     await syncPerson(cfg, form, contact!.person_id)
-    // Formularios sin vínculo: el nombre y el correo se reconocen por su etiqueta
-    const keys = contactFields(cfg)
-    const guess = (prop: 'name' | 'email') => (keys[prop] && !cfg.form.some((f) => f.prop === prop) && form[keys[prop]]?.slice(0, 200)) || null
-    await new PeopleRepo(env.DB, tenant.id, cc.id).identify(contact!, { name: guess('name'), email: guess('email') })
+    await new PeopleRepo(env.DB, tenant.id, cc.id).identify(contact!, guessed(cfg, form), b.rename)
     // Reintentos: no contacto vuelve a la lista después del tiempo mínimo; volver a llamar, a la hora acordada
     const agenda = new AgendaRepo(env.DB, tenant.id, cc.id)
     const attemptsLeft = contact!.attempts < cfg.dialer.retries

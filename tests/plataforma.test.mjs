@@ -2154,8 +2154,8 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
     } }
   }
   const k1 = await attend(ag1, 'CAk1', '+525533339999', '1', ventas)
-  const { fields: asked, logo, ...known } = k1.known
-  assert.deepEqual([asked.map((f) => f.key), logo], [fields.map((f) => f.key), null])
+  const { fields: asked, logo, script, name_key, ...known } = k1.known
+  assert.deepEqual([asked.map((f) => f.key), logo, script, name_key], [fields.map((f) => f.key), null, [], 'nombre'])
   assert.deepEqual(known, { form: { telefono: '+525533339999' }, name: null, saved_at: null, draft: null }, 'primera vez: solo el número')
   assert.equal((await ag2.get(`${pd}/v1/cc/dialer/contacts/${k1.contact.id}/form`)).status, 404, 'solo quien lo atiende')
   await k1.done({ nombre: 'Rosa Díaz', emial: 'rosa@correo.mx', telefono: '5511112222', plan: 'Pro' })
@@ -2742,6 +2742,71 @@ test('formularios v26: listas en cascada, pestañas y secciones (unidad)', async
   assert.deepEqual(m.buildCatalog(m.catalogRows(chain), 3).levels.map((l) => l.map), levels.map((l) => l.map))
   // Quitar una marca que otra lista usa se avisa
   assert.match(m.checkRules(cfg.form.map((x) => (x.key === 'marca' ? { ...x, options: ['Honda'] } : x))), /ya no es una opción/)
+})
+
+test('formularios v28: qué campo es el nombre del contacto y los datos de «Qué decir» (unidad)', async () => {
+  const m = await unit("export * from './worker/src/lib/contact-fields.ts'; export * from './worker/src/lib/script.ts'")
+  const name = (label, x = {}) => m.contactFields({ form: [{ key: 'k', label, type: 'text', ...x }] }).name
+  for (const l of ['Nombre cliente', 'Nombre del cliente', 'NOMBRE COMPLETO', 'Nombre(s)', 'Nombre y apellidos', 'Cliente', 'Nombre de quien llama', 'Nombre completo del paciente']) assert.equal(name(l), 'k', l)
+  for (const l of ['Nombre de la empresa', 'Nombre del aval', 'Nombre del producto', 'Tipo de cliente', 'Número de cliente']) assert.equal(name(l), null, l)
+  assert.equal(name('Nombre cliente', { auto: false }), null, 'quien arma el formulario puede decir que no')
+  assert.equal(name('Titular', { prop: 'name' }), 'k', 'o ligarlo')
+  assert.equal(m.contactFields({ form: [{ key: 'n', label: 'Numero telefonico', type: 'text' }] }).phone, 'n')
+  const say = m.fillScript('Hola {nombre}, soy {Asesor}. {Otra cosa} {campana}', { Nombre: '', Asesor: 'Laura', Campaña: 'Autos' })
+  assert.equal(say.map((p) => p.text).join(''), 'Hola nombre, soy Laura. {Otra cosa} Autos')
+  assert.deepEqual(say.filter((p) => p.missing).map((p) => p.data), ['nombre'])
+})
+
+test('contact center v28: el nombre capturado es el del contacto, cada llamada empieza limpia y «Qué decir» por campaña', async () => {
+  const { own, ag1, pd } = await ccTeam('nom', [['ag1', 'agent']])
+  const field = (key, label) => ({ key, label, type: 'text', required: false, options: [] })
+  const { id: camp, form_id, config } = await ccCampaign(own, 'Pedidos', { form: [field('quien', 'A nombre de'), field('pedido', 'Pedido')] })
+  const setForm = async (form) => assert.equal((await own.cc('PUT', `forms/${form_id}`, { name: 'Pedidos', form, version: (await own.cc('GET', `forms/${form_id}`)).json.version })).status, 200)
+  await own.cc('POST', `campaigns/${camp}/contacts`, { phone: '5511110090' })
+  const open = async () => {
+    sql(`UPDATE cc_contacts SET next_at = 0 WHERE campaign_id = '${camp}'`)
+    const k = (await ag1.cc('POST', 'dialer/next', { campaign_id: camp })).json.contact
+    return { k, f: (await ag1.cc('GET', `dialer/contacts/${k.id}/form`)).json }
+  }
+  const save = async (k, form, x = {}) => assert.equal((await ag1.cc('POST', `dialer/contacts/${k.id}/result`, { code: 'volver_a_llamar', form, ...x })).status, 200)
+  const person = async (k) => (await own.cc('GET', `people/${k.person_id}`)).json.name
+  const a = await open()
+  assert.equal(a.f.name, null)
+  await save(a.k, { quien: 'Geovany', pedido: '1' }, { rename: true })
+  assert.equal(await person(a.k), null, 'nadie dijo que ese campo es el nombre')
+  // Se corrige el formulario: lo que ya se había capturado también vale
+  await setForm([field('quien', 'Nombre cliente'), field('pedido', 'Pedido')])
+  assert.equal(await person(a.k), 'Geovany')
+
+  // Un borrador que quedó de la llamada anterior no vuelve en la siguiente; el de esta sí
+  const user = (await ag1.cc('GET', 'me')).json
+  assert.ok(user)
+  const b = await open()
+  assert.equal(b.k.name, 'Geovany')
+  assert.equal((await ag1.cc('PUT', 'form-draft', { ref: `contact:${b.k.id}`, data: { form: {}, code: 'contacto_efectivo/resuelto', note: 'vieja' } })).status, 200)
+  assert.equal((await ag1.cc('GET', `dialer/contacts/${b.k.id}/form`)).json.draft.note, 'vieja')
+  sql(`UPDATE cc_form_drafts SET updated_at = ${b.k.since} - 1 WHERE ref = 'contact:${b.k.id}'`)
+  assert.equal((await ag1.cc('GET', `dialer/contacts/${b.k.id}/form`)).json.draft, null)
+  // El nombre que ya tiene solo cambia si el asesor lo decide
+  await save(b.k, { quien: 'Otra persona' }, { rename: false })
+  assert.equal(await person(b.k), 'Geovany')
+  const c = await open()
+  await save(c.k, { quien: 'Geovany Gil' }, { rename: true })
+  assert.equal(await person(c.k), 'Geovany Gil')
+  assert.equal((await open()).k.name, 'Geovany Gil')
+
+  // Qué decir: de cada campaña; guardar la campaña no lo toca
+  const script = [{ at: 'step', title: 'Saludo', text: 'Hola {Nombre}', ref: null }, { at: 'field', title: '', text: 'Pregunta el tamaño', ref: 'pedido' }]
+  assert.equal((await ag1.cc('PUT', `campaigns/${camp}/script`, { script })).status, 403)
+  assert.equal((await own.cc('PUT', `campaigns/${camp}/script`, { script: [{ at: 'step', text: ' ' }] })).status, 400)
+  assert.equal((await own.cc('PUT', `campaigns/${camp}/script`, { script })).status, 200)
+  assert.equal((await own.cc('PUT', `campaigns/${camp}`, { config: { ...config, form: [], script: [] }, form_id })).status, 200)
+  assert.deepEqual((await own.cc('GET', `campaigns/${camp}`)).json.config.script, script)
+  const other = (await own.cc('POST', 'campaigns', { name: 'Otra', form_id })).json.id
+  assert.deepEqual((await own.cc('GET', `campaigns/${other}`)).json.config.script, [])
+  assert.deepEqual((await ag1.cc('GET', `dialer/contacts/${c.k.id}/form`)).json.script, script)
+  const stranger = await ccTeam('nomb', [['ag1', 'agent']])
+  assert.equal((await stranger.own.cc('PUT', `campaigns/${camp}/script`, { script })).status, 404)
 })
 
 test('contact center v26: un formulario para varias campañas, su logo y lo que ya se sabe de quien llama', async () => {
@@ -3359,6 +3424,23 @@ test('formularios v26: los que ya vivían dentro de cada campaña pasan al apart
     assert.deepEqual(all('SELECT id, form_id, config_json FROM cc_campaigns ORDER BY id'), [['a', 'f-a', `{"form":${form}}`], ['b', null, '{"form":[]}'], ['c', null, `{"form":${form}}`]])
     assert.deepEqual(all('SELECT id, tenant_id, cc_id, name, form_json, version FROM cc_forms'), [['f-a', 't', 'cc', 'Campaña a', form, 1]])
   }
+})
+
+test('contactos v28: los que no tenían nombre reciben el que ya se capturó; los demás no cambian', async () => {
+  const db = await memoryDb()
+  await (await liveModules()).ensureSchema(db)
+  const x = { tenant_id: 't', cc_id: 'cc' }
+  put(db, 'cc_campaigns', { ...x, id: 'c', name: 'C', status: 'active', config_json: JSON.stringify({ form: [{ key: 'nom', label: 'Nombre cliente', type: 'text' }] }) })
+  for (const [id, name] of [['p1', null], ['p2', 'Rosa'], ['p3', null]]) {
+    put(db, 'cc_people', { ...x, id, phone: `+52${id}`, name })
+    put(db, 'cc_contacts', { tenant_id: 't', id: `k${id}`, campaign_id: 'c', person_id: id, name })
+  }
+  const said = (id, person_id, nom, created_at) => put(db, 'cc_dispositions', { ...x, id, campaign_id: 'c', person_id, form_json: JSON.stringify({ nom }), created_at })
+  said('d1', 'p1', 'Geo', 1), said('d2', 'p1', 'Geovany', 2), said('d3', 'p1', ' ', 3), said('d4', 'p2', 'Otra', 1)
+  db.raw.prepare("UPDATE meta SET v = '27' WHERE k = 'schema'").run()
+  await (await liveModules()).ensureSchema(db)
+  const names = (t) => db.raw.prepare(`SELECT name FROM ${t} ORDER BY id`).all().map((r) => r.name)
+  assert.deepEqual([names('cc_people'), names('cc_contacts')], [['Geovany', 'Rosa', null], ['Geovany', 'Rosa', null]])
 })
 
 test('agenda con telefonía real: sin número de salida no sale, sigue pendiente y el contacto no queda abierto', async (t) => {

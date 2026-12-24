@@ -190,7 +190,7 @@ function ContactCenter({ me, logout, reloadMe }) {
       clearInterval(t)
     }
   }, [])
-  const cme = boot && ccMe ? { ...ccMe, user_id: boot.me.id, lead: boot.me.lead } : null
+  const cme = boot && ccMe ? { ...ccMe, user_id: boot.me.id, name: boot.me.name, email: boot.me.email, lead: boot.me.lead } : null
   useEffect(() => {
     if (boot?.chat.open) setKeepInbox(true)
   }, [boot])
@@ -300,7 +300,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   else if (s.id === 'contactos') view = <Contactos key={r.a || 'list'} api={api} me={cme} personId={r.a} readOnly={readOnly} agenda={agenda} callNow={callNow} />
   else if (s.id === 'supervision') view = <Supervision api={api} me={cme} sp={softphone} boot={boot} chat={inboxOn} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
-  else if (s.id === 'formularios') view = <Formularios key={`${boot.cc.id}${r.a || 'list'}`} api={api} id={r.a} campaignId={r.b} readOnly={readOnly} />
+  else if (s.id === 'formularios') view = <Formularios me={cme} key={`${boot.cc.id}${r.a || 'list'}`} api={api} id={r.a} campaignId={r.b} readOnly={readOnly} />
   else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />
   else if (s.id === 'ivr') view = <Ivr key={r.a || 'list'} api={api} ivrId={r.a} readOnly={readOnly} />
   else if (s.id === 'plantillas') view = <Plantillas api={api} readOnly={readOnly} />

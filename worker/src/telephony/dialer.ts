@@ -377,7 +377,8 @@ export class Dialer {
     if (ct.status === 'in_progress' && ct.assigned_user_id !== userId) throw new DialerError(409, 'taken', 'Otra persona está atendiendo a este contacto.')
     await this.checkCallable(campaign, cfg, ct)
     if (!o.agenda && ct.attempts >= cfg.dialer.retries) throw new DialerError(400, 'exhausted', `Este contacto ya agotó sus ${cfg.dialer.retries} intentos en la campaña.`)
-    const r = await this.q("UPDATE cc_contacts SET status = 'in_progress', assigned_user_id = ?, attempts = attempts + 1, last_at = ? WHERE tenant_id = ? AND id = ? AND (status <> 'in_progress' OR assigned_user_id = ?)", userId, Date.now(), this.tenantId, ct.id, userId).run()
+    // last_at = desde cuándo lo tiene en curso: marcarle otra vez no lo reinicia (lo que lleva escrito sigue siendo suyo)
+    const r = await this.q("UPDATE cc_contacts SET last_at = CASE WHEN status = 'in_progress' THEN last_at ELSE ?2 END, status = 'in_progress', assigned_user_id = ?1, attempts = attempts + 1 WHERE tenant_id = ?3 AND id = ?4 AND (status <> 'in_progress' OR assigned_user_id = ?1)", userId, Date.now(), this.tenantId, ct.id).run()
     if (!r.meta.changes) throw new DialerError(409, 'taken', 'Otra persona está atendiendo a este contacto.')
     return this.place(campaign, cfg, { ...ct, attempts: ct.attempts + 1 }, 'manual', userId, { from })
   }

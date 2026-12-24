@@ -159,9 +159,13 @@ Todo vive en `/cc/` y en la API `/v1/cc/…` (`worker/src/routes/cc-ops.ts`). Mi
   guardado se lee con las etiquetas de entonces) y borrador automático.
   Desde la v26 tienen su propia sección (`routes/cc-forms.ts`, tabla `cc_forms`): uno sirve para varias campañas y al
   guardarlo cambia en todas. Cada campaña guarda una copia en `config_json.form`, que mantiene `CcOpsRepo.syncForm`; no se
-  edita a mano. Pestañas, secciones, columnas y **listas en cascada** (Marca → Modelo → Año, escritas, pegadas de Excel o
-  por CSV: `lib/form-catalog.ts`). Uno en uso no se puede eliminar. Las respuestas son de cada campaña. Arriba sale el logo
+  edita a mano. Pestañas, secciones, columnas y **listas dependientes** (Marca → Modelo → Año, una columna por
+  lista; también de Excel o CSV: `lib/form-catalog.ts`). Uno en uso no se puede eliminar. Las respuestas son de cada campaña. Arriba sale el logo
   de la campaña, si no el del proyecto y si no el del Contact Center (`lib/cc-logos.ts`).
+- **Qué decir** (v28, `lib/script.ts`): guion, respuestas a objeciones y ayudas por campo o resultado que escribe el cliente,
+  por campaña. `{Nombre}`, `{Asesor}`, `{Campaña}`, `{Teléfono}` y los campos del formulario se llenan solos.
+- **Nombre del contacto** (v28, `lib/contact-fields.ts`): sale del campo ligado o del que se llama «Nombre del cliente» y
+  parecidos. Uno que ya existe solo cambia si el asesor lo marca.
 - **Números, remarcado y agendas** (v23): ver `TELEFONIA.md`.
 
 Pendiente (necesita decisiones de infraestructura): **telefonía** (troncal SIP, softphone WebRTC, grabación,
