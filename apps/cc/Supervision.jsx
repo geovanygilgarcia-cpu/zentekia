@@ -46,7 +46,7 @@ function Overdue({ items }) {
   )
 }
 
-function Live({ api, me, sp, readOnly }) {
+function Live({ api, me, sp, chat, readOnly }) {
   const [camp, setCamp] = useState('')
   const [proj, setProj] = useState('')
   const [d, setD] = useState(null)
