@@ -62,6 +62,12 @@ const OPEN = "status IN ('waiting_human','human_active')"
 export const convCcSql = (alias: string) =>
   `COALESCE((SELECT ag.cc_id FROM agents ag WHERE ag.tenant_id = ${alias}.tenant_id AND ag.id = ${alias}.agent_id), (SELECT x.id FROM contact_centers x WHERE x.tenant_id = ${alias}.tenant_id ORDER BY x.created_at LIMIT 1))`
 
+/** Campaña para filtrar la bandeja: su id y sus canales */
+export interface InboxCampaign {
+  id: string
+  channelIds: string[]
+}
+
 export class InboxRepo {
   /**
    * Contact Center que limita lo que se ve (v12). null = todo el cliente (dueño o administrador sin filtro).
@@ -107,7 +113,7 @@ export class InboxRepo {
    * Lista de la bandeja. `queues` limita a las colas del agente (null = sin cola, visible para todos).
    * Un agente ve: las suyas + las sin asignar de sus colas. Supervisores y admins ven todo.
    */
-  async list(o: { view: InboxView; userId: string; queues: string[] | null; queueId?: string; agentId?: string; limit: number }) {
+  async list(o: { view: InboxView; userId: string; queues: string[] | null; queueId?: string; agentId?: string; campaign?: InboxCampaign | null; limit: number }) {
     const where = ['c.tenant_id = ?', "(c.channel IS NULL OR c.channel <> 'voice')"]
     const vals: unknown[] = [this.tenantId]
     switch (o.view) {
@@ -145,6 +151,7 @@ export class InboxRepo {
       where.push('c.agent_id = ?')
       vals.push(o.agentId)
     }
+    if (o.campaign) this.ofCampaign(o.campaign, where, vals)
     const [ccw, ccv] = this.ccConv('c')
     where.push(ccw)
     vals.push(...ccv)
@@ -176,7 +183,14 @@ export class InboxRepo {
     return Boolean(await this.q(`SELECT 1 AS x FROM conversations c WHERE c.tenant_id = ? AND (c.channel IS NULL OR c.channel <> 'voice') AND ${ccw} LIMIT 1`, this.tenantId, ...ccv).first())
   }
 
-  async counts(userId: string, queues: string[] | null) {
+  /** De la campaña; las que todavía no la tienen anotada (las atiende la IA) cuentan por su canal */
+  private ofCampaign(c: InboxCampaign, where: string[], vals: unknown[]) {
+    const own = c.channelIds.length ? ` OR (c.campaign_id IS NULL AND c.agent_id IN (${c.channelIds.map(() => '?').join(',')}))` : ''
+    where.push(`(c.campaign_id = ?${own})`)
+    vals.push(c.id, ...c.channelIds)
+  }
+
+  async counts(userId: string, queues: string[] | null, campaign: InboxCampaign | null = null) {
     const where = ['c.tenant_id = ?']
     const vals: unknown[] = [this.tenantId]
     if (queues) {
@@ -184,6 +198,7 @@ export class InboxRepo {
       where.push(`(c.assignee_user_id = ? OR c.queue_id IS NULL OR ${qs})`)
       vals.push(userId, ...queues)
     }
+    if (campaign) this.ofCampaign(campaign, where, vals)
     const [ccw, ccv] = this.ccConv('c')
     where.push(ccw)
     vals.push(...ccv)

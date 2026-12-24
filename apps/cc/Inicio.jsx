@@ -84,7 +84,7 @@ export default function Inicio({ api, me, chat, brand, sees, readOnly }) {
           <div class="cc-guide-head"><div class="card-title" style="margin:0">Campañas activas</div>{manage && <a class="small" href="#/campanas">Ver todas</a>}</div>
           <div class="tbl-wrap">
             <table class="tbl">
-              <thead><tr><th>Campaña</th><th>Entra por</th><th>Llamadas de hoy</th><th>Asesores en el Marcador</th></tr></thead>
+              <thead><tr><th>Campaña</th><th>Entra por</th><th>Llamadas de hoy</th><th>Asesores conectados</th></tr></thead>
               <tbody>
                 {d.campaigns.items.map((c) => (
                   <tr key={c.id}>

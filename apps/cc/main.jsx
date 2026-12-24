@@ -4,7 +4,7 @@
   chat web y WhatsApp. Mismo inicio de sesión y misma API que el portal (cookie del cliente + /v1).
     #/inicio                 llamadas de hoy, alertas, guía de primeros pasos y campañas activas (dueño, administradores y supervisión)
     #/bandeja                (con el canal de chat encendido o chats abiertos) espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
-    #/marcador               listas de las campañas, contacto por contacto
+    #/mis-campanas[/<id>/<parte>]  las campañas del asesor: sus llamadas y sus chats (parte = llamadas | chats). Antes, #/marcador
     #/agenda                 llamadas agendadas: las propias y las de la cola
     #/llamadas               historial de llamadas y grabaciones (el asesor, las suyas)
     #/contactos[/<id>]       directorio, ficha e historial de cada persona
@@ -49,7 +49,7 @@ import { WorkPanel } from './Workspace.jsx'
 import ModoTV from './ModoTV.jsx'
 import Supervision from './Supervision.jsx'
 import Campanas from './Campanas.jsx'
-import Marcador from './Marcador.jsx'
+import MisCampanas, { campaignIcon, channelsText, myCampaigns, partsOf } from './MisCampanas.jsx'
 import Llamadas from './Llamadas.jsx'
 import Agenda, { AgendaDock, useAgenda } from './Agenda.jsx'
 import Numeros from './Numeros.jsx'
@@ -82,8 +82,9 @@ const HUBS = {
 /** Secciones: perm = permiso del Contact Center; roles = roles base (para las secciones de siempre) */
 const SECTIONS = [
   { id: 'inicio', label: 'Inicio', icon: 'home', anyPerm: ['supervision.view', 'campaigns.manage'], group: null },
+  // En el menú sale cada campaña por su nombre (ver MENU_CAMPAIGNS)
+  { id: 'mis-campanas', label: 'Mis campañas', icon: 'phone', perm: 'workspace', group: 'Mis campañas', needsMine: true },
   { id: 'bandeja', label: 'Bandeja', icon: 'inbox', perm: 'workspace', group: 'Atención', needsChat: true },
-  { id: 'marcador', label: 'Marcador', icon: 'phone', perm: 'workspace', group: 'Atención', needsCampaign: true },
   { id: 'agenda', label: 'Agenda', icon: 'calendar', perm: 'workspace', group: 'Atención', needsCampaign: true },
   { id: 'llamadas', label: 'Llamadas', own: 'Mis llamadas', icon: 'clock', anyPerm: ['recordings.listen', 'workspace'], group: 'Atención' },
   { id: 'contactos', label: 'Contactos', icon: 'user', perm: 'workspace', group: 'Atención' },
@@ -105,6 +106,9 @@ const SECTIONS = [
   { id: 'cuenta', label: 'Mi cuenta', menu: false, roles: ['owner', 'editor', 'supervisor', 'agent', 'backoffice'], group: null },
 ]
 
+/** Hasta aquí las campañas salen por su nombre en el menú; con más, una sola entrada a la lista */
+const MENU_CAMPAIGNS = 5
+
 /** Lo que se ve en el menú: las secciones de un mismo grupo de pestañas ocupan un solo lugar */
 function menuOf(sections) {
   const out = []
@@ -122,6 +126,8 @@ function menuOf(sections) {
 
 function parseHash() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent)
+  // Ligas guardadas de cuando la pantalla se llamaba Marcador
+  if (parts[0] === 'marcador') parts[0] = 'mis-campanas'
   return { section: parts[0] || '', a: parts[1] || null, b: parts[2] || null }
 }
 
@@ -186,23 +192,31 @@ function ContactCenter({ me, logout, reloadMe }) {
     if (boot?.chat.open) setKeepInbox(true)
   }, [boot])
   const inboxOn = Boolean(boot && (boot.chat.enabled || boot.chat.open || keepInbox))
-  const allowed = (s) => (!s.needsChat || inboxOn) && (s.anyPerm ? s.anyPerm.some((p) => can(cme, p)) : s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
+  const mine = myCampaigns(cme)
+  const allowed = (s) => (!s.needsChat || inboxOn) && (!s.needsMine || mine.length > 0) && (s.anyPerm ? s.anyPerm.some((p) => can(cme, p)) : s.perm ? can(cme, s.perm) : s.roles.includes(role)) && (!s.needsCampaign || cme.campaigns.some((c) => c.status === 'active'))
   const sections = cme ? SECTIONS.filter(allowed) : []
   const s = sections.find((x) => x.id === r.section) || sections[0]
-  // El marcador y el softphone viven aquí para que el asesor siga conectado (y en su llamada) al cambiar de sección
-  const softphone = useSoftphone(api, s?.id === 'marcador' || s?.id === 'supervision' || dialerOn || agendaSoon)
-  const dialer = useDialer({ api, campaigns: cme?.campaigns || [], enabled: can(cme, 'workspace'), visible: s?.id === 'marcador', storageKey: `zk_dialer_${root.dataset.slug}`, sp: softphone })
+  // Campaña abierta y su parte: la que diga la liga o, sin decirla, llamadas antes que chats
+  const camp = s?.id === 'mis-campanas' ? mine.find((c) => c.id === r.a) || (mine.length === 1 ? mine[0] : null) : null
+  const parts = camp && partsOf(camp, inboxOn)
+  const part = camp && (r.b === 'llamadas' || !parts.chats ? 'llamadas' : r.b === 'chats' || !parts.calls ? 'chats' : 'llamadas')
+  const onCalls = part === 'llamadas'
+  // La conexión a la campaña y el softphone viven aquí para que el asesor siga conectado (y en su llamada) al cambiar de sección
+  const softphone = useSoftphone(api, onCalls || s?.id === 'supervision' || dialerOn || agendaSoon)
+  const dialer = useDialer({ api, campaigns: mine, enabled: can(cme, 'workspace'), viewing: onCalls ? camp.id : null, storageKey: `zk_dialer_${root.dataset.slug}`, sp: softphone })
   useEffect(() => setDialerOn(Boolean(dialer.s?.joined)), [dialer.s?.joined])
   const agenda = useAgenda(api, can(cme, 'workspace') && cme.campaigns.some((c) => c.status === 'active'))
   // Una agenda que se marca sola necesita el softphone listo antes de la hora
   useEffect(() => setAgendaSoon(agenda.soon), [agenda.soon])
   const toDialer = async (campaignId) => {
+    // Primero la pantalla: si siguiera abierta la campaña anterior, volvería a elegirla
+    location.hash = `#/mis-campanas/${campaignId}/llamadas`
+    setR(parseHash())
     if (dialer.camp !== campaignId) await dialer.pick(campaignId)
-    location.hash = '#/marcador'
     dialer.load()
     agenda.load()
   }
-  /** Llama (remarcado o agenda) y lleva al asesor al Marcador con su contacto abierto */
+  /** Llama (remarcado o agenda) y lleva al asesor a la campaña con su contacto abierto */
   const callNow = async (b) => {
     const r = await api.post(b.agenda_id ? `cc/agenda/${b.agenda_id}/call` : 'cc/redial', b.agenda_id ? {} : b).catch((e) => (toast(e.message, true), null))
     if (!r) return (agenda.load(), false)
@@ -210,7 +224,7 @@ function ContactCenter({ me, logout, reloadMe }) {
     await toDialer(r.campaign_id || b.campaign_id)
     return true
   }
-  // Un solo WebSocket para toda la app: si dependiera de la bandeja, el asesor quedaría «Desconectado» al pasar al Marcador
+  // Un solo WebSocket para toda la app: si dependiera de la bandeja, el asesor quedaría «Desconectado» al pasar a otra sección
   const listener = useRef(null)
   const live = useInboxSocket(
     api,
@@ -269,12 +283,14 @@ function ContactCenter({ me, logout, reloadMe }) {
   const sees = (href) => sections.some((x) => x.id === href.replace(/^#\/?/, '').split('/')[0])
   // Dentro de un IVR, un flujo o un canal ya hay otras pestañas y su propio regreso
   const tabs = s.hub && !r.a ? sections.filter((x) => x.hub === s.hub) : []
+  const inbox = (campaign) => (
+    <Inbox key={campaign || 'all'} campaign={campaign} api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} agenda={agenda} d={d} reload={reload} readOnly={readOnly} />} />
+  )
   let view
   if (s.id === 'inicio') view = <Inicio key={boot.cc.id} api={api} me={cme} chat={inboxOn} brand={brand.name} sees={sees} readOnly={readOnly} />
   else if (s.id === 'marca') view = <Marca key={`${boot.cc.id}${boot.cc.logo_v}${brand.name}`} api={api} brand={brand} onSaved={loadBoot} readOnly={readOnly} />
-  else if (s.id === 'bandeja')
-    view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} agenda={agenda} d={d} reload={reload} readOnly={readOnly} />} />
-  else if (s.id === 'marcador') view = <Marcador api={api} me={cme} dialer={dialer} agenda={agenda} callNow={callNow} readOnly={readOnly} />
+  else if (s.id === 'bandeja') view = inbox()
+  else if (s.id === 'mis-campanas') view = <MisCampanas api={api} me={cme} list={mine} c={camp} part={part} chatOn={inboxOn} dialer={dialer} agenda={agenda} callNow={callNow} readOnly={readOnly} chats={part === 'chats' && inbox(camp.id)} />
   else if (s.id === 'agenda') view = <Agenda api={api} me={cme} agenda={agenda} callNow={callNow} readOnly={readOnly} />
   else if (s.id === 'numeros') view = <Numeros api={api} readOnly={readOnly} />
   else if (s.id === 'llamadas') view = <Llamadas api={api} me={cme} readOnly={readOnly} />
@@ -300,7 +316,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   return (
     <CcCtx.Provider value={cme}>
       {me.impersonating && <div class="banner">Estás viendo el Contact Center como soporte de Zentekia, en modo solo lectura.</div>}
-      <div class={'app cc-app' + (s.id === 'bandeja' ? ' cc-full' : '')}>
+      <div class={'app cc-app' + (s.id === 'bandeja' ? ' cc-full' : part === 'chats' ? ' cc-full cc-full-camp' : '')}>
         <aside class="side">
           <div class="cc-brand">
             <BrandMark src={brand.logo} name={brand.name} />
@@ -326,6 +342,17 @@ function ContactCenter({ me, logout, reloadMe }) {
             {menuOf(sections).map((x) => {
               const head = x.group && x.group !== lastGroup ? <div class="nv-group">{x.group}</div> : null
               lastGroup = x.group ?? lastGroup
+              if (x.id === 'mis-campanas' && mine.length <= MENU_CAMPAIGNS)
+                return [
+                  head,
+                  ...mine.map((c) => (
+                    <a key={c.id} class={'nv cc-nv-camp' + (camp?.id === c.id ? ' on' : '')} href={`#/mis-campanas/${c.id}`} title={c.name} aria-current={camp?.id === c.id ? 'page' : undefined}>
+                      <span class="nv-ic" aria-hidden="true"><Icon name={campaignIcon(c, inboxOn)} /></span>
+                      <span class="cc-nv-txt"><span>{c.name}</span><small>{channelsText(c, inboxOn)}</small></span>
+                      {dialer.engaged && dialer.camp === c.id && <span class="cc-nv-on" role="img" aria-label="Estás en esta campaña" title="Estás en esta campaña" />}
+                    </a>
+                  )),
+                ]
               return [
                 head,
                 <a key={x.id} class={'nv' + (x.on.includes(s.id) ? ' on' : '')} href={`#/${x.id}`} aria-current={x.on.includes(s.id) ? 'page' : undefined}>
@@ -356,10 +383,10 @@ function ContactCenter({ me, logout, reloadMe }) {
           {s.id === 'bandeja' && (
             <div class="cc-top">
               <h1 class="cc-title">Espacio del agente</h1>
-              <span class="small muted">{boot.me.name || boot.me.email} · {roleLabel}{cme.campaigns.filter((c) => c.status === 'active').length ? ` · Campañas: ${cme.campaigns.filter((c) => c.status === 'active').map((c) => c.name).join(', ')}` : ''}</span>
+              <span class="small muted">{boot.me.name || boot.me.email} · {roleLabel}{mine.length ? ` · Campañas: ${mine.map((c) => c.name).join(', ')}` : ''}</span>
             </div>
           )}
-          {s.id !== 'marcador' && <DialerDock dialer={dialer} me={cme} go={go} readOnly={readOnly} />}
+          {!dialer.visible && <DialerDock dialer={dialer} me={cme} go={go} readOnly={readOnly} />}
           {s.id !== 'agenda' && !readOnly && <AgendaDock agenda={agenda} busy={Boolean(dialer.s?.call?.live || dialer.s?.contact)} callNow={callNow} go={go} />}
           {tabs.length > 1 && (
             <nav class="tabs cc-hub" aria-label={HUBS[s.hub].label}>

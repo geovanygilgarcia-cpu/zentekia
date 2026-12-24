@@ -187,7 +187,7 @@ export default function Canales({ api, me, readOnly, go, channelId, tab, cc, onC
   const admin = ['owner', 'editor'].includes(me.user.role) && !readOnly
   return (
     <>
-      <PageHead title="Canales" sub="Por dónde te escriben y te llaman tus clientes. Los chats y WhatsApp llegan a la Bandeja; las llamadas, al Marcador." />
+      <PageHead title="Canales" sub="Por dónde te escriben y te llaman tus clientes. Cada asesor los atiende desde su campaña, en «Mis campañas»." />
       <div class="cols">
         <div class="col-main">
           {data.chat && <ChatSwitch api={api} chat={data.chat} canEdit={admin} onDone={() => { reload(); onChat?.() }} />}

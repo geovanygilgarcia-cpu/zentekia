@@ -150,13 +150,14 @@ export function Presence({ api, boot, reload, readOnly }) {
  * renderWork(detail, reload, close) = panel de gestión del Contact Center (formulario, tipificación, copiloto):
  * se muestra como pestaña «Gestión» junto a «Contacto».
  * hub = { live, listen(fn) }: WebSocket que ya tiene abierto la app (Contact Center). Sin él, la bandeja abre el suyo.
+ * campaign = solo los chats de esa campaña.
  */
-export function Inbox({ api, boot, reloadBoot, readOnly, renderWork, hub }) {
+export function Inbox({ api, boot, reloadBoot, readOnly, renderWork, hub, campaign }) {
   const lead = boot.me.lead
   const [view, setView] = useState(() => (lead ? 'waiting' : 'mine'))
   const [queue, setQueue] = useState('')
   const [list, setList] = useState(null)
-  const [counts, setCounts] = useState(boot.counts)
+  const [counts, setCounts] = useState(campaign ? {} : boot.counts)
   const [sel, setSel] = useState(null)
   const [detail, setDetail] = useState(null)
   const [showContact, setShowContact] = useState(false)
@@ -165,7 +166,7 @@ export function Inbox({ api, boot, reloadBoot, readOnly, renderWork, hub }) {
   const refreshT = useRef(null)
 
   const loadList = () =>
-    api.get(`inbox/conversations?view=${view}${queue ? `&queue=${encodeURIComponent(queue)}` : ''}`).then((r) => {
+    api.get(`inbox/conversations?view=${view}${queue ? `&queue=${encodeURIComponent(queue)}` : ''}${campaign ? `&campaign=${encodeURIComponent(campaign)}` : ''}`).then((r) => {
       setList(r.items)
       setCounts(r.counts)
     }).catch(() => {})

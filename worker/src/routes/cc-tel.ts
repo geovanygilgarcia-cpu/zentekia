@@ -165,7 +165,7 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
     if (b.running) {
       if (c.status !== 'active') fail(400, 'inactive', 'Activa la campaña antes de arrancar el marcador.')
       if (cfg.dialer.mode === 'inbound') fail(400, 'mode', 'Esta campaña es solo de entrantes: no marca.')
-      if (cfg.dialer.mode === 'preview') fail(400, 'mode', 'En vista previa no hay marcador automático: los asesores llaman desde «Marcador».')
+      if (cfg.dialer.mode === 'preview') fail(400, 'mode', 'En vista previa no hay marcador automático: los asesores llaman desde la campaña en su menú.')
       if (cfg.dialer.mode === 'auto' && !cfg.dialer.auto_message) fail(400, 'auto_message', 'El modo automático necesita el mensaje que escucha quien contesta.')
     }
     await env.DB.prepare('UPDATE cc_campaigns SET dialer_running = ? WHERE tenant_id = ? AND id = ?').bind(b.running ? 1 : 0, tenant.id, c.id).run()

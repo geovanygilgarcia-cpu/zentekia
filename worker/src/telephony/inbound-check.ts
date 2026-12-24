@@ -190,7 +190,7 @@ export async function inboundCheck(d: Dialer, campaign: CampaignRow, o: { pauses
     return ivrOwnsNothing(c) ? free : inv.filter((n) => n.can_in && n.dest_type === 'ivr' && n.dest_id === r.id)
   }
 
-  /** Asesores conectados al Marcador en esta campaña, y por qué no están libres */
+  /** Asesores conectados a esta campaña, y por qué no están libres */
   async function agentsCheck(): Promise<Check> {
     const marks = LIVE_STATUSES.map(() => '?').join(',')
     const [freeIds, rows] = await Promise.all([
@@ -210,11 +210,11 @@ export async function inboundCheck(d: Dialer, campaign: CampaignRow, o: { pauses
         .then((r) => r.results),
     ])
     const here = rows.filter((r) => r.campaign_id === campaign.id)
-    const fix = { label: 'Ir al Marcador', href: '#/marcador' }
+    const fix = { label: 'Abrir la campaña como asesor', href: `#/mis-campanas/${campaign.id}/llamadas` }
     if (freeIds.length) return { key: 'agents', state: 'ok', title: freeIds.length === 1 ? 'Hay 1 asesor libre' : `Hay ${freeIds.length} asesores libres`, detail: names(here.filter((r) => freeIds.includes(r.user_id)).map((r) => r.name)) }
     if (!here.length) {
       const away = rows.map((r) => `${r.name} está en «${r.campaign}»`)
-      return { key: 'agents', state: 'bad', title: 'Nadie está conectado al Marcador en esta campaña', detail: `La llamada se queda en la cola hasta que se acaba la espera. El asesor debe abrir Marcador, elegir esta campaña, pulsar «Conectarme al marcador» y ponerse «Disponible».${away.length ? ` Conectados en otra campaña: ${names(away)}.` : ''}`, fix }
+      return { key: 'agents', state: 'bad', title: 'Nadie está conectado a esta campaña', detail: `La llamada se queda en la cola hasta que se acaba la espera. El asesor debe abrir la campaña en su menú, pulsar «Conectarme a la campaña» y ponerse «Disponible».${away.length ? ` Conectados en otra campaña: ${names(away)}.` : ''}`, fix }
     }
     const why = here.map((r) => {
       const s = stateOf(r.status ? { status: r.status, aux: r.aux } : null)

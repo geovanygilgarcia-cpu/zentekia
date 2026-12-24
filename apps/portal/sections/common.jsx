@@ -28,7 +28,7 @@ const EYEBROW = {
   Backoffice: 'Contact Center · Casos',
   Calidad: 'Contact Center · Evaluación',
   'Roles y acceso': 'Contact Center · Permisos',
-  Marcador: 'Contact Center · Saliente',
+  'Mis campañas': 'Contact Center · Atención',
   'Historial de llamadas': 'Contact Center · Llamadas',
   'Mis llamadas': 'Contact Center · Llamadas',
   Contactos: 'Contact Center · Personas',

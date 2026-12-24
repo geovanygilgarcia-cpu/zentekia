@@ -1,12 +1,17 @@
 /*
-  Marcador (asesor).
-    Automático (predictivo, progresivo con marcación automática): el asesor se conecta al marcador de la campaña
-      y espera; el sistema marca, descarta buzones y no contesta, y le pasa la llamada al contestar una persona.
-      Al colgar llena el formulario y tipifica; después de la postllamada recibe la siguiente.
-    Manual (vista previa o progresivo manual): pide el siguiente contacto, lo revisa y llama con un clic desde el
-      softphone (o desde su teléfono), llena el formulario y tipifica. Los reintentos se programan solos.
-  Entrantes: si un IVR manda llamadas a la campaña, el asesor se conecta y las recibe (también en campañas manuales
-    o de «solo entrantes»).
+  Mis campañas (asesor): cada campaña con lo que usa, y nada más.
+    #/mis-campanas              tarjetas de sus campañas (con una sola, se abre directo)
+    #/mis-campanas/<id>         llamadas o chats; si tiene las dos, con pestañas (/llamadas y /chats)
+  Llamadas:
+    Solo entrada (número directo o IVR): se conecta y espera.
+    Salida automática (predictivo, progresivo con marcación automática): el sistema marca, descarta buzones y no
+      contesta, y le pasa la llamada al contestar una persona. Al colgar llena el formulario y tipifica; después de la
+      postllamada recibe la siguiente.
+    Salida manual (vista previa o progresivo manual): pide el siguiente contacto, lo revisa y llama con un clic desde
+      el softphone (o desde su teléfono), llena el formulario y tipifica. Los reintentos se programan solos.
+    Entrada y salida: las dos cosas; también en campañas manuales se conecta para recibir.
+  Chats: la bandeja, solo con los de la campaña.
+  Qué usa cada campaña lo dice el servidor (worker/src/lib/cc-my-campaigns.ts).
   La conexión, la llamada y el borrador viven en dialer.jsx: siguen vivos al cambiar de sección.
   Sin Twilio todo funciona con la telefonía simulada (el resultado depende del último dígito del número).
 */
@@ -26,30 +31,102 @@ import { SoftphoneBar } from './Softphone.jsx'
 import { WhenFields, whenBody } from './Agenda.jsx'
 import { ContactCalls } from './Llamadas.jsx'
 
-const MODE_LABEL = { preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático', inbound: 'Solo entrantes' }
+const MODE_LABEL = { preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático' }
 
-export default function Marcador({ api, me, dialer, agenda, callNow, readOnly }) {
-  const { active, camp, pick, s } = dialer
-  if (!active.length)
-    return (
-      <>
-        <PageHead title="Marcador" sub="Listas de contactos de las campañas activas." />
-        <div class="card"><p class="muted">No hay campañas activas con marcador. Pide a tu supervisor que active una e importe su lista.</p></div>
-      </>
-    )
-  const mode = active.find((c) => c.id === camp)?.dialer || 'progressive'
+/** Campañas activas que esta persona puede atender */
+export const myCampaigns = (me) => (me?.campaigns || []).filter((c) => c.status === 'active' && c.access && c.use)
+
+/** Qué partes tiene la campaña. chatOn = el Contact Center tiene el chat encendido (o chats abiertos) */
+export function partsOf(c, chatOn) {
+  const chats = chatOn && (c.use.whatsapp || c.use.web)
+  return { chats, calls: c.use.in || c.use.out || !chats }
+}
+
+/** Canales en palabras cortas: «IVR · Salida · WhatsApp» */
+export function channelsText(c, chatOn) {
+  const u = c.use
+  const { chats } = partsOf(c, chatOn)
+  return [u.ivrs.length > 0 && 'IVR', u.in && !u.ivrs.length && 'Entrada', u.out && 'Salida', chats && u.whatsapp && 'WhatsApp', chats && u.web && 'Chat web'].filter(Boolean).join(' · ') || 'Llamadas'
+}
+export function campaignIcon(c, chatOn) {
+  const { calls } = partsOf(c, chatOn)
+  return calls ? 'phone' : c.use.whatsapp ? 'whatsapp' : 'chat'
+}
+
+function Channels({ c, chatOn }) {
+  const u = c.use
+  const { chats } = partsOf(c, chatOn)
+  return (
+    <div class="cc-mine-chs">
+      {u.ivrs.map((i) => <span key={i.name} class="cc-mine-ch"><Icon name="phone" size={13} /> {/^ivr\b/i.test(i.name) ? i.name : `IVR ${i.name}`}{i.status !== 'active' && ' (en pausa)'}</span>)}
+      {u.numbers.map((n) => <span key={n} class="cc-mine-ch"><Icon name="phone" size={13} /> Entrada {n}</span>)}
+      {u.in && !u.ivrs.length && !u.numbers.length && <span class="cc-mine-ch"><Icon name="phone" size={13} /> Entrada, sin número asignado</span>}
+      {u.out && <span class="cc-mine-ch"><Icon name="arrow" size={13} /> Salida · {MODE_LABEL[c.dialer] || c.dialer}</span>}
+      {chats && u.whatsapp && <span class="cc-mine-ch"><Icon name="whatsapp" size={13} /> WhatsApp</span>}
+      {chats && u.web && <span class="cc-mine-ch"><Icon name="chat" size={13} /> Chat web</span>}
+    </div>
+  )
+}
+
+/** c = campaña abierta (null = tarjetas) · part = 'llamadas' | 'chats' · chats = bandeja de la campaña */
+export default function MisCampanas({ api, me, list, c, part, chatOn, dialer, agenda, callNow, readOnly, chats }) {
+  if (!c) return <Cards list={list} chatOn={chatOn} dialer={dialer} />
+  const has = partsOf(c, chatOn)
+  const tabs = has.chats && (has.calls || part === 'llamadas')
+  return (
+    <div class="cc-mine">
+      <div class="cc-mine-head">
+        <div>
+          {list.length > 1 && <a class="small cc-mine-back" href="#/mis-campanas"><Icon name="back" size={13} /> Mis campañas</a>}
+          <h1 class="cc-title">{c.name}</h1>
+          <Channels c={c} chatOn={chatOn} />
+        </div>
+        {part === 'llamadas' && dialer.visible && !readOnly && <DialNumber camp={c.id} agenda={agenda} dialer={dialer} callNow={callNow} />}
+      </div>
+      {tabs && (
+        <nav class="tabs" aria-label="Canales de la campaña">
+          {[['llamadas', 'Llamadas'], ['chats', 'Chats']].map(([k, t]) => <a key={k} class={'cc-tab' + (part === k ? ' on' : '')} href={`#/mis-campanas/${c.id}/${k}`} aria-current={part === k ? 'page' : undefined}>{t}</a>)}
+        </nav>
+      )}
+      {part === 'chats' ? chats : dialer.visible ? <Session key={c.id} agenda={agenda} api={api} me={me} c={c} dialer={dialer} readOnly={readOnly} /> : dialer.engaged ? <Elsewhere c={c} dialer={dialer} readOnly={readOnly} /> : <div class="loading">Cargando…</div>}
+    </div>
+  )
+}
+
+function Cards({ list, chatOn, dialer }) {
   return (
     <>
-      <PageHead title="Marcador" sub="El sistema marca y te pasa las llamadas que contesta una persona, o trabajas la lista contacto por contacto." />
-      <div class="cc-toolbar">
-        <label class="cc-inline">
-          Campaña
-          <select value={camp} disabled={s?.call?.live} title={s?.call?.live ? 'Termina la llamada para cambiar de campaña' : undefined} onChange={(e) => pick(e.target.value)}>{active.map((x) => <option key={x.id} value={x.id}>{x.name} · {MODE_LABEL[x.dialer] || x.dialer}</option>)}</select>
-        </label>
-        {!readOnly && <DialNumber api={api} camp={camp} agenda={agenda} dialer={dialer} callNow={callNow} />}
+      <PageHead title="Mis campañas" sub="Abre una para atender sus llamadas o sus chats." />
+      <div class="cc-channels">
+        {list.map((c) => {
+          const on = dialer.engaged && dialer.camp === c.id
+          return (
+            <a key={c.id} class="card cc-channel" href={`#/mis-campanas/${c.id}`}>
+              <div class="cc-channel-top"><b>{c.name}</b>{c.description && <span class="small muted">{c.description}</span>}</div>
+              <Channels c={c} chatOn={chatOn} />
+              {on && <span class="cc-pill st-ok">{dialer.s.call?.live ? 'En llamada' : dialer.s.joined ? 'Conectado' : 'Falta un resultado'}</span>}
+            </a>
+          )
+        })}
       </div>
-      <Session key={camp} agenda={agenda} api={api} me={me} camp={camp} mode={mode} dialer={dialer} readOnly={readOnly} />
     </>
+  )
+}
+
+/** Abrió otra campaña mientras sigue en la suya: las llamadas llegan de una campaña a la vez */
+function Elsewhere({ c, dialer, readOnly }) {
+  const { s, busy } = dialer
+  const held = s.call?.live ? 'Termina la llamada para cambiarte.' : s.contact ? 'Guarda el resultado que tienes pendiente para cambiarte.' : null
+  return (
+    <div class="card cc-dial-empty">
+      <Icon name="phone" size={26} />
+      <p>Estás en «{s.campaign.name}». Las llamadas te llegan de una campaña a la vez.</p>
+      {held && <p class="small muted">{held}</p>}
+      <div class="cc-page-acts">
+        <a class={'b ' + (held ? 'b-primary' : 'b-outline')} href={`#/mis-campanas/${dialer.camp}/llamadas`}>Volver a «{s.campaign.name}»</a>
+        {!held && !readOnly && <button type="button" class="b b-primary" disabled={busy} onClick={() => dialer.switchTo(c.id)}>Cambiarme a «{c.name}»</button>}
+      </div>
+    </div>
   )
 }
 
@@ -73,7 +150,11 @@ function DialNumber({ camp, agenda, dialer, callNow }) {
   )
 }
 
-function Session({ agenda, api, me, camp, mode, dialer, readOnly }) {
+function Session({ agenda, api, me, c, dialer, readOnly }) {
+  const camp = c.id
+  // Sin nada que marcar, solo se muestra la espera de llamadas
+  const inOnly = !c.use.out
+  const mode = inOnly ? 'inbound' : c.dialer
   // predictivo y automático solo marcan solos; progresivo puede ser automático o manual; vista previa es manual
   const { s, load, hangup, busy, run, sp, draft, tab, setTab } = dialer
   const auto = mode === 'progressive' ? (tab ? tab === 'auto' : Boolean(s?.joined)) : mode !== 'preview'
@@ -82,7 +163,7 @@ function Session({ agenda, api, me, camp, mode, dialer, readOnly }) {
     dialer.join(on)
   }
   const running = async (on) => {
-    if (await run(() => api.post(`cc/campaigns/${camp}/dialer`, { running: on }), on ? 'Marcador en marcha' : 'Marcador en pausa')) load()
+    if (await run(() => api.post(`cc/campaigns/${camp}/dialer`, { running: on }), on ? 'Marcación en marcha' : 'Marcación en pausa')) load()
   }
   if (!s) return <div class="loading">Cargando…</div>
   const manager = can(me, 'dialer.manage') && !readOnly
@@ -102,7 +183,7 @@ function Session({ agenda, api, me, camp, mode, dialer, readOnly }) {
           {s.contact && <ContactWork agenda={agenda} api={api} me={me} s={s} draft={draft} reload={load} readOnly={readOnly} />}
         </>
       ) : auto ? (
-        <AutoAgent agenda={agenda} api={api} me={me} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} draft={draft} />
+        <AutoAgent inOnly={inOnly} agenda={agenda} api={api} me={me} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} draft={draft} />
       ) : (
         <>
           {s.inbound && <InboundJoin api={api} me={me} s={s} join={join} busy={busy} readOnly={readOnly} reload={load} />}
@@ -115,7 +196,7 @@ function Session({ agenda, api, me, camp, mode, dialer, readOnly }) {
 
 /** Por qué no te llega una llamada ahora, desde tu lugar (null = nada que explicar) */
 function myReason(s) {
-  if (!s.joined) return 'No estás conectado al marcador.'
+  if (!s.joined) return 'No estás conectado a la campaña.'
   if (s.call?.live) return 'Estás en llamada.'
   if (s.contact) return 'Falta guardar el resultado de la llamada anterior.'
   if (s.state === 'wrap') return 'Estás en postllamada.'
@@ -152,7 +233,7 @@ function InboundInfo({ i }) {
   )
 }
 
-/** Conectado al marcador pero sin «Disponible»: no le llega nada, y hay que decírselo */
+/** Conectado a la campaña pero sin «Disponible»: no le llega nada, y hay que decírselo */
 function NotAvailable({ api, me, s, reload, readOnly }) {
   const [busy, run] = useAction()
   if (!s.joined || s.call?.live || s.state === 'available' || s.state === 'wrap') return null
@@ -189,9 +270,9 @@ function InboundJoin({ api, me, s, join, busy, readOnly, reload }) {
 function RunControl({ s, manager, running, busy }) {
   return (
     <div class="cc-run">
-      <span class={'cc-pill ' + (s.running ? 'st-ok' : 'st-off')}>{s.running ? 'Marcador en marcha' : 'Marcador en pausa'}</span>
-      {manager && <button class={'b b-sm ' + (s.running ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => running(!s.running)}>{s.running ? 'Pausar marcador' : 'Arrancar marcador'}</button>}
-      {!manager && !s.running && <span class="small muted">Tu supervisor lo arranca.</span>}
+      <span class={'cc-pill ' + (s.running ? 'st-ok' : 'st-off')}>{s.running ? 'Marcación en marcha' : 'Marcación en pausa'}</span>
+      {manager && <button class={'b b-sm ' + (s.running ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => running(!s.running)}>{s.running ? 'Pausar marcación' : 'Arrancar marcación'}</button>}
+      {!manager && !s.running && <span class="small muted">Tu supervisor la arranca.</span>}
     </div>
   )
 }
@@ -207,18 +288,17 @@ function AutoCampaign({ s, manager, running, busy }) {
   )
 }
 
-function AutoAgent({ agenda, api, me, s, join, running, manager, busy, readOnly, reload, draft }) {
+function AutoAgent({ inOnly, agenda, api, me, s, join, running, manager, busy, readOnly, reload, draft }) {
   const c = s.contact
-  const inOnly = s.campaign.dialer.mode === 'inbound'
   return (
     <>
       <div class="card" style="margin-top:12px">
         <div class="cc-dial-head">
           <div>
-            <div class="card-title" style="margin:0">{s.joined ? (s.call?.live ? 'En llamada' : c ? 'Guarda el resultado para recibir la siguiente' : 'Esperando llamada…') : 'No estás conectado al marcador'}</div>
+            <div class="card-title" style="margin:0">{s.joined ? (s.call?.live ? 'En llamada' : c ? 'Guarda el resultado para recibir la siguiente' : 'Esperando llamada…') : 'No estás conectado a la campaña'}</div>
             <p class="small muted" style="margin:4px 0 0">{inOnly ? 'Te llegan las llamadas de quienes marcan al número de esta campaña o la eligen en el IVR. Tu estado debe ser «Disponible».' : 'El sistema marca, descarta buzones y no contesta, y te pasa la llamada cuando contesta una persona.'}</p>
           </div>
-          {!readOnly && <button class={'b ' + (s.joined ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => join(!s.joined)}>{s.joined ? 'Salir del marcador' : 'Conectarme al marcador'}</button>}
+          {!readOnly && <button class={'b ' + (s.joined ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => join(!s.joined)}>{s.joined ? 'Salir de la campaña' : 'Conectarme a la campaña'}</button>}
         </div>
         {!inOnly && (
           <>
@@ -233,7 +313,7 @@ function AutoAgent({ agenda, api, me, s, join, running, manager, busy, readOnly,
             {s.inbound?.waiting ? `${s.inbound.waiting === 1 ? 'Hay 1 llamada' : `Hay ${s.inbound.waiting} llamadas`} en espera. ` : ''}Elige y guarda el resultado para recibir la siguiente llamada.
           </div>
         )}
-        {!inOnly && s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">El marcador está en pausa: {s.inbound ? 'solo llegarán entrantes' : 'no llegarán llamadas'} hasta que lo arranquen.</div>}
+        {!inOnly && s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">La marcación está en pausa: {s.inbound ? 'solo llegarán entrantes' : 'no llegarán llamadas'} hasta que la arranquen.</div>}
       </div>
       {c && <ContactWork agenda={agenda} api={api} me={me} s={s} draft={draft} reload={reload} readOnly={readOnly} />}
     </>
