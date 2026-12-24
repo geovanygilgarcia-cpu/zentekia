@@ -380,7 +380,7 @@ export async function closeByUser(env: Env, ctx: ExecutionContext, tenant: Tenan
   const camp = before?.campaign_id ? await new CcOpsRepo(env.DB, tenant.id).campaign(null, before.campaign_id) : null
   const ccfg = camp ? campaignConfig(camp) : null
   if (ccfg && ccfg.require_disposition && ccfg.dispositions.length && before?.assigned_at && !before.disposition_code)
-    throw new InboxError(409, 'disposition_required', 'Tipifica la interacción antes de cerrarla.')
+    throw new InboxError(409, 'disposition_required', 'Guarda el resultado antes de cerrar la conversación.')
   if (!(await inbox.close(convId, 'human'))) throw new InboxError(409, 'state', 'La conversación ya estaba cerrada.')
   // Postllamada: quien atendía queda en «Postllamada» los segundos de la campaña y vuelve solo a disponible
   if (ccfg?.wrap_sec && before?.assignee_user_id === byUserId) {

@@ -3299,3 +3299,99 @@ test('¿por qué no entra mi llamada? por la API: permisos y telefonía simulada
   assert.deepEqual(r.routes.map((x) => [x.type, x.state]), [['number', 'ok']])
   assert.equal(r.state, 'bad', 'la telefonía simulada no recibe llamadas reales')
 })
+
+test('contact center v24: inicio (llamadas de hoy, alertas y primeros pasos), lista de campañas y marca', async () => {
+  const { own, ag1, sup, tenantId, ccId, pd } = await ccTeam('ini', [['ag1', 'agent'], ['sup', 'supervisor']])
+  const home = async (br = own) => {
+    const r = await br.cc('GET', 'home')
+    assert.equal(r.status, 200, r.text)
+    return r.json
+  }
+  const steps = (h) => h.guide.steps.filter((s) => s.done).map((s) => s.key)
+  const alerts = (h) => h.alerts.map((a) => a.text).join('\n')
+
+  // Permisos: el asesor no lo ve; supervisión lo ve, pero no cambia la guía
+  assert.equal((await ag1.cc('GET', 'home')).status, 403)
+  assert.equal((await sup.cc('GET', 'home')).status, 200)
+  assert.equal((await sup.cc('PUT', 'home', { guide_hidden: true })).status, 403)
+
+  // Recién creado: solo tiene a su equipo
+  let h = await home()
+  assert.deepEqual(steps(h), ['agents'])
+  assert.deepEqual(h.calls, { incoming: 0, outgoing: 0, answered: 0, lost: 0, menu_only: 0, live: 0 })
+  assert.equal(h.alerts.length, 0)
+
+  // Número sin destino → campaña → IVR en pausa → IVR activo
+  const number = `+525576${String(run).replace(/\D/g, '').slice(-6).padStart(6, '0')}`
+  const n = await admin.post(`/admin/v1/tenants/${tenantId}/contact-centers/${ccId}/numbers`, { number, can_in: true, can_out: false })
+  assert.equal(n.status, 200, n.text)
+  assert.match(alerts(await home()), /no tiene destino/)
+  const { id } = await ccCampaign(own, 'Ventas')
+  const ivrId = (await own.cc('POST', 'ivrs', { name: 'Línea', campaign_id: id })).json.id
+  const { config } = (await own.cc('GET', `ivrs/${ivrId}`)).json
+  const ivr = async (status) => {
+    const r = await own.cc('PUT', `ivrs/${ivrId}`, { name: 'Línea', status, config: { ...config, numbers: [number], schedule: { ...config.schedule, days: [] } } })
+    assert.equal(r.status, 200, r.text)
+  }
+  await ivr('paused')
+  h = await home()
+  assert.match(alerts(h), /Tu IVR «Línea» está en pausa: quien llama al \+525576/)
+  assert.deepEqual(steps(h), ['number', 'campaign', 'agents'])
+  await ivr('active')
+  h = await home()
+  assert.deepEqual(steps(h), ['number', 'campaign', 'ivr', 'agents'])
+  assert.doesNotMatch(alerts(h), /en pausa/)
+  assert.match(alerts(h), /Nadie está conectado al Marcador en «Ventas»/)
+
+  // Una que cuelga en el menú, una que espera y cuelga, y una que contesta el asesor
+  const key = config.menus[0].options.find((o) => o.action.type === 'campaign').digit
+  const call = async (press) => {
+    const c = (await own.cc('POST', `ivrs/${ivrId}/test`, {})).json.call.id
+    if (press) assert.equal((await own.cc('POST', `ivr-test/${c}/key`, { digit: key })).status, 200)
+    return c
+  }
+  const hang = (c) => own.cc('POST', `ivr-test/${c}/hangup`)
+  await hang(await call(false))
+  await hang(await call(true))
+  await ag1.cc('PUT', 'state', { state: 'available' })
+  await ag1.cc('POST', 'dialer/join', { campaign_id: id })
+  const answered = await call(true)
+  assert.equal((await own.cc('GET', `ivr-test/${answered}`)).json.call.status, 'bridged')
+  h = await home()
+  assert.deepEqual(h.calls, { incoming: 3, outgoing: 0, answered: 1, lost: 1, menu_only: 1, live: 1 })
+  assert.equal(h.agents.online, 1)
+  assert.deepEqual(steps(h), ['number', 'campaign', 'ivr', 'agents', 'test'])
+  assert.doesNotMatch(alerts(h), /Nadie está conectado/)
+  await hang(answered)
+
+  // La lista de campañas dice por dónde entra, las llamadas de hoy y quién está conectado
+  const c = (await own.cc('GET', 'campaigns')).json.items.find((x) => x.id === id)
+  assert.deepEqual([c.calls, c.lost, c.connected, c.numbers, c.ivrs.map((i) => [i.name, i.status])], [2, 1, 1, [], [['Línea', 'active']]])
+
+  // Campaña en pausa con el IVR mandándole llamadas
+  await own.cc('POST', `campaigns/${id}/status`, { status: 'paused' })
+  assert.match(alerts(await home()), /Entran llamadas a «Ventas», pero la campaña no está activa/)
+
+  // La guía se oculta y se puede volver a mostrar
+  assert.equal((await own.cc('PUT', 'home', { guide_hidden: true })).status, 200)
+  assert.equal((await home()).guide.hidden, true)
+
+  // Marca: solo administradores, solo imágenes de verdad, y sin tocar los demás ajustes
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  assert.equal((await ag1.cc('PUT', 'brand', { name: 'X' })).status, 403)
+  assert.equal((await sup.cc('PUT', 'brand', { name: 'X' })).status, 403)
+  for (const bad of ['data:image/svg+xml;base64,PHN2Zy8+', `data:image/png;base64,${btoa('<script>alert(1)</script>')}`, 'https://otro.sitio/logo.png']) assert.equal((await own.cc('PUT', 'brand', { logo: bad })).status, 400, bad)
+  assert.equal((await ag1.cc('GET', 'logo')).status, 404)
+  assert.equal((await own.cc('PUT', 'brand', { name: 'Carnitas Asadas', logo: png })).status, 200)
+  const boot = (await ag1.get(`${pd}/v1/inbox/bootstrap`)).json.cc
+  assert.equal(boot.label, 'Carnitas Asadas')
+  assert.ok(boot.logo_v > 0)
+  assert.equal(boot.domain, `ini-${run}`, 'los usuarios entran igual')
+  assert.equal((await ag1.cc('GET', `logo?cc=${ccId}&v=${boot.logo_v}`)).status, 200)
+  assert.equal((await new Browser().get(`${pd}/v1/cc/logo`)).status, 401)
+  assert.equal((await home()).guide.hidden, true, 'el logo no borra los demás ajustes')
+  const other = await ccTeam('ini2', [['ag1', 'agent']])
+  assert.equal((await other.own.cc('GET', `logo?cc=${ccId}`)).status, 404, 'otro cliente no puede ver este logo')
+  assert.equal((await own.cc('PUT', 'brand', { logo: null })).status, 200)
+  assert.equal((await ag1.cc('GET', 'logo')).status, 404)
+})

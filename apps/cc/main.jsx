@@ -2,6 +2,7 @@
   Zentekia Contact Center (/cc/ del portal de cada cliente).
   Producto aparte de los agentes virtuales: aquí entran los agentes humanos, se ponen en línea y atienden
   chat web y WhatsApp. Mismo inicio de sesión y misma API que el portal (cookie del cliente + /v1).
+    #/inicio                 llamadas de hoy, alertas, guía de primeros pasos y campañas activas (dueño, administradores y supervisión)
     #/bandeja                (con el canal de chat encendido o chats abiertos) espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
     #/marcador               listas de las campañas, contacto por contacto
     #/agenda                 llamadas agendadas: las propias y las de la cola
@@ -18,7 +19,9 @@
     #/calidad                muestreo y evaluaciones
     #/canales[/<id>/<tab>]   canales: chat web (widget e instalación), WhatsApp e IA
     #/acceso                 roles personalizados, MFA, sesión única y alta masiva
+    #/marca                  nombre y logo del Contact Center
     #/equipo · #/seguridad · #/cuenta
+  En el menú, «Canales y números» y «Equipo y accesos» juntan varias secciones: se cambia entre ellas con pestañas.
   Lo que ve cada quien sale de sus permisos (cc/me): rol base o rol personalizado del Contact Center.
 */
 import { render } from 'preact'
@@ -37,6 +40,8 @@ import Seguridad from '../portal/sections/Seguridad.jsx'
 import MiCuenta from '../portal/sections/MiCuenta.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import Canales from './Canales.jsx'
+import Inicio from './Inicio.jsx'
+import Marca, { BrandMark } from './Marca.jsx'
 import { CcCtx, StateSelect, can } from './lib.jsx'
 import { WorkPanel } from './Workspace.jsx'
 import Supervision from './Supervision.jsx'
@@ -65,8 +70,15 @@ const HAS_VA = root.dataset.va === '1'
 const ROLE_LABEL = { owner: 'Propietario', editor: 'Administrador', supervisor: 'Supervisor', agent: 'Agente', backoffice: 'Backoffice' }
 const ADMIN = ['owner', 'editor']
 
+/** Entradas del menú que juntan varias secciones (se cambia entre ellas con pestañas) */
+const HUBS = {
+  lines: { label: 'Canales y números', icon: 'phone', group: 'Configuración' },
+  people: { label: 'Equipo y accesos', icon: 'users', group: 'Configuración' },
+}
+
 /** Secciones: perm = permiso del Contact Center; roles = roles base (para las secciones de siempre) */
 const SECTIONS = [
+  { id: 'inicio', label: 'Inicio', icon: 'home', anyPerm: ['supervision.view', 'campaigns.manage'], group: null },
   { id: 'bandeja', label: 'Bandeja', icon: 'inbox', perm: 'workspace', group: 'Atención', needsChat: true },
   { id: 'marcador', label: 'Marcador', icon: 'phone', perm: 'workspace', group: 'Atención', needsCampaign: true },
   { id: 'agenda', label: 'Agenda', icon: 'calendar', perm: 'workspace', group: 'Atención', needsCampaign: true },
@@ -77,16 +89,33 @@ const SECTIONS = [
   { id: 'reportes', label: 'Reportes', icon: 'chart', perm: 'reports.view', group: 'Gestión' },
   { id: 'calidad', label: 'Calidad', icon: 'target', perm: 'quality.evaluate', group: 'Gestión' },
   { id: 'campanas', label: 'Proyectos y campañas', icon: 'bolt', perm: 'campaigns.manage', group: 'Configuración' },
-  { id: 'flujos', label: 'Flujos', icon: 'compass', perm: 'flows.manage', group: 'Configuración' },
-  { id: 'numeros', label: 'Números', icon: 'phone', anyPerm: ['campaigns.manage', 'flows.manage'], group: 'Configuración' },
-  { id: 'ivr', label: 'IVR', icon: 'phone', perm: 'flows.manage', group: 'Configuración' },
-  { id: 'plantillas', label: 'Plantillas HSM', icon: 'whatsapp', perm: 'templates.manage', group: 'Configuración' },
-  { id: 'canales', label: 'Canales', icon: 'chat', roles: ADMIN, group: 'Configuración' },
-  { id: 'acceso', label: 'Roles y acceso', icon: 'shield', perm: 'access.manage', group: 'Configuración' },
-  { id: 'equipo', label: 'Equipo y licencias', icon: 'user', roles: ['owner'], group: 'Configuración' },
-  { id: 'seguridad', label: 'Seguridad', icon: 'shield', roles: ['owner'], group: 'Configuración' },
-  { id: 'cuenta', label: 'Mi cuenta', icon: 'user', roles: ['owner', 'editor', 'supervisor', 'agent', 'backoffice'], group: null },
+  { id: 'numeros', label: 'Números', anyPerm: ['campaigns.manage', 'flows.manage'], hub: 'lines' },
+  { id: 'ivr', label: 'IVR', perm: 'flows.manage', hub: 'lines' },
+  { id: 'canales', label: 'Canales', roles: ADMIN, hub: 'lines' },
+  { id: 'flujos', label: 'Flujos', perm: 'flows.manage', hub: 'lines' },
+  { id: 'plantillas', label: 'Plantillas de WhatsApp', perm: 'templates.manage', hub: 'lines' },
+  { id: 'equipo', label: 'Equipo y licencias', roles: ['owner'], hub: 'people' },
+  { id: 'acceso', label: 'Roles y acceso', perm: 'access.manage', hub: 'people' },
+  { id: 'seguridad', label: 'Seguridad', roles: ['owner'], hub: 'people' },
+  { id: 'marca', label: 'Marca', roles: ADMIN, hub: 'people' },
+  // No va en la lista: se abre desde el menú de la persona, abajo
+  { id: 'cuenta', label: 'Mi cuenta', menu: false, roles: ['owner', 'editor', 'supervisor', 'agent', 'backoffice'], group: null },
 ]
+
+/** Lo que se ve en el menú: las secciones de un mismo grupo de pestañas ocupan un solo lugar */
+function menuOf(sections) {
+  const out = []
+  for (const x of sections) {
+    if (x.menu === false) continue
+    if (!x.hub) out.push({ ...x, on: [x.id] })
+    else {
+      const h = out.find((y) => y.hub === x.hub)
+      if (h) h.on.push(x.id)
+      else out.push({ ...HUBS[x.hub], id: x.id, hub: x.hub, on: [x.id] })
+    }
+  }
+  return out
+}
 
 function parseHash() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent)
@@ -229,8 +258,18 @@ function ContactCenter({ me, logout, reloadMe }) {
     clearDrafts()
     await logout()
   }
+  // El nombre que eligió el cliente; sin él, el del cliente si solo tiene este Contact Center
+  const brand = {
+    name: boot.cc.label || (boot.ccs.length > 1 || !root.dataset.tenant ? boot.cc.name : root.dataset.tenant),
+    logo: boot.cc.logo_v ? `${api.base}/cc/logo?cc=${boot.cc.id}&v=${boot.cc.logo_v}` : null,
+  }
+  const sees = (href) => sections.some((x) => x.id === href.replace(/^#\/?/, '').split('/')[0])
+  // Dentro de un IVR, un flujo o un canal ya hay otras pestañas y su propio regreso
+  const tabs = s.hub && !r.a ? sections.filter((x) => x.hub === s.hub) : []
   let view
-  if (s.id === 'bandeja')
+  if (s.id === 'inicio') view = <Inicio key={boot.cc.id} api={api} me={cme} chat={inboxOn} brand={brand.name} sees={sees} readOnly={readOnly} />
+  else if (s.id === 'marca') view = <Marca key={`${boot.cc.id}${boot.cc.logo_v}${brand.name}`} api={api} brand={brand} onSaved={loadBoot} readOnly={readOnly} />
+  else if (s.id === 'bandeja')
     view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} agenda={agenda} d={d} reload={reload} readOnly={readOnly} />} />
   else if (s.id === 'marcador') view = <Marcador api={api} me={cme} dialer={dialer} agenda={agenda} callNow={callNow} readOnly={readOnly} />
   else if (s.id === 'agenda') view = <Agenda api={api} me={cme} agenda={agenda} callNow={callNow} readOnly={readOnly} />
@@ -257,18 +296,18 @@ function ContactCenter({ me, logout, reloadMe }) {
       {me.impersonating && <div class="banner">Estás viendo el Contact Center como soporte de Zentekia, en modo solo lectura.</div>}
       <div class={'app cc-app' + (s.id === 'bandeja' ? ' cc-full' : '')}>
         <aside class="side">
-          <div class="brand">zentekia<b>.</b><small>CONTACT CENTER</small></div>
-          {boot.can_switch_cc && boot.ccs.length > 1 ? (
+          <div class="cc-brand">
+            <BrandMark src={brand.logo} name={brand.name} />
+            <div><b title={brand.name}>{brand.name}</b><span>Contact Center{boot.cc.ai ? ' · con IA' : ''}</span></div>
+          </div>
+          {boot.can_switch_cc && boot.ccs.length > 1 && (
             <label class="cc-switch">
               <span class="sr-only">Contact Center</span>
               <select value={boot.cc.id || ''} onChange={(e) => switchCc(e.target.value)} aria-label="Contact Center">
                 {boot.ccs.map((x) => <option key={x.id} value={x.id}>{x.display_name}{x.ai ? ' · con IA' : ''}</option>)}
               </select>
             </label>
-          ) : (
-            <div class="host">{boot.cc.name}{boot.cc.ai ? ' · con IA' : ''}</div>
           )}
-          {boot.cc.domain && <div class="small muted mono" style="padding:0 18px;margin-top:-4px">@{boot.cc.domain}</div>}
           <div class="side-acct">
             <ThemeToggle />
             <UserMenu variant="icon" user={me.user} roleLabel={roleLabel} onLogout={signOut} onAccount={() => go('cuenta')} />
@@ -278,12 +317,12 @@ function ContactCenter({ me, logout, reloadMe }) {
             {boot.cc?.concurrent?.limit != null && can(cme, 'workspace') && <span class="small muted" title="Personas en línea / usuarios simultáneos permitidos"> {boot.cc.concurrent.online}/{boot.cc.concurrent.limit} en línea</span>}
           </div>
           <nav aria-label="Secciones">
-            {sections.map((x) => {
+            {menuOf(sections).map((x) => {
               const head = x.group && x.group !== lastGroup ? <div class="nv-group">{x.group}</div> : null
               lastGroup = x.group ?? lastGroup
               return [
                 head,
-                <a key={x.id} class={'nv' + (s.id === x.id ? ' on' : '')} href={`#/${x.id}`} aria-current={s.id === x.id ? 'page' : undefined}>
+                <a key={x.id} class={'nv' + (x.on.includes(s.id) ? ' on' : '')} href={`#/${x.id}`} aria-current={x.on.includes(s.id) ? 'page' : undefined}>
                   <span class="nv-ic" aria-hidden="true"><Icon name={x.icon} /></span>
                   {x.own && !can(cme, x.anyPerm[0]) ? x.own : x.label}
                   {x.id === 'agenda' && agenda.due.length > 0 && <span class="ib-n" style="margin-left:auto">{agenda.due.length}</span>}
@@ -304,6 +343,7 @@ function ContactCenter({ me, logout, reloadMe }) {
           <div class="foot">
             <ThemeSwitch />
             <UserMenu variant="card" user={me.user} roleLabel={roleLabel} onLogout={signOut} onAccount={() => go('cuenta')} />
+            <div class="cc-by">con tecnología de <b>zentekia<i>.</i></b></div>
           </div>
         </aside>
         <main class="main" id="main">
@@ -315,6 +355,11 @@ function ContactCenter({ me, logout, reloadMe }) {
           )}
           {s.id !== 'marcador' && <DialerDock dialer={dialer} me={cme} go={go} readOnly={readOnly} />}
           {s.id !== 'agenda' && !readOnly && <AgendaDock agenda={agenda} busy={Boolean(dialer.s?.call?.live || dialer.s?.contact)} callNow={callNow} go={go} />}
+          {tabs.length > 1 && (
+            <nav class="tabs cc-hub" aria-label={HUBS[s.hub].label}>
+              {tabs.map((x) => <a key={x.id} class={'cc-tab' + (s.id === x.id ? ' on' : '')} href={`#/${x.id}`} aria-current={s.id === x.id ? 'page' : undefined}>{x.label}</a>)}
+            </nav>
+          )}
           {view}
         </main>
       </div>

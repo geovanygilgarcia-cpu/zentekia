@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '23'
+const SCHEMA_VERSION = '24'
 
 let ready: Promise<void> | null = null
 
@@ -306,6 +306,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV21(db)
       await migrateV22(db)
       await migrateV23(db)
+      await migrateV24(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -1209,6 +1210,19 @@ async function migrateV23(db: D1Database) {
        ON CONFLICT(tenant_id, cc_id, number) DO UPDATE SET can_out = 1`,
       `UPDATE cc_campaigns SET config_json = json_set(config_json, '$.dialer.out_numbers', json_array(json_extract(config_json, '$.dialer.caller_id')), '$.dialer.caller_id', '')
        WHERE COALESCE(json_extract(config_json, '$.dialer.caller_id'), '') <> ''`,
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/**
+ * v24: logo de cada Contact Center (aparte, para no cargarlo cada vez que se lee contact_centers) y llamadas del día
+ * de todo el Contact Center (routes/cc-home.ts).
+ */
+async function migrateV24(db: D1Database) {
+  await db.batch(
+    [
+      'CREATE TABLE IF NOT EXISTS cc_logos (cc_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, data_url TEXT NOT NULL, updated_at INTEGER NOT NULL)',
+      'CREATE INDEX IF NOT EXISTS ix_calls_cc_day ON cc_calls(tenant_id, cc_id, created_at)',
     ].map((s) => db.prepare(s)),
   )
 }

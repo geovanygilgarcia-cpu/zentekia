@@ -18,6 +18,7 @@
     POST agents/:id/message               { text }   mensaje al agente (solo le llega a esa persona)
     POST conversations/:id/whisper        { text }   susurro: nota que ve quien atiende
   Configuración
+    GET|PUT home · PUT brand · GET logo   inicio, guía de primeros pasos, nombre y logo: ver routes/cc-home.ts
     GET|POST projects · PUT projects/:id  proyectos: agrupan campañas (Contact Center → Proyectos → Campañas)
     GET|POST campaigns · GET|PUT campaigns/:id · POST campaigns/:id/status   (project_id en POST y PUT)
     GET campaigns/:id/inbound-check       «¿Por qué no entra mi llamada?»: ver telephony/inbound-check.ts
@@ -83,6 +84,7 @@ import { ccTelRoutes, dialerLive, publicContact } from './cc-tel'
 import { ccIvrRoutes } from './cc-ivr'
 import { ccRecordingRoutes } from './cc-recordings'
 import { ccPeopleRoutes } from './cc-people'
+import { campaignsToday, ccHomeRoutes } from './cc-home'
 import { Dialer, dayStartIn, retryRuleOf } from '../telephony/dialer'
 import { inboundCheck } from '../telephony/inbound-check'
 import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
@@ -259,21 +261,21 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   if ((p = match('conversations/:id/disposition', sub)) && m === 'POST') {
     need('workspace')
     const conv = await convOr404(p.id!)
-    if (!isLead && conv.assignee_user_id !== me.id) fail(403, 'forbidden', 'Solo puedes tipificar las conversaciones que atiendes.')
+    if (!isLead && conv.assignee_user_id !== me.id) fail(403, 'forbidden', 'Solo puedes ponerle resultado a las conversaciones que atiendes.')
     const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.string(), z.unknown()).default({}), note: z.string().trim().max(2000).optional(), close: z.boolean().default(false) }))
     const agent = await repo.agent(conv.agent_id)
     const campRow = conv.campaign_id ? await ops.campaign(cc.id, conv.campaign_id) : agent ? (await channelRoute(env, tenant, agent, conv.channel === 'whatsapp' ? 'whatsapp' : 'web', false)).campaign : null
-    if (!campRow) fail(400, 'no_campaign', 'Esta conversación no pertenece a ninguna campaña: no hay tipificaciones que aplicar.')
+    if (!campRow) fail(400, 'no_campaign', 'Esta conversación no pertenece a ninguna campaña: no hay resultados que aplicar.')
     const cfg = campaignConfig(campRow)
     const d = findDisposition(cfg, b.code)
-    if (!d) fail(400, 'disposition', 'Elige una tipificación de la lista (con su detalle, si tiene).')
+    if (!d) fail(400, 'disposition', 'Elige un resultado de la lista (con su detalle, si tiene).')
     const err = validateForm(cfg, b.form)
     if (err) fail(400, 'form', err)
     const form = cleanForm(cfg, b.form)
     await ops.addDisposition({ cc_id: cc.id, campaign_id: campRow!.id, conversation_id: conv.id, contact_id: null, user_id: me.id, code: d!.code, label: d!.label, outcome: d!.outcome, form_json: JSON.stringify(form), form_version: campRow!.form_version, note: b.note || null })
     await syncPerson(cfg, form, (conv as { person_id?: string | null }).person_id)
     await ops.dropDraft(me.id, `conv:${conv.id}`)
-    await new InboxRepo(env.DB, tenant.id).insert({ conversation_id: conv.id, role: 'system', sender: 'system', author_id: me.id, kind: 'event', content: `Tipificación: ${d!.label}.` })
+    await new InboxRepo(env.DB, tenant.id).insert({ conversation_id: conv.id, role: 'system', sender: 'system', author_id: me.id, kind: 'event', content: `Resultado: ${d!.label}.` })
     await inboxEvent(env, tenant.id, 'conversation.updated', { conversation_id: conv.id })
     if (b.close && !conv.ended_at) await wrap(() => closeByUser(env, ctx, tenant, conv.id, me.id, portalUrl(env, url, tenant.slug)))
     await audit('cc.disposition', { conversation_id: conv.id, code: d!.code })
@@ -434,13 +436,13 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   /* ======================= campañas ======================= */
   if (sub === 'campaigns' && m === 'GET') {
     guard(request, env, auth)
-    const [list, agents, queues, projects] = await Promise.all([ops.campaigns(cc.id), repo.listAgents(), inbox.queues(), ops.projects(cc.id)])
+    const [list, agents, queues, projects, today] = await Promise.all([ops.campaigns(cc.id), repo.listAgents(), inbox.queues(), ops.projects(cc.id), campaignsToday(env.DB, tenant.id, cc.id)])
     const t = await team()
     const wa = await new ChannelRepo(env.DB, tenant.id).list()
     return json({
       items: list.map((c) => {
         const cfg = campaignConfig(c)
-        return { id: c.id, name: c.name, description: cfg.description, status: c.status, project_id: c.project_id && projects.some((x) => x.id === c.project_id) ? c.project_id : null, updated_at: c.updated_at, channels: cfg.channel_ids.length, modes: cfg.modes, open: inSchedule(cfg), dialer: cfg.dialer.mode, users: cfg.user_ids.length }
+        return { id: c.id, name: c.name, description: cfg.description, status: c.status, project_id: c.project_id && projects.some((x) => x.id === c.project_id) ? c.project_id : null, updated_at: c.updated_at, channels: cfg.channel_ids.length, modes: cfg.modes, open: inSchedule(cfg), dialer: cfg.dialer.mode, users: cfg.user_ids.length, voice: cfg.voice, ...today.of(c.id) }
       }),
       projects: projects.map((x) => ({ id: x.id, name: x.name })),
       channels: agents.filter((a) => a.cc_id === cc.id).map((a) => ({ id: a.id, name: a.name, whatsapp: wa.some((w) => w.agent_id === a.id), ai_ready: Boolean(a.system_prompt?.trim()) })),
@@ -519,7 +521,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
 
   /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) · llamadas y grabaciones (cc-recordings.ts) · contactos (cc-people.ts) ---------- */
   const telCtx = { env, request, url, tenant, me, cc, perms, need, isAdmin, check: () => void guard(request, env, auth), campaignOr404, audit }
-  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub))
+  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub)) ?? (await ccHomeRoutes({ ...telCtx, team }, sub))
   if (tel) return tel
 
   /* ---------- marcador: listas, contactos, exclusiones ---------- */
@@ -604,7 +606,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const cfg = campaignConfig(c)
     const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.string(), z.unknown()).default({}), note: z.string().trim().max(2000).optional(), callback_at: z.number().int().optional(), agenda: z.object(agendaWhen).optional() }))
     const d = findDisposition(cfg, b.code)
-    if (!d) fail(400, 'disposition', 'Elige una tipificación de la lista.')
+    if (!d) fail(400, 'disposition', 'Elige un resultado de la lista.')
     if (d!.outcome === 'effective') {
       const err = validateForm(cfg, b.form)
       if (err) fail(400, 'form', err)
@@ -1174,12 +1176,12 @@ export function reportRows(r: Awaited<ReturnType<typeof buildReport>> & { scope?
   kv('TMO', hms(r.kpis.aht_ms), prev ? hms(prev.aht_ms) : '')
   kv('Ocupación %', r.kpis.occupancy ?? '')
   kv('Contactabilidad %', r.kpis.contact_rate ?? '', prev?.contact_rate)
-  kv('Tipificaciones', r.kpis.dispositions, prev?.dispositions)
+  kv('Resultados', r.kpis.dispositions, prev?.dispositions)
   kv('Efectividad %', r.kpis.effectiveness ?? '', prev?.effectiveness)
   rows.push([], ['Embudo', 'Cantidad'])
-  rows.push(['Interacciones ofrecidas', r.funnel.interactions.offered], ['Interacciones atendidas', r.funnel.interactions.answered], ['Interacciones tipificadas', r.funnel.interactions.disposed], ['Interacciones efectivas', r.funnel.interactions.effective])
+  rows.push(['Interacciones ofrecidas', r.funnel.interactions.offered], ['Interacciones atendidas', r.funnel.interactions.answered], ['Interacciones con resultado', r.funnel.interactions.disposed], ['Interacciones efectivas', r.funnel.interactions.effective])
   rows.push(['Contactos intentados (marcador)', r.funnel.dialer.attempted], ['Contactos contactados', r.funnel.dialer.contacted], ['Contactos efectivos', r.funnel.dialer.effective])
-  const cmpHead = ['Ofrecidas', 'Atendidas', 'Abandono %', 'Nivel de servicio %', 'TMO', 'Tipificaciones', 'Efectividad %', 'Contactabilidad %']
+  const cmpHead = ['Ofrecidas', 'Atendidas', 'Abandono %', 'Nivel de servicio %', 'TMO', 'Resultados', 'Efectividad %', 'Contactabilidad %']
   const cmpRow = (x: Record<string, unknown>): Cell[] => [x.offered as number, x.answered as number, (x.abandon_rate as number) ?? '', (x.service_level as number) ?? '', hms(x.aht_ms as number | null), x.dispositions as number, (x.effectiveness as number) ?? '', (x.contact_rate as number) ?? '']
   if (r.by_project.length) {
     rows.push([], ['Proyecto', 'Campañas', ...cmpHead])
@@ -1191,9 +1193,9 @@ export function reportRows(r: Awaited<ReturnType<typeof buildReport>> & { scope?
   }
   rows.push([], [r.by_day ? 'Día' : 'Intervalo', 'Ofrecidas', 'Atendidas', 'Abandonadas'])
   for (const s of r.series) rows.push([s.t, s.offered, s.answered, s.abandoned])
-  rows.push([], ['Agente', ...r.states.map((s) => s.label), 'En atención', 'Interacciones', 'TMO', 'Ocupación %', 'Tipificaciones', 'Efectivas', 'Efectividad %'])
+  rows.push([], ['Agente', ...r.states.map((s) => s.label), 'En atención', 'Interacciones', 'TMO', 'Ocupación %', 'Resultados', 'Efectivas', 'Efectividad %'])
   for (const a of r.agents) rows.push([a.name, ...r.states.map((s) => hms(a.states[s.id] ?? 0)), hms(a.handle_ms), a.interactions, hms(a.aht_ms), a.occupancy ?? '', a.dispositions, a.effective, a.effectiveness ?? ''])
-  rows.push([], ['Tipificación', 'Resultado', 'Cantidad'])
+  rows.push([], ['Resultado', 'Tipo', 'Cantidad'])
   for (const d of r.dispositions) rows.push([d.label, d.outcome, d.n])
   return rows
 }
@@ -1222,12 +1224,12 @@ export async function sendScheduledReports(env: Env) {
         `Ofrecidas: ${r.kpis.offered}${vs(r.kpis.offered, r.prev?.offered)} · Atendidas: ${r.kpis.answered} · Abandonadas: ${r.kpis.abandoned}`,
         `Nivel de servicio: ${r.kpis.service_level ?? '—'} %${vs(r.kpis.service_level, r.prev?.service_level, ' %')} (meta ${r.goals.sl_pct} % en ${r.goals.sl_sec} s)`,
         `ASA: ${hms(r.kpis.asa_ms) || '—'} · TMO: ${hms(r.kpis.aht_ms) || '—'} · Ocupación: ${r.kpis.occupancy ?? '—'} %`,
-        `Tipificaciones: ${r.kpis.dispositions} · Efectividad: ${r.kpis.effectiveness ?? '—'} %${vs(r.kpis.effectiveness, r.prev?.effectiveness, ' %')}`,
+        `Resultados: ${r.kpis.dispositions} · Efectividad: ${r.kpis.effectiveness ?? '—'} %${vs(r.kpis.effectiveness, r.prev?.effectiveness, ' %')}`,
         '',
         'Por agente:',
         ...r.agents.map((a) => `  ${a.name}: ${a.interactions} interacciones, ${hms(a.handle_ms)} en atención, efectividad ${a.effectiveness ?? '—'} %`),
         '',
-        'Tipificaciones:',
+        'Resultados:',
         ...r.dispositions.map((d) => `  ${d.label}: ${d.n}`),
       ].join('\n')
       await sendEmail(env, parseJson<string[]>(s.emails_json, []), `Reporte del Contact Center · ${cc.label || cc.name}`, text)

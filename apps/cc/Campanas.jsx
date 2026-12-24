@@ -1,5 +1,5 @@
 /*
-  Campañas: canales, equipo, horario, tipificaciones, formulario, metas y SLA, modo de atención por canal
+  Campañas: canales, equipo, horario, resultados (tipificaciones), formulario, metas, modo de atención por canal
   (sin IA · IA primero · copiloto · solo IA), marcador y listas de contactos. Borrador → activa → pausada.
 */
 import { useEffect, useRef, useState } from 'preact/hooks'
@@ -18,7 +18,7 @@ const DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 const MODE_INFO = {
   human: { t: 'Sin IA', d: 'Solo humanos: de la cola al agente. El agente ve bandeja sin panel de IA.' },
   ai_first: { t: 'IA primero', d: 'La IA atiende y escala a una persona con resumen y datos capturados.' },
-  copilot: { t: 'Copiloto', d: 'Atiende una persona; la IA sugiere respuestas, resume y propone tipificación.' },
+  copilot: { t: 'Copiloto', d: 'Atiende una persona; la IA sugiere respuestas, resume y propone el resultado.' },
   ai_only: { t: 'Solo IA', d: 'Sin humanos: fuera de horario, recordatorios, encuestas. Si la IA falla, pasa a la cola.' },
 }
 const OUTCOME = { effective: 'Contacto efectivo', no_contact: 'No contacto', callback: 'Volver a llamar', other: 'Otro' }
@@ -75,7 +75,7 @@ function List({ api, readOnly }) {
       {empty ? (
         <div class="card cc-dial-empty">
           <b>Crea tu primera campaña</b>
-          <span class="small">Nace en borrador, con tipificaciones de ejemplo que puedes cambiar. Si atiendes a varios clientes, agrúpalas en proyectos.</span>
+          <span class="small">Nace en borrador, con resultados de ejemplo que puedes cambiar. Si atiendes a varios clientes, agrúpalas en proyectos.</span>
           {!readOnly && <button type="button" class="b b-primary" onClick={() => openNew('')}><Icon name="plus" size={14} /> Nueva campaña</button>}
         </div>
       ) : shown.length === 0 ? (
@@ -100,17 +100,16 @@ function List({ api, readOnly }) {
             ) : (
               <div class="tbl-wrap">
                 <table class="tbl">
-                  <thead><tr><th>Campaña</th><th>Estado</th><th>Canales</th><th>Chat web</th><th>WhatsApp</th><th>Horario</th><th>Equipo</th></tr></thead>
+                  <thead><tr><th>Campaña</th><th>Estado</th><th>Entra por</th><th>Llamadas de hoy</th><th>Asesores en el Marcador</th><th>Horario</th></tr></thead>
                   <tbody>
                     {g.items.map((c) => (
                       <tr key={c.id} class="cc-click" onClick={() => (location.hash = `#/campanas/${c.id}`)}>
                         <td><a href={`#/campanas/${c.id}`}><b>{c.name}</b></a>{c.description && <div class="small cc-ellipsis" title={c.description}>{c.description}</div>}<div class="small muted">{date(c.updated_at)}</div></td>
                         <td><span class={'cc-pill ' + (c.status === 'active' ? 'st-ok' : c.status === 'paused' ? 'st-warn' : 'st-off')}>{STATUS[c.status]}</span></td>
-                        <td>{c.channels}</td>
-                        <td class="small">{data.modes[c.modes.web]}</td>
-                        <td class="small">{data.modes[c.modes.whatsapp]}</td>
+                        <td class="small"><EntersBy c={c} modes={data.modes} /></td>
+                        <td><CallsToday c={c} /></td>
+                        <td><Connected c={c} /></td>
                         <td class="small">{c.open ? 'Abierta ahora' : 'Fuera de horario'}</td>
-                        <td class="small">{c.users ? `${c.users} personas` : 'Todo el equipo'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -138,6 +137,22 @@ function List({ api, readOnly }) {
     </>
   )
 }
+
+/** Por dónde le llegan clientes: sus números, los IVR que la incluyen y el chat (con su modo, si usa IA) */
+export function EntersBy({ c, modes }) {
+  const ai = modes ? [...new Set([c.modes.web, c.modes.whatsapp])].filter((m) => m !== 'human').map((m) => modes[m]) : []
+  const chat = c.channels > 0 && `Chat${ai.length ? ` · ${ai.join(' y ')}` : ''}`
+  if (!c.numbers.length && !c.ivrs.length && !chat) return <span class="muted">{c.voice && c.dialer !== 'inbound' ? 'Solo hace llamadas' : 'Falta elegir número o chat'}</span>
+  return (
+    <>
+      {c.numbers.map((n) => <div key={n} class="mono">{n}</div>)}
+      {c.ivrs.map((i) => <div key={i.id}>IVR {i.name}{i.status !== 'active' && <span class="cc-warn"> (en pausa)</span>}</div>)}
+      {chat && <div>{chat}</div>}
+    </>
+  )
+}
+export const CallsToday = ({ c }) => (!c.voice && !c.calls ? <span class="muted">—</span> : <>{c.calls}{c.lost > 0 && <span class="small cc-bad"> · {c.lost} {c.lost === 1 ? 'perdida' : 'perdidas'}</span>}</>)
+export const Connected = ({ c }) => (!c.voice && !c.connected ? <span class="muted">—</span> : <span class={c.connected ? 'cc-ok' : 'muted'}>{c.connected || 'Nadie'}</span>)
 
 const norm = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
 const ZONES = [
@@ -227,9 +242,9 @@ function ProjectDialog({ api, pr, onClose, onSaved }) {
 const TABS = [
   { id: 'general', label: 'Canales' },
   { id: 'equipo', label: 'Equipo y horario' },
-  { id: 'tipificacion', label: 'Tipificaciones' },
+  { id: 'tipificacion', label: 'Resultados' },
   { id: 'formulario', label: 'Formulario' },
-  { id: 'metas', label: 'Metas y SLA' },
+  { id: 'metas', label: 'Metas de atención' },
   { id: 'modos', label: 'Modo de atención' },
   { id: 'marcador', label: 'Marcador y listas' },
 ]
@@ -461,9 +476,9 @@ function TabDispositions({ cfg, up, ro }) {
   const set = (i, patch) => up({ dispositions: list.map((d, k) => (k === i ? { ...d, ...patch } : d)) })
   return (
     <div class="card" style="max-width:900px">
-      <div class="card-title">Árbol de tipificación</div>
+      <div class="card-title">Resultados de la llamada o el chat</div>
       <p class="small muted" style="margin-top:0">El agente elige un resultado y, si tiene, su detalle. El tipo de resultado alimenta la contactabilidad y los reintentos del marcador.</p>
-      <Check checked={cfg.require_disposition} disabled={ro} onChange={(v) => up({ require_disposition: v })}>Pedir tipificación antes de cerrar</Check>
+      <Check checked={cfg.require_disposition} disabled={ro} onChange={(v) => up({ require_disposition: v })}>Pedir el resultado antes de cerrar</Check>
       {list.map((d, i) => (
         <div key={i} class="cc-disp">
           <div class="cc-disp-row">
@@ -495,7 +510,7 @@ function TabGoals({ cfg, up, ro }) {
   const num = (k, v) => up({ goals: { ...g, [k]: Number(v) } })
   return (
     <div class="card" style="max-width:640px">
-      <div class="card-title">Metas y SLA</div>
+      <div class="card-title">Metas de atención</div>
       <div class="cc-grid2">
         <Field label="Nivel de servicio (%)"><input type="number" min="1" max="100" value={g.sl_pct} disabled={ro} onInput={(e) => num('sl_pct', e.target.value)} /></Field>
         <Field label="…atendidas en (segundos)"><input type="number" min="5" max="3600" value={g.sl_sec} disabled={ro} onInput={(e) => num('sl_sec', e.target.value)} /></Field>
@@ -678,12 +693,12 @@ function TabDialer({ api, c, cfg, up, ro, me, phone, setMode }) {
               <Field label="a"><input type="time" value={d.legal_hours.weekend.to} disabled={ro} onInput={(e) => set({ legal_hours: { ...d.legal_hours, weekend: { ...d.legal_hours.weekend, to: e.target.value } } })} /></Field>
             </div>
           )}
-          <div class="card-title" style="margin-top:14px">Tipificación automática</div>
-          <p class="small muted" style="margin-top:0">Lo que el marcador resuelve sin asesor se tipifica solo. Elige la tipificación de tu árbol o deja la del sistema.</p>
+          <div class="card-title" style="margin-top:14px">Resultado automático</div>
+          <p class="small muted" style="margin-top:0">A lo que el marcador resuelve sin asesor se le pone resultado solo. Elige uno de los tuyos o deja el del sistema.</p>
           {[['no_answer', 'No contesta'], ['busy', 'Ocupado'], ['machine', 'Buzón de voz'], ['failed', 'Fallida (número inválido o sin ruta)'], ['abandoned', 'Abandonada'], ['delivered', 'Mensaje entregado (automático)']].map(([k, t]) => (
             <Field key={k} label={t}>
               <select value={d.auto_codes[k]} disabled={ro} onChange={(e) => set({ auto_codes: { ...d.auto_codes, [k]: e.target.value } })}>
-                <option value="">La del sistema</option>
+                <option value="">El del sistema</option>
                 {cfg.dispositions.flatMap((x) => (x.children.length ? x.children.map((ch) => [`${x.code}/${ch.code}`, `${x.label} · ${ch.label}`]) : [[x.code, x.label]])).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
             </Field>

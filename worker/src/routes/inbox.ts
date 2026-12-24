@@ -122,8 +122,8 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
       ready: inboxReady(env),
       // Contact Center: nombre y usuarios simultáneos (limit null = sin límite)
       cc: cc
-        ? { id: cc.id, name: cc.label || cc.name, domain: cc.name, ai: Boolean(cc.ai), concurrent: { limit: cc.concurrent, online }, enabled: pr.cc }
-        : { id: null, name: tenant.name, domain: null, ai: false, concurrent: { limit: null, online }, enabled: pr.cc },
+        ? { id: cc.id, name: cc.label || cc.name, label: cc.label, logo_v: publicCc(cc).logo_v, domain: cc.name, ai: Boolean(cc.ai), concurrent: { limit: cc.concurrent, online }, enabled: pr.cc }
+        : { id: null, name: tenant.name, label: null, logo_v: null, domain: null, ai: false, concurrent: { limit: null, online }, enabled: pr.cc },
       // Con el chat apagado (y sin conversaciones abiertas) la Bandeja no sale en el menú
       chat: cc ? await ccChat(env, cc) : { enabled: true, chosen: false, open: 0 },
       ccs: all.filter((x) => x.status === 'active').map((x) => publicCc(x)),

@@ -271,7 +271,7 @@ function Event({ api, x, manage, readOnly, reload }) {
       : x.type === 'conversation'
         ? `${x.channel === 'whatsapp' ? 'WhatsApp' : x.channel === 'call' ? 'Llamada con la IA' : 'Chat web'} · ${x.messages} ${x.messages === 1 ? 'mensaje' : 'mensajes'}${x.open ? ' · abierta' : ''}`
         : x.type === 'disposition'
-          ? `Tipificación: ${x.label}`
+          ? `Resultado: ${x.label}`
           : x.type === 'agenda'
             ? `Llamada agendada para ${date(x.due_at)} · ${AGENDA[x.status] || x.status}`
           : 'Nota'

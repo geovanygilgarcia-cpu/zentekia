@@ -225,7 +225,7 @@ export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactC
   const codes = new Set<string>()
   for (const d of cfg.dispositions) {
     for (const c of [d.code, ...d.children.map((x) => `${d.code}/${x.code}`)]) {
-      if (codes.has(c)) return `La tipificación «${c}» está repetida.`
+      if (codes.has(c)) return `El resultado «${c}» está repetido.`
       codes.add(c)
     }
   }
@@ -246,7 +246,7 @@ export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactC
   if (rd.enabled && !canOut(rd.number)) return `El número de remarcado ${rd.number} no está habilitado para llamadas de salida.`
   const sch = scheduleProblem(cfg.schedule)
   if (sch) return sch
-  for (const [k, v] of Object.entries(cfg.dialer.auto_codes)) if (v && !findDisposition(cfg, v)) return `La tipificación automática «${k}» (${v}) no está en el árbol de tipificaciones.`
+  for (const [k, v] of Object.entries(cfg.dialer.auto_codes)) if (v && !findDisposition(cfg, v)) return `El resultado automático «${k}» (${v}) no está en la lista de resultados de la campaña.`
   for (const w of [cfg.dialer.legal_hours.weekdays, cfg.dialer.legal_hours.weekend]) if (w.from >= w.to) return 'En el horario permitido para llamar, la hora de inicio debe ser antes de la de fin.'
   // Un canal solo en una campaña activa
   const active = await new CcOpsRepo(env.DB, tenant.id).activeCampaigns()

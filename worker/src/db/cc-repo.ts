@@ -3,7 +3,7 @@
   Cada uno tiene un nombre único en toda la plataforma, que es el dominio de sus usuarios (asesor1@nieves),
   sus propias licencias (se cobran por Contact Center), usuarios simultáneos y modo con o sin IA.
 */
-import type { ContactCenterRow } from './types'
+import { parseJson, type ContactCenterRow } from './types'
 import { DEFAULT_SEAT_PRICE_MICRO, isLicensedRole } from '../lib/products'
 
 export class ContactCenterRepo {
@@ -82,6 +82,8 @@ export function publicCc(c: ContactCenterRow, extra: { seats_used?: number; onli
     name: c.name,
     label: c.label,
     display_name: c.label || c.name,
+    /** Versión del logo (GET cc/logo?v=); null = sin logo */
+    logo_v: parseJson<{ logo_v?: number | null }>(c.settings_json, {}).logo_v ?? null,
     ai: Boolean(c.ai),
     seats: c.seats,
     seat_price_micro: c.seat_price_micro,

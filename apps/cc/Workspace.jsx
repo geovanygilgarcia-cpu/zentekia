@@ -20,7 +20,7 @@ export function DispositionPicker({ tree, value, onChange, disabled }) {
   const p = tree.find((d) => d.code === parent)
   return (
     <>
-      <Field label="Tipificación *">
+      <Field label="Resultado *">
         <select value={parent || ''} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
           <option value="">Elige el resultado…</option>
           {tree.map((d) => <option key={d.code} value={d.code}>{d.label}</option>)}
@@ -83,7 +83,7 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
   const camp = w.campaign
 
   const save = async (close) => {
-    const r = await run(() => api.post(`cc/conversations/${c.id}/disposition`, { code, form: formValues(camp.form, form), note: note || undefined, close }), close ? 'Tipificada y cerrada' : 'Tipificación guardada')
+    const r = await run(() => api.post(`cc/conversations/${c.id}/disposition`, { code, form: formValues(camp.form, form), note: note || undefined, close }), close ? 'Resultado guardado y conversación cerrada' : 'Resultado guardado')
     if (r) {
       if (r.wrap_sec) toast(`Postllamada: ${r.wrap_sec} s antes de recibir otra`)
       window.dispatchEvent(new CustomEvent('zk:me'))
@@ -111,7 +111,7 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
           {w.ai_mode && <span class="cc-tag ai">{w.ai_mode}</span>}
         </div>
       ) : (
-        <p class="small muted" style="margin:0">Este canal no está en ninguna campaña activa: no hay formulario ni tipificación.</p>
+        <p class="small muted" style="margin:0">Este canal no está en ninguna campaña activa: no hay formulario ni resultados que elegir.</p>
       )}
       {w.person_id && <button type="button" class="b b-outline b-sm" onClick={() => setHist(true)}>Historial del contacto</button>}
       {w.person_id && !readOnly && agenda.campaigns.length > 0 && <button type="button" class="b b-outline b-sm" onClick={() => setPlan(true)}>Agendar llamada</button>}
@@ -129,7 +129,7 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
               {sug.reply && <div class="cc-sug">{sug.reply}</div>}
               <div class="row" style="gap:6px;display:flex;flex-wrap:wrap">
                 {sug.reply && mine && <button type="button" class="b b-primary b-sm" onClick={() => window.dispatchEvent(new CustomEvent('zk:compose', { detail: sug.reply }))}>Usar respuesta</button>}
-                {sug.disposition && <span class="small muted">Tipificación sugerida aplicada abajo</span>}
+                {sug.disposition && <span class="small muted">Resultado sugerido aplicado abajo</span>}
               </div>
               <p class="small muted" style="margin:0">La IA sugiere; tú decides qué enviar.</p>
             </>
@@ -139,7 +139,7 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
 
       {camp && (
         <div class="ib-box">
-          <span class="lead-sec-t">Formulario y tipificación</span>
+          <span class="lead-sec-t">Formulario y resultado</span>
           <DraftNote draft={draft} restored={restored} />
           <FormFields fields={camp.form} values={form} set={(v) => set({ form: v })} disabled={!canWork} />
           <DispositionPicker tree={camp.dispositions} value={code} onChange={(v) => set({ code: v })} disabled={!canWork} />
@@ -148,11 +148,11 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
           </Field>
           {canWork && (
             <div class="cc-work-actions">
-              {c.status !== 'closed' && (mine || me.lead) && <button type="button" class="b b-primary b-sm" disabled={busy || !code} onClick={() => save(true)}>Tipificar y cerrar</button>}
+              {c.status !== 'closed' && (mine || me.lead) && <button type="button" class="b b-primary b-sm" disabled={busy || !code} onClick={() => save(true)}>Guardar y cerrar</button>}
               <button type="button" class="b b-outline b-sm" disabled={busy || !code} onClick={() => save(false)}>Solo guardar</button>
             </div>
           )}
-          {camp.require_disposition && c.status !== 'closed' && <p class="small muted" style="margin:6px 0 0">Esta campaña pide tipificar antes de cerrar.</p>}
+          {camp.require_disposition && c.status !== 'closed' && <p class="small muted" style="margin:6px 0 0">Esta campaña pide el resultado antes de cerrar.</p>}
         </div>
       )}
 
@@ -182,7 +182,7 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
 
       {w.dispositions.length > 0 && (
         <div class="ib-box">
-          <span class="lead-sec-t">Historial de tipificación</span>
+          <span class="lead-sec-t">Historial de resultados</span>
           <ul class="ib-history">
             {w.dispositions.map((x) => (
               <li key={x.id}>
@@ -220,7 +220,7 @@ function CaseDialog({ api, conv, onClose, done }) {
       <form onSubmit={go}>
         <Field label="Asunto"><input value={subject} required minLength={3} maxLength={140} autoFocus onInput={(e) => setSubject(e.target.value)} placeholder="Cobro duplicado" /></Field>
         <div class="cc-grid2">
-          <Field label="SLA (horas)"><input type="number" min="1" max="720" value={sla} onInput={(e) => setSla(e.target.value)} /></Field>
+          <Field label="Plazo (horas)"><input type="number" min="1" max="720" value={sla} onInput={(e) => setSla(e.target.value)} /></Field>
           <Field label="Prioridad">
             <select value={priority} onChange={(e) => setPriority(e.target.value)}>
               <option value="low">Baja</option>
