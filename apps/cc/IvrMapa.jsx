@@ -1,23 +1,24 @@
 /*
-  Vista de mapa del IVR: cada menú es una caja y cada tecla una línea a su destino. Se arrastra el punto de una tecla
+  Vista de mapa del IVR: cada menú y cada paso es una caja, y cada tecla o salida una línea a su destino. Se arrastra el punto
   a otra caja para cambiarle el destino; con un clic se edita la caja. En rojo, lo que falta. Las cajas se acomodan
   solas (ivr-graph.js). Sin arrastrar (teclado, celular) el destino se elige en el panel de la caja.
 */
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { toast } from '../shared/toast.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
+import { AddStep, STEP_KIND } from './IvrPasos.jsx'
 import { ROW, TITLE, W, exitPoint, ivrGraph, path } from './ivr-graph.js'
 
-const KIND = { in: ['phone', 'Entrada'], menu: ['list', 'Menú'], campaign: ['users', 'Campaña'], message: ['chat', 'Mensaje y colgar'] }
+const KIND = { in: ['phone', 'Entrada'], menu: ['list', 'Menú'], campaign: ['users', 'Campaña'], message: ['chat', 'Mensaje y colgar'], mailbox: ['inbox', 'Buzón de voz'], ...Object.fromEntries(Object.entries(STEP_KIND).map(([k, v]) => [k, [v.icon, v.label]])) }
 
-export function IvrMap({ cfg, campaigns, ro, trail, setAction, addMenu, renderPanel, tester }) {
+export function IvrMap({ cfg, campaigns, connections, ro, trail, setAction, addMenu, addStep, renderPanel, tester }) {
   const [sel, setSel] = useState(null)
   const [extra, setExtra] = useState([])
   const [drag, setDrag] = useState(null)
   const [room, setRoom] = useState(0)
   const area = useRef(null)
   const canvas = useRef(null)
-  const g = ivrGraph(cfg, campaigns, extra)
+  const g = ivrGraph(cfg, campaigns, connections, extra)
   // Se encoge un poco para que quepa completo; más chico ya no se leería, y entonces se recorre
   const scale = room ? Math.min(1, Math.max(0.8, room / g.width)) : 1
   useEffect(() => {
@@ -29,6 +30,7 @@ export function IvrMap({ cfg, campaigns, ro, trail, setAction, addMenu, renderPa
   const node = byId[sel]
   const lit = new Set(trail.flatMap((id) => g.edges.filter((e) => e.id === id).flatMap((e) => [e.id, e.from, e.to])))
   const loose = campaigns.filter((c) => !byId[`c:${c.id}`])
+  const boxes = campaigns.filter((c) => !byId[`v:${c.id}`])
 
   const at = (e) => {
     const r = area.current.getBoundingClientRect()
@@ -57,13 +59,14 @@ export function IvrMap({ cfg, campaigns, ro, trail, setAction, addMenu, renderPa
     const { from, row } = drag
     setDrag(null)
     setSel(from)
-    if (!to || to.kind === 'in') return
+    if (!to || to.kind === 'in' || to.id === from) return
     if (from === 'in' && to.kind === 'menu') return toast('Si no marca nada, elige una campaña o un mensaje: con un menú se quedaría dando vueltas.', true)
     if (to.kind === 'message') {
       if (!g.edges.some((x) => x.from === from && x.row === row && x.to === to.id)) setAction(from, row, { type: 'message', text: to.title === 'Sin texto' ? '' : to.title })
       return
     }
-    setAction(from, row, to.kind === 'menu' ? { type: 'menu', menu_id: to.id.slice(2) } : { type: 'campaign', campaign_id: to.id.slice(2) })
+    const id = to.id.slice(2)
+    setAction(from, row, to.kind === 'menu' ? { type: 'menu', menu_id: id } : to.kind in STEP_KIND ? { type: 'step', step_id: id } : { type: to.kind, campaign_id: id })
   }
 
   return (
@@ -71,13 +74,15 @@ export function IvrMap({ cfg, campaigns, ro, trail, setAction, addMenu, renderPa
       {!ro && (
         <div class="cc-im-bar">
           {cfg.menus.length < 20 && <button type="button" class="b b-outline b-sm" onClick={() => setSel(`m:${addMenu()}`)}><Icon name="plus" size={14} /> Submenú</button>}
-          {loose.length > 0 && (
-            <select value="" aria-label="Poner una campaña en el mapa" onChange={(e) => { if (e.target.value) { setExtra([...extra, e.target.value]); setSel(`c:${e.target.value}`) } }}>
-              <option value="">+ Campaña</option>
-              {loose.map((c) => <option key={c.id} value={c.id}>{c.name}{c.status === 'active' ? '' : ' (no activa)'}</option>)}
+          {cfg.steps.length < 37 && <AddStep onAdd={(kind) => setSel(addStep(kind))} />}
+          {loose.length + boxes.length > 0 && (
+            <select value="" aria-label="Poner una campaña o su buzón en el mapa" onChange={(e) => { if (e.target.value) { setExtra([...extra, e.target.value]); setSel(e.target.value) } }}>
+              <option value="">+ Campaña o buzón</option>
+              {loose.map((c) => <option key={c.id} value={`c:${c.id}`}>{c.name}{c.status === 'active' ? '' : ' (no activa)'}</option>)}
+              {boxes.map((c) => <option key={c.id} value={`v:${c.id}`}>Buzón de {c.name}</option>)}
             </select>
           )}
-          <span class="small muted">Arrastra el punto de una tecla a otra caja para cambiar a dónde va.</span>
+          <span class="small muted">Arrastra el punto de una tecla o salida a otra caja para cambiar a dónde va.</span>
         </div>
       )}
       {g.issues.length > 0 && (

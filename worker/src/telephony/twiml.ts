@@ -37,8 +37,8 @@ export const sayOnly = (text: string, voice?: string) => messageAndHangup(text, 
 
 const play = (url: string) => `<Play>${esc(url)}</Play>`
 
-/** Pasos del IVR → TwiML. key: a dónde manda la tecla · hold: qué se oye en la cola · conf: avisos de la sala · record: aviso de grabación lista (null = no grabar) */
-export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; hold: string; conf: string; record?: string | null; voice?: string }) {
+/** Pasos del IVR → TwiML. key: a dónde manda la tecla · hold: qué se oye en la cola · conf: avisos de la sala · record: aviso de grabación lista (null = no grabar) · voicemail: aviso del mensaje de voz */
+export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; hold: string; conf: string; record?: string | null; voicemail?: string; voice?: string }) {
   const one = (s: VoiceStep): string => {
     switch (s.do) {
       case 'say':
@@ -47,9 +47,14 @@ export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; 
         return play(s.url)
       case 'gather':
         // actionOnEmptyResult: si no marca nada también avisa (Digits vacío). «#» termina la captura salvo que sea una opción
-        return `<Gather input="dtmf" numDigits="1" timeout="${s.timeout_sec}"${s.hash ? ' finishOnKey=""' : ''} action="${esc(o.key)}" method="POST" actionOnEmptyResult="true">${s.prompt.map(one).join('')}</Gather>`
+        return `<Gather input="dtmf" numDigits="${s.digits ?? 1}" timeout="${s.timeout_sec}"${s.hash ? ' finishOnKey=""' : ''} action="${esc(o.key)}" method="POST" actionOnEmptyResult="true">${s.prompt.map(one).join('')}</Gather>`
       case 'queue':
         return `<Dial><Conference beep="false" startConferenceOnEnter="false" endConferenceOnExit="true" waitUrl="${esc(o.hold)}" waitMethod="POST" statusCallback="${esc(o.conf)}" statusCallbackMethod="POST" statusCallbackEvent="end leave"${recordAttrs(o.record)}>${esc(o.room)}</Conference></Dial>`
+      case 'next':
+        return `<Redirect method="POST">${esc(o.key)}</Redirect>`
+      case 'record':
+        // Al terminar (o si cuelga) Twilio avisa a key con la duración; el audio llega aparte, a recording
+        return `<Record maxLength="${s.max_sec}" timeout="5" finishOnKey="#" playBeep="true" trim="trim-silence" action="${esc(o.key)}" method="POST"${o.voicemail ? ` recordingStatusCallback="${esc(o.voicemail)}" recordingStatusCallbackMethod="POST"` : ''}/>`
       case 'hangup':
         return '<Hangup/>'
     }

@@ -82,6 +82,7 @@ import {
 import { buildLive, buildReport } from '../lib/cc-reports'
 import { ccTelRoutes, dialerLive, publicContact } from './cc-tel'
 import { ccIvrRoutes } from './cc-ivr'
+import { ccApiRoutes } from './cc-api'
 import { ccRecordingRoutes } from './cc-recordings'
 import { ccPeopleRoutes } from './cc-people'
 import { campaignsToday, ccHomeRoutes } from './cc-home'
@@ -90,9 +91,10 @@ import { inboundCheck } from '../telephony/inbound-check'
 import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
 import { aiAllowed, closeByUser, InboxError, addNote, inboxEvent, userEvent } from '../inbox/core'
 import { checkFlow, flowSchema, sampleFlow, stepFlow, type FlowState } from '../inbox/flows'
-import { channelCreds, sendTemplateToContact } from '../channels/outbound'
+import { channelCreds } from '../channels/outbound'
 import { connectorFor, digits, WaError } from '../channels/whatsapp'
 import { portalUrl } from '../lib/hosts'
+import { sendCampaignTemplate } from '../lib/cc-missed'
 import { ccAiPrompt } from '../lib/provision'
 
 const DAY = 86_400_000
@@ -521,7 +523,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
 
   /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) · llamadas y grabaciones (cc-recordings.ts) · contactos (cc-people.ts) ---------- */
   const telCtx = { env, request, url, tenant, me, cc, perms, need, isAdmin, check: () => void guard(request, env, auth), campaignOr404, audit }
-  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub)) ?? (await ccHomeRoutes({ ...telCtx, team }, sub))
+  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccApiRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub)) ?? (await ccHomeRoutes({ ...telCtx, team }, sub))
   if (tel) return tel
 
   /* ---------- marcador: listas, contactos, exclusiones ---------- */
@@ -672,20 +674,10 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       const vars: Record<string, string> = { nombre: ct.name ?? '', telefono: ct.phone ?? '', correo: ct.email ?? '', ...parseJson<Record<string, string>>(ct.data_json, {}) }
       const params = tpl!.params.map((k) => vars[k] ?? '')
       // Conversación nueva del contacto: su respuesta llega a la bandeja (o a la IA) con la campaña de este canal
-      const visitor = `wa:${ct.phone}`
-      let conv = await chRepo.openConversation(ch!.id, visitor)
-      if (!conv) {
-        const id = crypto.randomUUID()
-        await repo.createConversation({ id, agent_id: agent!.id, visitor_id: visitor, origin: `whatsapp:+${ch!.phone}`, country: null, channel: 'whatsapp' })
-        await chRepo.attach(id, ch!.id, { phone: ct.phone!, name: ct.name })
-        conv = await chRepo.openConversation(ch!.id, visitor)
-      }
-      if (!conv) continue
-      await env.DB.prepare('UPDATE conversations SET campaign_id = ? WHERE tenant_id = ? AND id = ?').bind(c.id, tenant.id, conv.id).run()
-      const msg = await new InboxRepo(env.DB, tenant.id).insert({ conversation_id: conv.id, role: 'assistant', sender: 'system', author_id: me.id, kind: 'text', content: `📋 Plantilla «${tpl!.name}» · ${params.join(' · ')}` })
       try {
-        await sendTemplateToContact(env, tenant.id, { ...conv, channel: 'whatsapp', channel_id: ch!.id }, msg.id, { name: tpl!.name, language: tpl!.language, params })
-        await env.DB.prepare("UPDATE cc_contacts SET attempts = attempts + 1, last_at = ?, status = 'done', last_code = 'plantilla_enviada', conversation_id = ? WHERE tenant_id = ? AND id = ?").bind(Date.now(), conv.id, tenant.id, ct.id).run()
+        const convId = await sendCampaignTemplate(env, tenant.id, { campaignId: c.id, channel: ch!, agentId: agent!.id, phone: ct.phone!, name: ct.name, template: { name: tpl!.name, language: tpl!.language }, params, authorId: me.id })
+        if (!convId) continue
+        await env.DB.prepare("UPDATE cc_contacts SET attempts = attempts + 1, last_at = ?, status = 'done', last_code = 'plantilla_enviada', conversation_id = ? WHERE tenant_id = ? AND id = ?").bind(Date.now(), convId, tenant.id, ct.id).run()
         sent++
       } catch (e) {
         await env.DB.prepare("UPDATE cc_contacts SET attempts = attempts + 1, last_at = ?, status = 'failed', last_code = 'envio_fallido' WHERE tenant_id = ? AND id = ?").bind(Date.now(), tenant.id, ct.id).run()

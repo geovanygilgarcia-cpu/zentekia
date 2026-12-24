@@ -44,6 +44,8 @@ TWILIO_AUTH_TOKEN = "tw_test_token"
 # Las grabaciones se piden a un Twilio simulado que levanta la prueba en el puerto 8797
 TWILIO_ACCOUNT_SID = "AC_test"
 TWILIO_API_BASE = "http://127.0.0.1:8797"
+# API del cliente que consulta el IVR: la levanta la prueba en el puerto 8796 (único origen http permitido)
+CC_API_TEST_ORIGIN = "http://127.0.0.1:8796"
 # Correo simulado que levanta la prueba de recuperación en el puerto 8798
 RESEND_API_KEY = "re_test"
 RESEND_BASE = "http://127.0.0.1:8798"

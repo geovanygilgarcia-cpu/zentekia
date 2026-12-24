@@ -1894,7 +1894,7 @@ test('ivr v16: números de la troncal, elección de IVR, revisión de la configu
   assert.equal(m.addCampaign(withMenu([...'1234567890'].map((digit) => ({ ...ok, digit }))), { id: 'c3', name: 'X' }), null, 'sin teclas libres')
 
   // Mapa: cajas, líneas y lo que se marca en rojo
-  const { ivrGraph, stepEdge } = await import('../apps/cc/ivr-graph.js')
+  const { ivrGraph, trailOf } = await import('../apps/cc/ivr-graph.js')
   const camps = [{ id: 'c1', name: 'Ventas', status: 'active' }, { id: 'c2', name: 'Soporte', status: 'active' }]
   const mapa = ivrGraph(cfg, camps)
   assert.deepEqual(mapa.issues, [])
@@ -1902,10 +1902,19 @@ test('ivr v16: números de la troncal, elección de IVR, revisión de la configu
   const suelto = { id: 'menu_2', name: 'Suelto', prompt: { text: 'Volver, 9.', audio_url: '' }, options: [{ digit: '9', label: 'Volver', action: { type: 'menu', menu_id: 'principal' } }] }
   const mal = ivrGraph({ ...cfg, menus: [{ ...cfg.menus[0], options: [ok, { ...ok, digit: '2', action: { type: 'campaign', campaign_id: 'archivada' } }] }, suelto] }, [{ ...camps[0], status: 'paused' }])
   for (const re of [/Ventas» no está activa/, /tecla 2: falta elegir/, /«Suelto» no llega ninguna tecla/]) assert.ok(mal.issues.some((i) => re.test(i.text)), String(re))
-  const step = (status, ivr_path = '') => ({ call: { status, ivr_path } })
-  assert.equal(stepEdge(cfg, 'principal', '2', step('waiting')), 'm:principal|1')
-  assert.equal(stepEdge(cfg, 'principal', '2', step('ivr')), null, 'campaña no disponible: se repite el menú')
-  assert.equal(stepEdge(cfg, 'principal', null, step('completed', 'Sin opción válida')), 'in|1')
+  const step = (status, ivr_path = '', trace = []) => ({ call: { status, ivr_path }, trace })
+  assert.deepEqual(trailOf(cfg, 'principal', '2', step('waiting')), ['m:principal|1'])
+  assert.deepEqual(trailOf(cfg, 'principal', '2', step('ivr')), [], 'campaña no disponible: se repite el menú')
+  assert.deepEqual(trailOf(cfg, 'principal', null, step('completed', 'Sin opción válida')), ['in|1'])
+  // Con pasos: cada salida es una línea; lo que falta y lo suelto, en rojo
+  const paso = (id, o) => ({ id, name: id, ...o })
+  const ir = (step_id) => ({ type: 'step', step_id })
+  const alAsesor = { type: 'campaign', campaign_id: 'c1' }
+  const conPasos = { ...cfg, menus: [{ ...cfg.menus[0], options: [{ ...ok, action: ir('pide') }] }], steps: [paso('pide', { kind: 'ask', prompt: { text: 'Marque' }, min: 1, max: 4, next: ir('consulta'), fail: { type: 'mailbox', campaign_id: 'c2' } }), paso('consulta', { kind: 'api', connection_id: 'k1', next: ir('pide'), not_found: { type: 'message', text: 'No' }, error: alAsesor }), paso('suelto', { kind: 'say', prompt: { text: '' }, next: ir('borrado') })] }
+  const pasos = ivrGraph(conPasos, camps, [{ id: 'k1' }])
+  assert.deepEqual(pasos.edges.filter((e) => e.from.startsWith('s:')).map((e) => [e.id, e.to]), [['s:pide|0', 's:consulta'], ['s:pide|1', 'v:c2'], ['s:consulta|0', 's:pide'], ['s:consulta|1', 't:s:consulta:1'], ['s:consulta|2', 'c:c1']])
+  assert.deepEqual(pasos.issues.map((i) => i.node), ['s:suelto', 's:suelto', 's:suelto'])
+  assert.match(ivrGraph(conPasos, camps).issues.map((i) => i.text).join(), /elige la conexión a tu API/)
 
   const row = (id, numbers) => ({ id, config_json: JSON.stringify({ ...cfg, numbers }) })
   const rows = [row('todos', []), row('propio', ['+525500000001'])]
@@ -2879,6 +2888,7 @@ test('contact center v23: números con un solo destino, rotación de salida, ago
 function sql(command) {
   const r = spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'd1', 'execute', 'DB', '--local', '--persist-to', 'tests/.state', '--config', 'tests/wrangler.test.toml', '--command', command], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr + r.stdout)
+  return r.stdout
 }
 
 test('seguridad: límite de intentos por cuenta, 2FA, roles, colas y países permitidos', async () => {
@@ -3394,4 +3404,396 @@ test('contact center v24: inicio (llamadas de hoy, alertas y primeros pasos), li
   assert.equal((await other.own.cc('GET', `logo?cc=${ccId}`)).status, 404, 'otro cliente no puede ver este logo')
   assert.equal((await own.cc('PUT', 'brand', { logo: null })).status, 200)
   assert.equal((await ag1.cc('GET', 'logo')).status, 404)
+})
+
+/* ---------- v25: IVR que consulta la API del cliente, buzón, WhatsApp por llamada perdida, plantillas y números ---------- */
+
+/** Webhook de Twilio firmado */
+async function twHook(path, params) {
+  const p = `/v1/tel/twilio/${path}`
+  const sig = createHmac('sha1', 'tw_test_token').update(BASE + p + Object.keys(params).sort().map((k) => k + params[k]).join('')).digest('base64')
+  const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Twilio-Signature': sig }, body: new URLSearchParams(params) })
+  return r.text()
+}
+const callIdIn = (xml) => xml.match(/([0-9a-f]{8}-[0-9a-f-]{27})/)?.[1]
+
+test('ivr v25: datos de la llamada, direcciones permitidas, comparar y horario (unidad)', async () => {
+  const m = await unit("export { CallVars, spoken, shown, toNumber } from './worker/src/telephony/ivr-vars.ts'; export { checkApiUrl, pick, flatten, headerProblem } from './worker/src/lib/cc-api.ts'; export { nextOpening } from './worker/src/lib/cc-campaign.ts'; export { renderSteps } from './worker/src/telephony/twiml.ts'")
+  // Ni redes internas, ni IP, ni el propio Zentekia, ni http
+  const env = { BASE_DOMAIN: 'zentekia.com' }
+  for (const bad of ['http://api.tienda.mx', 'https://localhost', 'https://localhost./x', 'https://127.0.0.1', 'https://2130706433/', 'https://0x7f.1/', 'https://169.254.169.254/latest', 'https://[::1]/', 'https://[::ffff:10.0.0.1]/', 'https://metadata.google.internal', 'https://10.1.2.3', 'https://8.8.8.8/x', 'https://dev.zentekia.com/v1', 'https://ZENTEKIA.com', 'https://intranet', 'https://u:p@api.tienda.mx', 'https://api.tienda.mx:22', 'file:///etc/passwd', 'no es una liga'])
+    assert.ok('error' in m.checkApiUrl(env, bad), bad)
+  assert.equal(m.checkApiUrl(env, 'https://api.tienda.mx/v1?k=1').url, 'https://api.tienda.mx/v1?k=1')
+  assert.ok('error' in m.checkApiUrl(env, 'http://127.0.0.1:8796/x'), 'el origen de pruebas no existe en producción')
+  for (const h of ['Host', 'content-length', 'CF-Connecting-IP', 'x y', 'Cookie']) assert.ok(m.headerProblem(h), h)
+  assert.equal(m.headerProblem('X-Api-Key'), null)
+
+  const v = new m.CallVars({ to_num: '+525511112222', did: '+525500000001', ivr_data: null, ivr_secret: null })
+  v.set('saldo', '1250.5', { label: 'Saldo', format: 'money' })
+  v.set('vence', '2026-12-31T00:00:00Z', { label: 'Vence', format: 'date' })
+  v.set('nip', '4321', { label: 'NIP', secret: true })
+  assert.equal(v.say('Debe {saldo}, vence el {vence}. NIP {nip}. Tel {telefono}'), 'Debe 1250 pesos con 50 centavos, vence el 31 de diciembre de 2026. NIP . Tel 5 5 1 1 1 1 2 2 2 2')
+  assert.equal(v.fill('/c/{telefono}?n={nip}', encodeURIComponent), '/c/5511112222?n=4321')
+  v.set('raro', '"},"admin":true,"x":"', { label: 'x' })
+  assert.deepEqual(v.fillJson({ a: '{raro}', n: '{nip:numero}', l: ['{telefono}'] }), { a: '"},"admin":true,"x":"', n: 4321, l: ['5511112222'] })
+  assert.doesNotMatch(v.json().data, /4321/, 'el NIP va aparte')
+  assert.match(m.shown('1250.5', 'money'), /\$1,250\.50/)
+  assert.equal(m.toNumber('$1,250.50'), 1250.5)
+  assert.equal(m.pick({ a: [{ b: 0 }] }, 'a[0].b'), '0')
+  assert.equal(m.pick({ a: {} }, 'a.constructor'), null)
+  assert.equal(m.pick({ a: ' ' }, 'a'), null)
+  assert.deepEqual(m.flatten({ c: { saldo: 5, x: null }, l: ['a'] }), [{ path: 'c.saldo', value: '5' }, { path: 'c.x', value: '' }, { path: 'l[0]', value: 'a' }])
+
+  // Viernes 25 dic 2026, 20:00 en CDMX → lunes 9:00
+  const sch = { tz: 'America/Mexico_City', days: [1, 2, 3, 4, 5].map((d) => ({ d, from: '09:00', to: '19:00' })) }
+  const fri = Date.parse('2026-12-26T02:00:00Z')
+  assert.equal(new Date(m.nextOpening(sch, fri)).toISOString(), '2026-12-28T15:00:00.000Z')
+  const open = Date.parse('2026-12-28T18:00:00Z')
+  assert.equal(m.nextOpening(sch, open), open)
+  const u = { room: 'r', key: 'https://x/ivr/1', hold: 'h', conf: 'c', voicemail: 'https://x/recording/1' }
+  assert.match(m.renderSteps([{ do: 'gather', prompt: [], timeout_sec: 6, hash: false, digits: 8 }], u), /numDigits="8"/)
+  assert.match(m.renderSteps([{ do: 'say', text: 'Un momento' }, { do: 'next' }], u), /<Redirect method="POST">https:\/\/x\/ivr\/1<\/Redirect>/)
+  assert.match(m.renderSteps([{ do: 'record', max_sec: 90 }], u), /<Record maxLength="90" [^>]*action="https:\/\/x\/ivr\/1"[^>]*recordingStatusCallback="https:\/\/x\/recording\/1"/)
+})
+
+test('contact center v25: el IVR consulta la API del cliente, y el asesor ve los datos', async (t) => {
+  // API del cliente: saldo por número de cliente y NIP
+  const seen = []
+  const srv = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x')
+      seen.push({ method: req.method, path: u.pathname + u.search, auth: req.headers['x-llave'] || req.headers.authorization, type: req.headers['content-type'], body })
+      const send = (st, j, h = {}) => (res.writeHead(st, { 'Content-Type': 'application/json', ...h }), res.end(typeof j === 'string' ? j : JSON.stringify(j)))
+      if (u.pathname === '/token') return body.includes('client_secret=s3creto-oauth') ? send(200, { access_token: 'tok-abc-123456', expires_in: 3600 }) : send(401, {})
+      if (u.pathname === '/v1/oauth') return send(200, { auth: req.headers.authorization })
+      if (req.headers['x-llave'] !== 'llave-secreta-9876') return send(401, { error: 'no' })
+      if (u.pathname === '/v1/clientes/1001') return send(200, { cliente: { nombre: 'Rosa Díaz', saldo: 1250.5, vence: '2026-12-31', nip: '4321' }, eco: req.headers['x-llave'] })
+      if (u.pathname === '/v1/clientes/1002') return send(200, { cliente: { nombre: 'Sin saldo', saldo: null } })
+      if (u.pathname === '/v1/salta') return send(302, '', { Location: 'http://169.254.169.254/' })
+      if (u.pathname === '/v1/html') return send(200, '<h1>hola</h1>')
+      if (u.pathname === '/v1/cae') return send(500, {})
+      if (u.pathname === '/v1/grande') return send(200, JSON.stringify({ x: 'a'.repeat(300 * 1024) }))
+      if (u.pathname === '/v1/pagos') return send(200, { folio: 'F-77', recibido: JSON.parse(body) })
+      send(404, { error: 'no existe' })
+    })
+  })
+  await new Promise((ok) => srv.listen(8796, '127.0.0.1', ok))
+  t.after(() => srv.close())
+  const API = 'http://127.0.0.1:8796/v1'
+
+  const { own, ag1, sup, ccId, tenantId } = await ccTeam('api', [['ag1', 'agent'], ['sup', 'supervisor']])
+  const { id: camp } = await ccCampaign(own, 'Cobranza', {}, { mode: 'inbound' })
+
+  // Alta: solo administradores; la llave no vuelve a salir; nada de redes internas
+  const conn = { name: 'Sistema de cobranza', base_url: API, auth_type: 'header', auth_name: 'X-Llave', secret: 'llave-secreta-9876' }
+  assert.equal((await ag1.cc('POST', 'api-conns', conn)).status, 403)
+  assert.equal((await sup.cc('POST', 'api-conns', conn)).status, 403)
+  for (const base_url of ['http://127.0.0.1:9999', 'https://169.254.169.254', 'https://localhost', 'http://api.tienda.mx']) assert.equal((await own.cc('POST', 'api-conns', { ...conn, base_url })).status, 400, base_url)
+  assert.equal((await own.cc('POST', 'api-conns', { ...conn, secret: '' })).status, 400, 'sin llave')
+  assert.equal((await own.cc('POST', 'api-conns', { ...conn, auth_name: 'Host' })).status, 400)
+  const made = await own.cc('POST', 'api-conns', conn)
+  assert.equal(made.status, 200, made.text)
+  const cid = made.json.id
+  const list = await own.cc('GET', 'api-conns')
+  assert.equal(list.json.items[0].has_secret, true)
+  assert.doesNotMatch(list.text, /llave-secreta|secret_enc/)
+  assert.doesNotMatch(sql(`SELECT secret_enc FROM cc_api_conns WHERE id = '${cid}'`), /llave-secreta/, 'cifrada en la base')
+  // Editar sin escribirla la conserva; a otro servidor no se va sola
+  assert.equal((await own.cc('PUT', `api-conns/${cid}`, { ...conn, name: 'Cobranza API', secret: '' })).status, 200)
+  assert.match((await own.cc('PUT', `api-conns/${cid}`, { ...conn, base_url: 'https://api.otro-servidor.mx', secret: '' })).json.error.message, /escribe otra vez/)
+  assert.equal((await own.cc('PUT', `api-conns/${cid}`, { ...conn, auth_type: 'query', auth_name: 'k', secret: '' })).status, 400)
+
+  // Probar
+  const probe = async (path, extra = {}, id = cid) => (await own.cc('POST', `api-conns/${id}/test`, { path, ...extra })).json
+  const ok = await probe('/clientes/{cliente}', { vars: { cliente: '1001' } })
+  assert.equal(ok.ok, true, JSON.stringify(ok))
+  assert.ok(ok.fields.some((f) => f.path === 'cliente.saldo' && f.value === '1250.5'))
+  assert.doesNotMatch(JSON.stringify(ok), /llave-secreta/, 'aunque la API la repita')
+  assert.equal((await probe('/clientes/9')).status, 404)
+  assert.match((await probe('/salta')).error, /redirección/)
+  assert.match((await probe('/html')).error, /no es JSON/)
+  assert.match((await probe('/grande')).error, /demasiado grande/)
+  const n0 = seen.length
+  assert.match((await probe('/clientes/{cliente}', { vars: { cliente: '..' } })).error, /no es válido/)
+  await probe('@169.254.169.254/x')
+  await probe('//169.254.169.254/x')
+  await probe('/clientes/{cliente}', { vars: { cliente: '1001/../../token?x=1' } })
+  assert.deepEqual(seen.slice(n0).map((x) => x.path), ['/v1/@169.254.169.254/x', '/v1/169.254.169.254/x', '/v1/clientes/1001%2F..%2F..%2Ftoken%3Fx%3D1'], 'nada sale del servidor de la conexión')
+  const post = await probe('/pagos', { method: 'POST', body: '{"cliente":"{cliente}","monto":"{monto:numero}"}', vars: { cliente: 'a","x":"', monto: '10.5' } })
+  assert.deepEqual(JSON.parse(post.text).recibido, { cliente: 'a","x":"', monto: 10.5 })
+  assert.match((await probe('/pagos', { method: 'POST', body: '{mal' })).error, /JSON válido/)
+  // OAuth2
+  const oa = await own.cc('POST', 'api-conns', { name: 'OAuth', base_url: API, auth_type: 'oauth2', auth_name: 'cli', secret: 's3creto-oauth', token_url: 'http://127.0.0.1:8796/token' })
+  assert.equal(oa.status, 200, oa.text)
+  assert.equal((await probe('/oauth', {}, oa.json.id)).ok, true)
+  assert.equal(seen.at(-1).auth, 'Bearer tok-abc-123456')
+  // Otro Contact Center no la ve ni la usa
+  const other = await ccTeam('apix', [['ag1', 'agent']])
+  assert.equal((await other.own.cc('POST', `api-conns/${cid}/test`, {})).status, 404)
+  assert.deepEqual((await other.own.cc('GET', 'api-conns')).json.items, [])
+
+  // IVR: pide cliente y NIP, consulta, valida y dice el saldo
+  const go = { type: 'campaign', campaign_id: camp }
+  const step = (id) => ({ type: 'step', step_id: id })
+  const p = (text) => ({ text, audio_url: '' })
+  const ivrId = (await own.cc('POST', 'ivrs', { name: 'Saldos', campaign_id: camp })).json.id
+  const got = (await own.cc('GET', `ivrs/${ivrId}`)).json
+  assert.equal(got.connections.length, 2)
+  const config = {
+    ...got.config, max_tries: 2, greeting: p('Hola.'),
+    menus: [{ id: 'principal', name: 'Principal', prompt: p('Saldo, 1.'), options: [{ digit: '1', label: 'Saldo', action: step('cliente') }] }],
+    steps: [
+      { id: 'cliente', name: 'Pedir cliente', kind: 'ask', var: 'cliente', label: 'Número de cliente', prompt: p('Marque su número de cliente.'), min: 4, max: 6, next: step('nip'), fail: go },
+      { id: 'nip', name: 'Pedir NIP', kind: 'ask', var: 'nip', label: 'NIP', prompt: p('Marque su NIP.'), min: 4, max: 4, secret: true, next: step('consulta'), fail: go },
+      { id: 'consulta', name: 'Consultar saldo', kind: 'api', connection_id: cid, method: 'GET', path: '/clientes/{cliente}', fields: [{ var: 'nombre', label: 'Nombre', path: 'cliente.nombre' }, { var: 'saldo', label: 'Saldo', path: 'cliente.saldo', format: 'money' }, { var: 'nip_real', label: 'NIP real', path: 'cliente.nip', show: false, required: false }], wait_text: 'Un momento.', next: step('valida'), not_found: step('no_esta'), error: go },
+      { id: 'valida', name: 'Validar NIP', kind: 'check', var: 'nip', op: 'eq', value: '{nip_real}', yes: step('decir'), no: { type: 'message', text: 'NIP incorrecto.' } },
+      { id: 'decir', name: 'Decir saldo', kind: 'say', prompt: p('{nombre}, tu saldo es de {saldo}.'), next: go },
+      { id: 'no_esta', name: 'No está', kind: 'say', prompt: p('No encontramos ese cliente.'), next: go },
+    ],
+    on_fail: go,
+  }
+  const save = (c, status = 'active') => own.cc('PUT', `ivrs/${ivrId}`, { name: 'Saldos', status, config: c })
+  const with_ = (i, patch) => ({ ...config, steps: config.steps.map((s, k) => (k === i ? { ...s, ...patch } : s)) })
+  assert.match((await save(with_(2, { connection_id: 'otra' }), 'paused')).json.problem, /elige la conexión/)
+  assert.match((await save(with_(4, { prompt: p('{salario}') }), 'paused')).json.problem, /usa \{salario\}/)
+  assert.match((await save(with_(4, { next: step('nada') }))).json.error.message, /elige un paso/)
+  const saved = await save(config)
+  assert.equal(saved.status, 200, saved.text)
+  assert.deepEqual((await own.cc('GET', 'ivrs')).json.items[0].campaigns[0].id, camp, 'se sabe a qué campaña llega por los pasos')
+  assert.equal((await own.cc('DELETE', `api-conns/${cid}`)).status, 400, 'en uso no se borra')
+
+  const start = async () => (await own.cc('POST', `ivrs/${ivrId}/test`, { from: '5511112222' })).json.call.id
+  const key = async (id, digit) => (await own.cc('POST', `ivr-test/${id}/key`, { digit })).json
+  const said = (r) => r.steps.filter((s) => s.do === 'say').map((s) => s.text).join(' ')
+  await ag1.cc('PUT', 'state', { state: 'available' })
+  await ag1.cc('POST', 'dialer/join', { campaign_id: camp })
+  const c1 = await start()
+  assert.equal((await key(c1, '1')).steps[0].digits, 6)
+  assert.match(said(await key(c1, '12')), /no es válida/, 'faltan dígitos')
+  await key(c1, '1001')
+  const wait = await key(c1, '4321')
+  assert.deepEqual(wait.steps, [{ do: 'say', text: 'Un momento.' }, { do: 'next' }])
+  const done = await key(c1, null)
+  assert.equal(said(done), 'Rosa Díaz, tu saldo es de 1250 pesos con 50 centavos.')
+  assert.equal(done.steps.at(-1).do, 'queue')
+  assert.equal(seen.at(-1).auth, 'llave-secreta-9876')
+  const s = (await ag1.cc('GET', `dialer/session?campaign=${camp}`)).json
+  assert.equal(s.call.id, c1)
+  assert.deepEqual(s.call.ivr_data.map((x) => [x.label, x.value.replace(/\s/g, ' ')]), [['Número de cliente', '1001'], ['Nombre', 'Rosa Díaz'], ['Saldo', '$1,250.50']], 'ni el NIP ni lo oculto')
+  assert.doesNotMatch(sql(`SELECT ivr_data, ivr_secret, ivr_path FROM cc_calls WHERE id = '${c1}'`).replace(/nip_real.{0,60}/, ''), /4321/, 'el NIP no queda guardado')
+  await own.cc('POST', `ivr-test/${c1}/hangup`)
+  await ag1.cc('POST', 'dialer/leave', { campaign_id: camp })
+
+  // NIP equivocado, cliente que no está, dato vacío y API caída
+  const run4 = async (cliente, nip) => {
+    const id = await start()
+    await key(id, '1')
+    await key(id, cliente)
+    await key(id, nip)
+    const r = await key(id, null)
+    await own.cc('POST', `ivr-test/${id}/hangup`)
+    return r
+  }
+  assert.equal(said(await run4('1001', '0000')), 'NIP incorrecto.')
+  assert.match(said(await run4('5555', '0000')), /No encontramos/)
+  const empty = await run4('1002', '0000')
+  assert.match(said(empty), /No encontramos/)
+  assert.match(empty.call.ivr_path, /Consultar saldo: no encontrado/)
+  await save(with_(2, { path: '/cae' }))
+  const down = await run4('1001', '4321')
+  assert.equal(down.call.status, 'waiting', 'si no responde, pasa a un asesor')
+  assert.match(down.call.ivr_path, /HTTP 500/)
+  // Pasos en círculo: la llamada termina sola
+  await save({ ...config, steps: [{ id: 'cliente', name: 'A', kind: 'say', prompt: p('a'), next: step('b') }, { id: 'b', name: 'B', kind: 'say', prompt: p('b'), next: step('cliente') }] })
+  const loop = await start()
+  assert.equal((await key(loop, '1')).call.status, 'completed')
+
+  // El mismo recorrido por los webhooks de Twilio
+  await save(config)
+  const inbound = `inbound/${tenantId}/${ccId}`
+  const x1 = callIdIn(await twHook(inbound, { CallSid: `CAapi${run}`, From: '+525533330001', To: '+525500000055' }))
+  assert.match(await twHook(`ivr/${x1}`, { CallSid: `CAapi${run}`, Digits: '1' }), /numDigits="6"/)
+  await twHook(`ivr/${x1}`, { CallSid: `CAapi${run}`, Digits: '1001' })
+  assert.match(await twHook(`ivr/${x1}`, { CallSid: `CAapi${run}`, Digits: '4321' }), /Un momento\.<\/Say><Redirect/)
+  assert.match(await twHook(`ivr/${x1}`, { CallSid: `CAapi${run}` }), /1250 pesos con 50 centavos\.<\/Say><Dial>/)
+  await twHook('inbound-status', { CallSid: `CAapi${run}`, CallStatus: 'completed' })
+})
+
+test('contact center v25: buzón de voz, «te devolvemos la llamada» y WhatsApp por llamada perdida', async (t) => {
+  if (!bspServer?.listening) {
+    await startBsp()
+    t.after(() => bspServer.close())
+  }
+  const { own, ag1, ag2, ccId, tenantId, pd } = await ccTeam('buzon', [['ag1', 'agent'], ['ag2', 'agent']])
+  const { id: camp, config } = await ccCampaign(own, 'Ventas', {}, { mode: 'inbound' })
+  const inbound = `inbound/${tenantId}/${ccId}`
+  let n = 0
+  const sid = () => `CAbz${++n}${run}`
+  assert.equal((await admin.post(`/admin/v1/tenants/${tenantId}/contact-centers/${ccId}/numbers`, { number: '+525500000088', can_in: true, can_out: true })).status, 200)
+  const num = (await own.cc('GET', 'numbers')).json.items[0].id
+  const save = async (patch) => {
+    const r = await own.cc('PUT', `campaigns/${camp}`, { config: { ...config, ...patch }, in_numbers: [num] })
+    assert.equal(r.status, 200, r.text)
+  }
+  const ring = async (from, s = sid()) => {
+    const xml = await twHook(inbound, { CallSid: s, From: from, To: '+525500000088' })
+    return { s, xml, id: callIdIn(xml) }
+  }
+  const agenda = async (br = own) => (await br.cc('GET', br === own ? 'agenda?view=all' : 'agenda')).json.items
+  const callOf = async (id) => (await own.cc('GET', 'calls?limit=300')).json.items.find((c) => c.id === id)
+
+  // Nadie conectado: directo al buzón; marca 1 y queda en la Agenda
+  await save({ mailbox: { closed: true, busy: true } })
+  const a = await ring('+525540000001')
+  assert.match(a.xml, /no podemos contestarle.*o marque 1 y le devolvemos la llamada/)
+  assert.match(await twHook(`ivr/${a.id}`, { CallSid: a.s, Digits: '1' }), /Le devolvemos la llamada.*<Hangup\/>/)
+  let items = await agenda()
+  assert.deepEqual(items.map((x) => [x.person.phone, x.source, x.message]), [['+525540000001', 'callback', null]])
+  assert.ok(items[0].due)
+  const ca = await callOf(a.id)
+  assert.deepEqual([ca.status, ca.abandoned, ca.voicemail], ['abandoned', true, 'callback'])
+  // Reintento del proveedor: no duplica
+  await twHook(`ivr/${a.id}`, { CallSid: a.s, Digits: '1' })
+  assert.equal((await agenda()).length, 1)
+
+  // Deja un mensaje, aunque el aviso de «colgó» llegue primero
+  const b = await ring('+525540000002')
+  assert.match(await twHook(`ivr/${b.id}`, { CallSid: b.s }), /<Record maxLength="120"/)
+  await twHook('inbound-status', { CallSid: b.s, CallStatus: 'completed' })
+  const rec = `RE${'ab12'.repeat(8)}`
+  await twHook(`ivr/${b.id}`, { CallSid: b.s, Digits: 'hangup', RecordingUrl: `https://api.twilio.com/x/${rec}`, RecordingDuration: '32' })
+  await twHook(`recording/${b.id}`, { CallSid: b.s, RecordingSid: rec, RecordingStatus: 'completed', RecordingDuration: '32', RecordingUrl: `https://api.twilio.com/x/${rec}` })
+  const msg = (await agenda()).find((x) => x.person.phone === '+525540000002')
+  assert.match(msg.note, /mensaje de voz \(0:32\)/)
+  assert.equal(msg.message.sec, 32)
+  // Lo oye cualquiera del equipo; si la campaña es solo de otra persona, no
+  assert.equal((await ag1.cc('POST', `recordings/${msg.message.id}/link`, {})).status, 200)
+  const id1 = (await ag1.get(`${pd}/v1/inbox/bootstrap`)).json.me.id
+  await save({ mailbox: { closed: true, busy: true }, user_ids: [id1] })
+  assert.equal((await ag2.cc('POST', `recordings/${msg.message.id}/link`, {})).status, 404)
+  assert.equal((await ag1.cc('GET', 'agenda')).json.items.length, 2)
+  assert.equal((await ag2.cc('GET', 'agenda')).json.items.length, 0)
+
+  // Mensaje vacío: no deja pendiente · número privado: solo mensaje
+  const e = await ring('+525540000003')
+  await twHook(`ivr/${e.id}`, { CallSid: e.s })
+  assert.match(await twHook(`ivr/${e.id}`, { CallSid: e.s, RecordingUrl: 'x', RecordingDuration: '0' }), /Hasta luego/)
+  assert.equal((await agenda()).length, 2)
+  const priv = await ring('anonymous')
+  assert.match(priv.xml, /Deje su mensaje después del tono\.<\/Say><Record/)
+
+  // Una agenda ya acordada no se pierde: se le suma la nota
+  const person = msg.person.id
+  await own.cc('DELETE', `agenda/${msg.id}`)
+  const later = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 16)
+  assert.equal((await own.cc('POST', 'agenda', { person_id: person, campaign_id: camp, at: later, tz: 'UTC', user_id: id1, note: 'Quiere cotización' })).status, 200)
+  const again = await ring('+525540000002')
+  await twHook(`ivr/${again.id}`, { CallSid: again.s, Digits: '1' })
+  const merged = (await agenda()).filter((x) => x.person.id === person)
+  assert.equal(merged.length, 1)
+  assert.match(merged[0].note, /devolvamos la llamada · Quiere cotización/)
+  assert.deepEqual([merged[0].user_id, merged[0].due], [id1, true])
+
+  // Fuera de horario: el pendiente toca al abrir
+  const day = (new Date().getUTCDay() + 3) % 7
+  await save({ mailbox: { closed: true, busy: true, mode: 'callback' }, schedule: { ...config.schedule, days: [{ d: day, from: '09:00', to: '10:00' }], off_hours: 'message', off_message: 'Cerrado.' } })
+  const off = await ring('+525540000004')
+  assert.match(off.xml, /Cerrado\..*Marque 1 y le devolvemos la llamada/)
+  await twHook(`ivr/${off.id}`, { CallSid: off.s, Digits: '1' })
+  const next = (await agenda()).find((x) => x.person.phone === '+525540000004')
+  assert.ok(next.due_at > Date.now() + 86_400_000, 'para cuando abra')
+  assert.equal((await callOf(off.id)).status, 'completed', 'fuera de horario no cuenta como abandonada')
+
+  // Con asesores conectados espera su turno; cumplida la espera, sale de la cola al buzón sin contarse terminada
+  await save({ mailbox: { closed: false, busy: true, mode: 'voicemail' } })
+  await ag1.cc('PUT', 'state', { state: 'break' })
+  await ag1.cc('POST', 'dialer/join', { campaign_id: camp })
+  const q = await ring('+525540000005')
+  assert.match(q.xml, /<Conference/)
+  sql(`UPDATE cc_calls SET wait_until = 1 WHERE id = '${q.id}'`)
+  await twHook(`hold/${q.id}`, { CallSid: q.s })
+  assert.ok(await until(async () => ((await callOf(q.id)).status === 'mailbox' ? 1 : null)))
+  await twHook(`conf/${q.id}`, { StatusCallbackEvent: 'conference-end' })
+  assert.equal((await callOf(q.id)).status, 'mailbox')
+  assert.match(await twHook(`mailbox/${q.id}`, { CallSid: q.s }), /Deje su mensaje después del tono\.<\/Say><Record/)
+  await twHook(`ivr/${q.id}`, { CallSid: q.s, RecordingUrl: 'x', RecordingDuration: '4' })
+  assert.equal((await callOf(q.id)).status, 'abandoned')
+  assert.ok((await agenda()).some((x) => x.person.phone === '+525540000005'))
+
+  // ---- WhatsApp por llamada perdida ----
+  const ch = (await own.cc('GET', 'campaigns')).json.channels[0].id
+  const wa = await own.post(`${pd}/v1/whatsapp/${ch}`, { provider: 'ycloud', api_key: BSP_KEYS.yc, phone: '5215520000003' })
+  assert.equal(wa.status, 200, wa.text)
+  const channel_id = wa.json.channel.id
+  assert.equal((await own.cc('PUT', `campaigns/${camp}`, { config: { ...config, missed_wa: { enabled: true } } })).status, 400, 'falta la plantilla')
+  assert.equal((await own.cc('PUT', `campaigns/${camp}`, { config: { ...config, missed_wa: { enabled: true, channel_id: 'ajeno', name: 'x' } } })).status, 400)
+  const missed_wa = { enabled: true, channel_id, name: 'seguimiento', language: 'es_MX', params: ['nombre', 'campana'] }
+  await save({ missed_wa })
+  const sentTo = (d) => BSP.sent.filter((s) => JSON.stringify(s).includes(d))
+  const lost = async (from) => {
+    const c = await ring(from)
+    await twHook('inbound-status', { CallSid: c.s, CallStatus: 'completed' })
+    return c
+  }
+  const w1 = await lost('+525540000011')
+  const out = await bspWait((s) => JSON.stringify(s).includes('5540000011'))
+  assert.ok(out, 'no salió el WhatsApp')
+  assert.match(JSON.stringify(out), /seguimiento.*cliente.*Ventas/)
+  assert.ok(await until(async () => ((await callOf(w1.id)).missed_wa === 'sent' ? 1 : null)))
+  assert.equal(sql(`SELECT campaign_id FROM conversations WHERE visitor_id LIKE '%5540000011'`).includes(camp), true, 'la respuesta llega con su campaña')
+  // Uno por número al día; nunca a la lista de exclusión, ni en la prueba del IVR, ni si dejó mensaje
+  await lost('+525540000011')
+  await own.cc('POST', 'exclusions', { phones: ['5540000012'] })
+  await lost('+525540000012')
+  await save({ missed_wa, mailbox: { busy: true } })
+  await ag1.cc('POST', 'dialer/leave', { campaign_id: camp })
+  const left = await ring('+525540000013')
+  await twHook(`ivr/${left.id}`, { CallSid: left.s, Digits: '1' })
+  const hung = await ring('+525540000014')
+  await twHook('inbound-status', { CallSid: hung.s, CallStatus: 'completed' })
+  assert.ok(await bspWait((s) => JSON.stringify(s).includes('5540000014')), 'colgó en el buzón sin dejar nada')
+  await sleep(500)
+  assert.deepEqual([sentTo('5540000011').length, sentTo('5540000012').length, sentTo('5540000013').length], [1, 0, 0])
+  await own.del(`${pd}/v1/whatsapp/${ch}`)
+})
+
+test('contact center v25: plantillas por giro y todos los números en el panel de Zentekia', async () => {
+  const { own, ag1, ccId, tenantId } = await ccTeam('giro', [['ag1', 'agent']])
+  assert.equal((await ag1.cc('GET', 'blueprints')).status, 403)
+  const list = (await own.cc('GET', 'blueprints')).json.items
+  assert.deepEqual(list.map((b) => b.id), ['restaurante', 'cobranza', 'citas'])
+  for (const b of list) {
+    const r = await own.cc('POST', `blueprints/${b.id}`, { company: 'La Fonda' })
+    assert.equal(r.status, 200, r.text)
+    for (const id of r.json.campaigns) {
+      const c = (await own.cc('GET', `campaigns/${id}`)).json
+      assert.equal(c.status, 'active')
+      assert.ok(c.config.dispositions.length > 3 && c.config.form.length > 4, 'con resultados y formulario')
+      assert.equal((await own.cc('PUT', `campaigns/${id}`, { config: c.config })).status, 200, 'se puede guardar tal cual')
+    }
+    const i = (await own.cc('GET', `ivrs/${r.json.ivr_id}`)).json
+    assert.equal(i.status, 'paused')
+    assert.match(i.config.greeting.text, /La Fonda/)
+    // Lo que depende del negocio hay que escribirlo antes de contestar llamadas
+    if (b.id === 'cobranza') assert.equal(r.json.problem, null)
+    else assert.match(r.json.problem, /escribe el mensaje/)
+  }
+  assert.equal((await own.cc('POST', 'blueprints/citas', {})).status, 200)
+  assert.ok((await own.cc('GET', 'campaigns')).json.items.some((c) => c.name === 'Citas 2'))
+
+  // Números: de quién es, dónde se usa y cuáles están libres
+  const base = `/admin/v1/tenants/${tenantId}/contact-centers/${ccId}/numbers`
+  const suf = String(Date.now()).slice(-7)
+  for (const d of [1, 2, 3]) assert.equal((await admin.post(base, { number: `+5255${d}${suf}`, can_in: true, can_out: true })).status, 200)
+  const nums = (await own.cc('GET', 'numbers')).json.items
+  const cob = (await own.cc('GET', 'campaigns')).json.items.find((c) => c.name === 'Cobranza')
+  const cfg = (await own.cc('GET', `campaigns/${cob.id}`)).json.config
+  assert.equal((await own.cc('PUT', `campaigns/${cob.id}`, { config: { ...cfg, dialer: { ...cfg.dialer, out_numbers: [nums[1].number] } }, in_numbers: [nums[0].id] })).status, 200)
+  assert.equal((await own.get('/admin/v1/numbers')).status, 401)
+  const all = (await admin.get('/admin/v1/numbers')).json
+  const mine = all.items.filter((x) => x.tenant.id === tenantId)
+  assert.deepEqual(mine.map((x) => [x.number, x.dest?.name ?? null, x.out, x.free]), [[nums[0].number, 'Cobranza', [], false], [nums[1].number, null, ['Cobranza'], false], [nums[2].number, null, [], true]])
+  assert.equal(mine[0].cc.id, ccId)
 })

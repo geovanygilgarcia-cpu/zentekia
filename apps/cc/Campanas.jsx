@@ -25,16 +25,18 @@ const OUTCOME = { effective: 'Contacto efectivo', no_contact: 'No contacto', cal
 
 export default function Campanas({ api, me, campaignId, tab, readOnly }) {
   if (campaignId) return <Editor api={api} id={campaignId} tab={tab} readOnly={readOnly} me={me} />
-  return <List api={api} readOnly={readOnly} />
+  return <List api={api} me={me} readOnly={readOnly} />
 }
 
-function List({ api, readOnly }) {
+function List({ api, me, readOnly }) {
   const { data, error, reload } = useLoad(() => Promise.all([api.get('cc/campaigns'), api.get('cc/projects')]).then(([c, pr]) => ({ ...c, projectList: pr.items })))
   const [filter, setFilter] = useState('')
   const [find, setFind] = useState('')
   const [editProj, setEditProj] = useState(null)
   const [newCamp, setNewCamp] = useState(null) // proyecto elegido de inicio ('' = ninguno)
   const [busy, run] = useAction()
+  const [bp, setBp] = useState(false)
+  const canBp = !readOnly && me.perms.includes('flows.manage')
   if (!data) return <Loading error={error} />
   const archive = async (pr) => {
     if (!confirm(`¿Archivar el proyecto «${pr.name}»? Sus campañas archivadas o en borrador quedan sin proyecto visible.`)) return
@@ -55,6 +57,7 @@ function List({ api, readOnly }) {
       <PageHead title="Proyectos y campañas" sub="Cada proyecto agrupa campañas, por cliente o línea de negocio. Cada campaña tiene sus canales, equipo, horario y metas.">
         {!readOnly && (
           <div class="cc-page-acts">
+            {canBp && <button type="button" class="b b-outline" onClick={() => setBp(true)}><Icon name="spark" size={14} /> Usar plantilla</button>}
             <button type="button" class="b b-outline" onClick={() => setEditProj({})}><Icon name="plus" size={14} /> Nuevo proyecto</button>
             <button type="button" class="b b-primary" onClick={() => openNew(filter === '_none' ? '' : filter)}><Icon name="plus" size={14} /> Nueva campaña</button>
           </div>
@@ -77,6 +80,7 @@ function List({ api, readOnly }) {
           <b>Crea tu primera campaña</b>
           <span class="small">Nace en borrador, con resultados de ejemplo que puedes cambiar. Si atiendes a varios clientes, agrúpalas en proyectos.</span>
           {!readOnly && <button type="button" class="b b-primary" onClick={() => openNew('')}><Icon name="plus" size={14} /> Nueva campaña</button>}
+          {canBp && <button type="button" class="b b-outline" onClick={() => setBp(true)}><Icon name="spark" size={14} /> Empezar con una plantilla</button>}
         </div>
       ) : shown.length === 0 ? (
         <div class="card empty">Nada coincide con tu búsqueda. <button type="button" class="link" onClick={() => { setFind(''); setFilter('') }}>Ver todo</button></div>
@@ -133,6 +137,7 @@ function List({ api, readOnly }) {
         <p class="small" style="margin-bottom:0"><b>Regla de seguridad:</b> si la IA falla o no está configurada, la interacción sigue por la cola humana.</p>
       </details>
       {newCamp && <CampaignDialog api={api} projects={data.projectList} projectId={newCamp.projectId} onClose={() => setNewCamp(null)} />}
+      {bp && <BlueprintDialog api={api} onClose={() => setBp(false)} />}
       {editProj && <ProjectDialog api={api} pr={editProj} onClose={() => setEditProj(null)} onSaved={() => { setEditProj(null); reload() }} />}
     </>
   )
@@ -211,6 +216,48 @@ function CampaignDialog({ api, projects, projectId, onClose }) {
           <button class="b b-primary" disabled={busy || !f.name.trim() || Boolean(wrong)}>Crear campaña</button>
         </div>
       </form>
+    </Modal>
+  )
+}
+
+/** Plantillas por giro: campañas, resultados, formulario e IVR ya armados */
+function BlueprintDialog({ api, onClose }) {
+  const { data, error } = useLoad(() => api.get('cc/blueprints'))
+  const [id, setId] = useState(null)
+  const [company, setCompany] = useState('')
+  const [busy, run] = useAction()
+  const b = data?.items.find((x) => x.id === id)
+  const create = async (e) => {
+    e.preventDefault()
+    const r = await run(() => api.post(`cc/blueprints/${id}`, { company }), 'Listo: revisa el IVR y actívalo')
+    if (r) location.hash = `#/ivr/${r.ivr_id}`
+  }
+  return (
+    <Modal title="Plantillas por giro" onClose={onClose} wide>
+      {!data ? <Loading error={error} /> : (
+        <form onSubmit={create}>
+          <div class="cc-bps" role="radiogroup" aria-label="Giro">
+            {data.items.map((x) => (
+              <label key={x.id} class={'cc-bp' + (id === x.id ? ' on' : '')}>
+                <input type="radio" name="bp" checked={id === x.id} onChange={() => setId(x.id)} />
+                <b>{x.name}</b>
+                <span class="small muted">{x.description}</span>
+                <ul class="small">{x.includes.map((t) => <li key={t}>{t}</li>)}</ul>
+              </label>
+            ))}
+          </div>
+          {b && (
+            <>
+              <Field label="Nombre con el que contesta" hint="Se oye en el saludo: «Gracias por llamar a…». Vacío = el de tu empresa."><input value={company} maxLength={80} onInput={(e) => setCompany(e.target.value)} /></Field>
+              <p class="small muted">Se crean las campañas activas y el IVR en pausa: no contesta llamadas hasta que lo actives. {b.todo.join('. ')}.</p>
+            </>
+          )}
+          <div class="cc-modal-foot">
+            <button type="button" class="b b-outline" onClick={onClose}>Cancelar</button>
+            <button class="b b-primary" disabled={busy || !b}>Usar esta plantilla</button>
+          </div>
+        </form>
+      )}
     </Modal>
   )
 }
@@ -369,7 +416,7 @@ function Editor({ api, id, tab, readOnly, me }) {
       <div class="tabs" role="tablist">
         {TABS.map((x) => <a key={x.id} role="tab" class={'cc-tab' + (t.id === x.id ? ' on' : '')} href={`#/campanas/${id}/${x.id}`}>{x.label}</a>)}
       </div>
-      {t.id === 'general' && <TabChannels cfg={cfg} up={up} meta={meta} ro={ro} phone={phone} setPhone={setPhone} />}
+      {t.id === 'general' && <TabChannels api={api} me={me} cfg={cfg} up={up} meta={meta} ro={ro} phone={phone} setPhone={setPhone} />}
       {t.id === 'equipo' && <TabTeam cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'tipificacion' && <TabDispositions cfg={cfg} up={up} ro={ro} />}
       {t.id === 'formulario' && <FormBuilder api={api} form={cfg.form} set={(form) => up({ form })} ro={ro} />}
@@ -387,10 +434,11 @@ const Check = ({ checked, onChange, disabled, children }) => (
   </label>
 )
 
-function TabChannels({ cfg, up, meta, ro, phone, setPhone }) {
+function TabChannels({ api, me, cfg, up, meta, ro, phone, setPhone }) {
   const { use } = phone
   const toggle = (id, on) => up({ channel_ids: on ? [...cfg.channel_ids, id] : cfg.channel_ids.filter((x) => x !== id) })
   return (
+    <>
     <div class="card" style="max-width:820px">
       <div class="card-title">Canales</div>
       <p class="small muted" style="margin-top:0">Un canal solo puede estar en una campaña activa. Para crear canales ve a <a href="#/canales">Canales</a>.</p>
@@ -409,8 +457,70 @@ function TabChannels({ cfg, up, meta, ro, phone, setPhone }) {
         Correo <span class="small muted">· próximamente</span>
       </Check>
     </div>
+    {use.on && <LostCalls api={api} me={me} cfg={cfg} up={up} ro={ro} />}
+    </>
   )
 }
+
+/** Quien llama y no lo atienden: buzón o «te devolvemos la llamada», y aviso por WhatsApp */
+function LostCalls({ api, me, cfg, up, ro }) {
+  const m = cfg.mailbox
+  const w = cfg.missed_wa
+  const canTpl = me.perms.includes('templates.manage')
+  const { data: tpls } = useLoad(() => (canTpl ? api.get('cc/templates') : Promise.resolve({ channels: [] })), [])
+  const setM = (patch) => up({ mailbox: { ...m, ...patch } })
+  const setW = (patch) => up({ missed_wa: { ...w, ...patch } })
+  const approved = approvedTemplates(tpls)
+  const chosen = approved.find((t) => t.channel_id === w.channel_id && t.name === w.name && t.language === w.language)
+  return (
+    <div class="card" style="max-width:820px">
+      <div class="card-title">Si nadie contesta</div>
+      <Check checked={m.busy} disabled={ro} onChange={(busy) => setM({ busy })}><b>Buzón cuando no hay quien conteste</b> <span class="small muted">· sin asesores conectados, o al cumplirse la espera máxima</span></Check>
+      <Check checked={m.closed} disabled={ro} onChange={(closed) => setM({ closed })}><b>Buzón fuera de horario</b> <span class="small muted">· después del mensaje de esta campaña</span></Check>
+      {(m.busy || m.closed) && (
+        <div class="cc-sub">
+          <div class="cc-grid2">
+            <Field label="Qué puede hacer quien llama">
+              <select value={m.mode} disabled={ro} onChange={(e) => setM({ mode: e.target.value })}>
+                <option value="both">Dejar mensaje o marcar 1 para que le llamen</option>
+                <option value="voicemail">Solo dejar mensaje de voz</option>
+                <option value="callback">Solo marcar 1 para que le llamen</option>
+              </select>
+            </Field>
+            {m.mode !== 'callback' && <Field label="Duración máxima del mensaje (segundos)"><input type="number" min="10" max="300" value={m.max_sec} disabled={ro} onInput={(e) => setM({ max_sec: Number(e.target.value) })} /></Field>}
+          </div>
+          <Field label="Qué se oye (opcional)" hint="Vacío = el texto incluido."><textarea rows="2" maxLength={500} value={m.text} disabled={ro} placeholder={{ both: 'Deje su mensaje después del tono, o marque 1 y le devolvemos la llamada.', voicemail: 'Deje su mensaje después del tono.', callback: 'Marque 1 y le devolvemos la llamada.' }[m.mode]} onInput={(e) => setM({ text: e.target.value })} /></Field>
+          <p class="small muted">Queda como pendiente en la <a href="#/agenda">Agenda</a> del equipo, con el audio, para cuando la campaña esté abierta.</p>
+        </div>
+      )}
+      <hr class="cc-hr" />
+      <Check checked={w.enabled} disabled={ro || (!w.enabled && !approved.length)} onChange={(enabled) => setW({ enabled })}><b>WhatsApp por llamada perdida</b> <span class="small muted">· «Vimos que nos llamaste, ¿te ayudamos por aquí?». Uno por número al día.</span></Check>
+      {canTpl && tpls && !approved.length && <p class="small muted">Necesitas un número de WhatsApp conectado y una plantilla aprobada por Meta. <a href="#/plantillas">Ver plantillas</a></p>}
+      {w.enabled && !canTpl && <p class="small muted">Plantilla: {w.name} · {w.language}</p>}
+      {w.enabled && canTpl && (
+        <div class="cc-sub">
+          <Field label="Plantilla aprobada">
+            <select value={chosen ? tplKey(chosen) : ''} disabled={ro} onChange={(e) => {
+              const t = approved.find((x) => tplKey(x) === e.target.value)
+              setW(t ? { channel_id: t.channel_id, name: t.name, language: t.language, params: Array(t.variables).fill('nombre') } : { channel_id: '', name: '', params: [] })
+            }}>
+              <option value="">{w.name && tpls ? `«${w.name}» ya no está aprobada: elige otra…` : 'Elige la plantilla…'}</option>
+              {approved.map((t) => <option key={tplKey(t)} value={tplKey(t)}>{t.name} · {t.language} · {t.phone}</option>)}
+            </select>
+          </Field>
+          {chosen && <div class="ib-tpl-preview">{chosen.body}</div>}
+          {chosen && w.params.map((p, i) => (
+            <Field key={i} label={`Variable {{${i + 1}}}`}><input list="cc-wa-vars" value={p} disabled={ro} maxLength={60} placeholder="nombre, campana…" onInput={(e) => setW({ params: w.params.map((x, k) => (k === i ? e.target.value.toLowerCase() : x)) })} /></Field>
+          ))}
+          <datalist id="cc-wa-vars"><option value="nombre">Nombre del contacto</option><option value="campana">Nombre de la campaña</option><option value="telefono">Teléfono</option></datalist>
+          <p class="small muted">No se manda a quien dejó mensaje o pidió la llamada, ni a la lista de exclusión. La respuesta llega a la Bandeja con esta campaña.</p>
+        </div>
+      )}
+    </div>
+  )
+}
+const approvedTemplates = (tpls) => (tpls?.channels ?? []).flatMap((ch) => ch.items.filter((t) => t.status === 'APPROVED' && t.supported).map((t) => ({ ...t, channel_id: ch.channel_id, phone: ch.phone })))
+const tplKey = (t) => `${t.channel_id}|${t.name}|${t.language}`
 
 function TabTeam({ cfg, up, meta, ro }) {
   const [skill, setSkill] = useState('')
@@ -569,7 +679,7 @@ function TabDialer({ api, c, cfg, up, ro, me, phone, setMode }) {
   const [excl, setExcl] = useState(false)
   const [add, setAdd] = useState(false)
   const [busy, run] = useAction()
-  const approved = (tpls?.channels ?? []).flatMap((ch) => ch.items.filter((t) => t.status === 'APPROVED' && t.supported).map((t) => ({ ...t, channel_id: ch.channel_id, phone: ch.phone })))
+  const approved = approvedTemplates(tpls)
   const tpl = d.template
   const chosen = tpl && approved.find((t) => t.channel_id === tpl.channel_id && t.name === tpl.name && t.language === tpl.language)
   const blast = async () => {

@@ -35,6 +35,7 @@ export class SimulatedProvider implements TelephonyProvider {
     return { legSid: null }
   }
   async playAndHangup() {}
+  async redirect() {}
   async hangup() {}
   async agentToken() {
     return null

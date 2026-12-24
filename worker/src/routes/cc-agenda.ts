@@ -34,6 +34,7 @@ export function agendaTime(b: { at: string; tz?: string }, defaultTz: string) {
 export const publicAgenda = (a: AgendaItem) => ({
   id: a.id, campaign_id: a.campaign_id, campaign: a.campaign, person: { id: a.person_id, name: a.person_name, phone: a.phone }, user_id: a.user_id, user: a.user_name,
   due_at: a.due_at, tz: a.tz, note: a.note, due: a.due_at <= Date.now(), overdue: a.due_at < Date.now() - OVERDUE_MS, auto: campaignConfig(a).agenda.action === 'dial',
+  source: a.source, message: a.recording_id ? { id: a.recording_id, sec: a.recording_sec } : null,
 })
 
 export async function ccAgendaRoutes(x: TelCtx & { team: () => Promise<Array<{ id: string; name: string | null; email: string }>> }, sub: string): Promise<Response | null> {

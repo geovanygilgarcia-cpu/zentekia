@@ -15,8 +15,9 @@
 import { z } from 'zod'
 import { signToken, verifyToken } from '../auth/crypto'
 import { ContactCenterRepo } from '../db/cc-repo'
-import { phoneKey } from '../db/cc-ops-repo'
+import { CcOpsRepo, phoneKey } from '../db/cc-ops-repo'
 import { parseJson } from '../db/types'
+import { campaignConfig } from '../lib/cc-campaign'
 import { ccSettings, RECORDING_DAYS } from '../lib/cc-perms'
 import { clientIp, fail, json, readJson, SECURITY_HEADERS } from '../lib/http'
 import { match } from '../lib/router'
@@ -67,6 +68,13 @@ export async function ccRecordingRoutes(x: RecCtx, sub: string): Promise<Respons
     if (!x.isAdmin) fail(403, 'forbidden', 'Solo un administrador puede hacer esto.')
   }
   const mine = (c: Pick<CallRow, 'agent_user_id'>) => c.agent_user_id === me.id
+  /** Un mensaje de voz lo oye el equipo de la campaña: es quien tiene que devolver la llamada */
+  const teamMessage = async (c: Pick<CallRow, 'voicemail' | 'campaign_id'>) => {
+    if (c.voicemail !== 'message' || !c.campaign_id || !x.perms.has('workspace')) return false
+    const camp = await new CcOpsRepo(db, tenant.id).campaign(cc.id, c.campaign_id)
+    const ids = camp ? campaignConfig(camp).user_ids : null
+    return Boolean(ids && (!ids.length || ids.includes(me.id)))
+  }
   const recOr404 = async (id: string) => {
     const r = await db.prepare('SELECT * FROM cc_recordings WHERE tenant_id = ? AND cc_id = ? AND id = ?').bind(tenant.id, cc.id, id).first<RecordingRow>()
     if (!r) fail(404, 'not_found', 'Grabación no encontrada.')
@@ -187,9 +195,9 @@ export async function ccRecordingRoutes(x: RecCtx, sub: string): Promise<Respons
     enter()
     const b = await readJson(request, z.object({ download: z.boolean().default(false) }))
     const r = await recOr404(p.id!)
-    const call = await db.prepare('SELECT agent_user_id FROM cc_calls WHERE tenant_id = ? AND id = ?').bind(tenant.id, r.call_id).first<{ agent_user_id: string | null }>()
+    const call = await db.prepare('SELECT agent_user_id, voicemail, campaign_id FROM cc_calls WHERE tenant_id = ? AND id = ?').bind(tenant.id, r.call_id).first<Pick<CallRow, 'agent_user_id' | 'voicemail' | 'campaign_id'>>()
     // Misma respuesta que si no existiera
-    if (!all && !(call && mine(call))) fail(404, 'not_found', 'Grabación no encontrada.')
+    if (!all && !(call && (mine(call) || (await teamMessage(call))))) fail(404, 'not_found', 'Grabación no encontrada.')
     if (b.download && !x.isAdmin) fail(403, 'forbidden', 'Solo un administrador puede descargar grabaciones.')
     if (r.status !== 'remote' && r.status !== 'stored') fail(410, 'deleted', 'Esta grabación ya se borró.')
     await logAccess(r, b.download ? 'download' : 'listen')

@@ -193,6 +193,52 @@ Termina la llamada → Twilio avisa a /recording/:id → copia a R2 → se borra
 
 Mientras falte, se publica igual con un aviso en el workflow y los audios se quedan en Twilio: se escuchan desde ahí y también se borran a los 90 días. Al activarlo, el cron copia los que haya. Una vez activo no le quites el permiso al token: el siguiente despliegue saldría sin R2 y los audios ya copiados no se podrían escuchar hasta regresarlo.
 
+## IVR con datos y API del cliente (v25)
+
+El dueño o administrador del Contact Center lo arma solo, sin que Zentekia programe nada:
+
+1. *IVR → Conexiones a tu API*: nombre, dirección y llave (sin llave, Bearer, encabezado, usuario y contraseña, parámetro u OAuth2). **Probar** hace la llamada real y muestra la respuesta sin la llave.
+2. En el IVR, *Agregar paso*:
+
+| Paso | Qué hace |
+|---|---|
+| **Pedir dato** | Espera dígitos (número de cliente, pedido, NIP) con mínimo, máximo e intentos. |
+| **Consultar API** | Llama a la conexión con los datos entre llaves (`/clientes/{cliente}`), dice algo mientras y guarda campos de la respuesta. Tres salidas: encontró, no encontró, no responde. «Probar» deja elegir los campos de la respuesta. |
+| **Comparar** | Dos salidas según un dato (saldo mayor que 0, NIP igual al de la API…). |
+| **Decir** | Lee un texto con los datos: «Tu saldo es de {saldo}». |
+
+Siempre existen `{telefono}` (10 dígitos), `{telefono_internacional}` y `{numero_marcado}`: sirven para reconocer a quien llama sin pedirle nada.
+
+- **El asesor ve los datos** (número de cliente, nombre, saldo) en el Marcador y en Llamadas, salvo los marcados como ocultos.
+- **Datos privados (NIP)**: van aparte (`cc_calls.ivr_secret`), se borran cuando la llamada sale del menú y no se muestran ni se registran en Zentekia. Las teclas pasan por Twilio, que puede conservarlas en su propio registro: usa un NIP solo para el teléfono, no la contraseña del cliente.
+- **Seguridad**: solo `https` y dominios públicos (nada de localhost, IP ni redes internas), sin seguir redirecciones, con tope de tiempo y de tamaño. La llave se guarda cifrada y no se vuelve a mostrar. Pide al cliente una llave que solo consulte lo necesario.
+- **Límites**: la API debe responder JSON. Si tarda más de 7 segundos, la llamada sigue por «no responde». Ese camino debe terminar en un asesor o en el buzón.
+- `CC_API_TEST_ORIGIN` existe solo para las pruebas automáticas (permite una API local). No se define en dev ni en producción.
+
+| Pieza | Dónde |
+|---|---|
+| Datos de la llamada | `worker/src/telephony/ivr-vars.ts` |
+| Llamada a la API y sus reglas | `worker/src/lib/cc-api.ts`; rutas: `worker/src/routes/cc-api.ts` |
+| Pantallas | `apps/cc/Conexiones.jsx`, `apps/cc/IvrPasos.jsx` |
+
+## Llamadas que nadie contesta (v25)
+
+*Campaña → Canales → Si nadie contesta*:
+
+- **Buzón de voz**: desde una tecla del IVR, al agotarse la espera o fuera de horario. El mensaje se escucha en Llamadas y deja un pendiente en la Agenda de la campaña.
+- **Te devolvemos la llamada**: sin grabar, crea el pendiente con el número de quien llamó.
+- **WhatsApp automático**: manda una plantilla a quien colgó sin ser atendido, como máximo una vez al día por número. Necesita WhatsApp conectado y una plantilla **aprobada por Meta**. La respuesta llega a la Bandeja.
+
+Un número privado puede dejar mensaje, pero no crea pendiente ni recibe WhatsApp: no hay a dónde regresarle la llamada.
+
+Piezas: `worker/src/lib/cc-missed.ts` y `POST /v1/tel/twilio/mailbox/:callId`.
+
+## Plantillas por giro, Modo TV y números en el admin (v25)
+
+- **Plantillas** (*Proyectos y campañas → Usar plantilla*): Restaurante, Cobranza y Citas. Crean campañas e IVR conectados; el IVR nace en pausa hasta escribir los textos propios del negocio (`worker/src/lib/cc-blueprints.ts`).
+- **Modo TV** (*Supervisión → Modo TV*): tablero para pantalla grande, de una campaña o de todas. Solo muestra los últimos 4 dígitos de cada número.
+- **Números** (panel admin): todos los números, con su cliente y a dónde entran; con Twilio conectado, también los comprados que ningún cliente usa.
+
 ## Pendiente (siguiente fase)
 
 - Un Durable Object con alarma por campaña para el ritmo cuando no hay asesores conectados (hoy el ciclo lo dan las pantallas de los asesores cada 2 s, los webhooks y el cron cada 10 min).

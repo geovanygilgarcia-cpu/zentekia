@@ -23,6 +23,7 @@ const EYEBROW = {
   Números: 'Contact Center · Telefonía',
   Flujos: 'Contact Center · Automatización',
   IVR: 'Contact Center · Entrantes',
+  'Conexiones a tu API': 'Contact Center · Entrantes',
   'Plantillas de WhatsApp': 'Contact Center · Mensajes',
   Backoffice: 'Contact Center · Casos',
   Calidad: 'Contact Center · Evaluación',

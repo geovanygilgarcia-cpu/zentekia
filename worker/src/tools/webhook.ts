@@ -24,7 +24,8 @@ export function checkWebhookUrl(raw: string): { url: string } | { error: string 
     return { error: 'Escribe un URL completo, por ejemplo https://hooks.zapier.com/…' }
   }
   if (u.protocol !== 'https:') return { error: 'El webhook debe usar https://' }
-  const h = u.hostname.toLowerCase()
+  // «localhost.» es el mismo host que «localhost»
+  const h = u.hostname.toLowerCase().replace(/\.+$/, '')
   if (PRIVATE_HOST.test(h) || PRIVATE_V4.test(h) || h.startsWith('[') || !h.includes('.')) return { error: 'Ese dominio no está permitido: usa un URL público.' }
   if (u.username || u.password) return { error: 'No pongas usuario ni contraseña dentro del URL.' }
   return { url: u.toString() }

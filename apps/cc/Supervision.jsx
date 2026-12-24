@@ -10,6 +10,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { serverNow } from '../shared/api.js'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { InboxConfig } from '../portal/sections/Bandeja.jsx'
+import { Icon } from '../portal/sections/icons.jsx'
 import { ago } from './Agenda.jsx'
 import { Kpi, Modal, can, clock, pct, stateCls, useTick } from './lib.jsx'
 import { toast } from '../shared/toast.jsx'
@@ -18,7 +19,9 @@ export default function Supervision({ api, me, sp, boot, chat, reloadBoot, readO
   const [tab, setTab] = useState('live')
   return (
     <>
-      <PageHead title="Supervisión" sub={'Equipo en vivo, colas y alertas.' + (chat ? ' Para escuchar o intervenir un chat, ábrelo en la Bandeja.' : '')} />
+      <PageHead title="Supervisión" sub={'Equipo en vivo, colas y alertas.' + (chat ? ' Para escuchar o intervenir un chat, ábrelo en la Bandeja.' : '')}>
+        <a class="b b-outline" href="#/supervision/tv"><Icon name="play" size={14} /> Modo TV</a>
+      </PageHead>
       <div class="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'live'} class={tab === 'live' ? 'on' : ''} onClick={() => setTab('live')}>En vivo</button>
         <button role="tab" aria-selected={tab === 'pauses'} class={tab === 'pauses' ? 'on' : ''} onClick={() => setTab('pauses')}>Pausas y alertas</button>

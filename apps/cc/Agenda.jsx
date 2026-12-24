@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { date, serverNow } from '../shared/api.js'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
+import { Recording } from './Llamadas.jsx'
 import { Modal, can, useTick } from './lib.jsx'
 
 const POLL_MS = 20_000
@@ -162,7 +163,7 @@ export default function Agenda({ api, me, agenda, callNow, readOnly }) {
   const cancel = (a) => confirm(`¿Cancelar la llamada agendada con ${a.person.name || a.person.phone}?`) && run(() => api.del(`cc/agenda/${a.id}`), 'Agenda cancelada').then(agenda.load)
   return (
     <>
-      <PageHead title="Agenda" sub="Llamadas que quedaste de hacer. A la hora te avisamos, o se marca sola si la campaña así lo tiene." />
+      <PageHead title="Agenda" sub="Llamadas que quedaste de hacer y las de quienes dejaron mensaje. A la hora te avisamos, o se marca sola si la campaña así lo tiene." />
       {lead && (
         <div class="tabs" role="tablist">
           <button role="tab" aria-selected={view === 'mine'} class={view === 'mine' ? 'on' : ''} onClick={() => setView('mine')}>Mías y de la cola</button>
@@ -184,7 +185,11 @@ export default function Agenda({ api, me, agenda, callNow, readOnly }) {
                       <td><a href={`#/contactos/${a.person.id}`}><b>{a.person.name || 'Sin nombre'}</b></a><div class="small muted mono">{a.person.phone}</div></td>
                       <td>{a.campaign}{a.auto && <div class="small muted">Se marca sola</div>}</td>
                       <td>{a.user || <span class="muted">Quien esté libre</span>}</td>
-                      <td class="small">{a.note || '—'}</td>
+                      <td class="small">
+                        {a.source && <span class="cc-pill st-info cc-src">{a.source === 'voicemail' ? 'Buzón de voz' : 'Pidió la llamada'}</span>}
+                        <div>{a.note || '—'}</div>
+                        {a.message && <Recording api={api} rec={{ id: a.message.id, duration_sec: a.message.sec, can_listen: true }} readOnly={readOnly} />}
+                      </td>
                       {!readOnly && (
                         <td class="nowrap">
                           <button type="button" class="b b-primary b-sm" disabled={busy} onClick={() => callNow({ agenda_id: a.id })}>Llamar</button>{' '}

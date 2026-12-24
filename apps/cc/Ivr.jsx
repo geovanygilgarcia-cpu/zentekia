@@ -1,8 +1,10 @@
 /*
   IVR de entrada (v16): qué oye quien llama, qué tecla lleva a qué campaña, horario y cola de espera. Sin IA:
   contestan asesores conectados en «Marcador». Incluye los datos para conectar la troncal, un simulador que corre
-  el mismo motor que las llamadas reales y la bitácora de entrantes.
+  el mismo motor que las llamadas reales y la bitácora de entrantes. Los pasos que consultan la API del cliente
+  están en IvrPasos.jsx y sus conexiones en Conexiones.jsx.
     #/ivr          lista, troncal y últimas llamadas
+    #/ivr/conexiones   las API del cliente
     #/ivr/<id>     editor (mapa o lista) y prueba
 */
 import { useEffect, useRef, useState } from 'preact/hooks'
@@ -11,14 +13,17 @@ import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import { IvrMap } from './IvrMapa.jsx'
-import { stepEdge } from './ivr-graph.js'
-import { Modal, clock } from './lib.jsx'
+import Conexiones from './Conexiones.jsx'
+import { ActionEdit, AddStep, newQuery, newStep, Prompt, STEP_KIND, StepCard, TextVars, varsOf } from './IvrPasos.jsx'
+import { EXITS, trailOf } from './ivr-graph.js'
+import { IvrData, Modal, clock } from './lib.jsx'
 
 const DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '*', '#']
 const callCls = (c) => (c.status === 'bridged' ? 'st-busy' : c.status === 'waiting' ? 'st-warn' : c.live ? 'st-info' : c.abandoned ? 'st-bad' : 'st-off')
 
 export default function Ivr({ api, ivrId, readOnly }) {
+  if (ivrId === 'conexiones') return <Conexiones api={api} readOnly={readOnly} />
   if (ivrId) return <Editor api={api} id={ivrId} readOnly={readOnly} />
   return <List api={api} readOnly={readOnly} />
 }
@@ -54,7 +59,10 @@ function List({ api, readOnly }) {
   return (
     <>
       <PageHead title="IVR" sub="El menú que oye quien llama. Cada tecla lleva a una campaña y ahí contesta un asesor.">
-        {!readOnly && <div class="cc-page-acts"><button type="button" class="b b-primary" onClick={() => setCreating(true)}><Icon name="plus" size={14} /> Nuevo IVR</button></div>}
+        <div class="cc-page-acts">
+          <a class="b b-outline" href="#/ivr/conexiones"><Icon name="hook" size={14} /> Conexiones a tu API</a>
+          {!readOnly && <button type="button" class="b b-primary" onClick={() => setCreating(true)}><Icon name="plus" size={14} /> Nuevo IVR</button>}
+        </div>
       </PageHead>
       <div class="card">
         <div class="card-title">IVR de este Contact Center</div>
@@ -303,12 +311,28 @@ function Editor({ api, id, readOnly: ro }) {
     } catch {}
   }
   // Destino de una línea del mapa: la tecla n de un menú, o lo que pasa si no marca nada
-  const setAction = (from, n, action) => (from === 'in' ? up({ on_fail: action }) : up({ menus: cfg.menus.map((m) => (`m:${m.id}` === from ? { ...m, options: m.options.map((o, k) => (k === n ? { ...o, action } : o)) } : m)) }))
+  const setAction = (from, n, action) => {
+    if (from === 'in') return up({ on_fail: action })
+    if (from.startsWith('s:')) return up({ steps: cfg.steps.map((s) => (`s:${s.id}` === from ? { ...s, [EXITS[s.kind][n][0]]: action } : s)) })
+    up({ menus: cfg.menus.map((m) => (`m:${m.id}` === from ? { ...m, options: m.options.map((o, k) => (k === n ? { ...o, action } : o)) } : m)) })
+  }
+  const vars = varsOf(cfg)
+  /** Agrega un paso (o la consulta completa) y devuelve el id de su caja */
+  const addStep = (kind) => {
+    if (kind === 'query') {
+      const r = newQuery(cfg, d.campaigns, d.connections)
+      up({ steps: r.cfg.steps })
+      return `s:${r.id}`
+    }
+    const s = newStep(cfg, kind, d.campaigns)
+    up({ steps: [...cfg.steps, s] })
+    return `s:${s.id}`
+  }
   // Las mismas tarjetas se usan en el mapa y en la lista
   const greeting = (
     <div class="card">
       <div class="card-title">Bienvenida</div>
-      <Prompt label="Saludo" hint="Se oye una sola vez, antes del menú." value={cfg.greeting} ro={ro} onChange={(greeting) => up({ greeting })} />
+      <Prompt label="Saludo" hint="Se oye una sola vez, antes del menú." value={cfg.greeting} vars={[]} ro={ro} onChange={(greeting) => up({ greeting })} />
     </div>
   )
   const onFail = (
@@ -319,11 +343,14 @@ function Editor({ api, id, readOnly: ro }) {
         <Field label="Intentos"><input type="number" min="1" max="5" value={cfg.max_tries} disabled={ro} onInput={(e) => up({ max_tries: Number(e.target.value) })} /></Field>
       </div>
       <Field label="Mensaje de opción inválida"><input value={cfg.invalid_message} maxLength={300} disabled={ro} onInput={(e) => up({ invalid_message: e.target.value })} /></Field>
-      <div class="l">Después del último intento<ActionEdit a={cfg.on_fail} campaigns={d.campaigns} menus={[]} ro={ro} onChange={(on_fail) => up({ on_fail })} /></div>
+      <div class="l">Después del último intento<ActionEdit a={cfg.on_fail} campaigns={d.campaigns} steps={cfg.steps} ro={ro} onChange={(on_fail) => up({ on_fail })} /></div>
     </div>
   )
   const menuCard = (m, i, after) => (
-    <MenuCard key={m.id} m={m} main={i === 0} menus={cfg.menus} campaigns={d.campaigns} ro={ro} set={(patch) => setMenu(i, patch)} remove={() => { up({ menus: cfg.menus.filter((_, k) => k !== i) }); after?.() }} />
+    <MenuCard key={m.id} m={m} main={i === 0} menus={cfg.menus} steps={cfg.steps} vars={vars} campaigns={d.campaigns} ro={ro} set={(patch) => setMenu(i, patch)} remove={() => { up({ menus: cfg.menus.filter((_, k) => k !== i) }); after?.() }} />
+  )
+  const stepCard = (s, after) => (
+    <StepCard key={s.id} s={s} cfg={cfg} api={api} campaigns={d.campaigns} connections={d.connections} canManage={d.can_manage_api} ro={ro} setCfg={up} remove={() => { up({ steps: cfg.steps.filter((x) => x.id !== s.id) }); after?.() }} />
   )
   const settings = (
     <>
@@ -341,7 +368,7 @@ function Editor({ api, id, readOnly: ro }) {
       </div>
       <div class="card">
         <div class="card-title">Horario de atención</div>
-        <p class="small muted" style="margin-top:0">{sch.days.length ? 'Fuera de este horario se oye el mensaje y se cuelga.' : 'Sin horario: siempre contesta.'} Además se respeta el horario de cada campaña.</p>
+        <p class="small muted" style="margin-top:0">{sch.days.length ? '' : 'Sin horario: siempre contesta.'} Además se respeta el horario de cada campaña.</p>
         {sch.days.map((x, i) => {
           const setDay = (patch) => setSch({ days: sch.days.map((y, k) => (k === i ? { ...y, ...patch } : y)) })
           return (
@@ -363,6 +390,12 @@ function Editor({ api, id, readOnly: ro }) {
           <>
             <Field label="Zona horaria"><input value={sch.tz} disabled={ro} onInput={(e) => setSch({ tz: e.target.value })} /></Field>
             <Field label="Mensaje fuera de horario"><textarea rows="2" maxLength={500} value={sch.closed_message} disabled={ro} onInput={(e) => setSch({ closed_message: e.target.value })} /></Field>
+            <Field label="Después del mensaje" hint={sch.closed_campaign_id ? 'Deja un mensaje o pide que le devuelvan la llamada, y queda en la Agenda de esa campaña.' : null}>
+              <select value={sch.closed_campaign_id} disabled={ro} onChange={(e) => setSch({ closed_campaign_id: e.target.value })}>
+                <option value="">Colgar</option>
+                {d.campaigns.map((c) => <option key={c.id} value={c.id}>Buzón de {c.name}</option>)}
+              </select>
+            </Field>
           </>
         )}
       </div>
@@ -372,6 +405,15 @@ function Editor({ api, id, readOnly: ro }) {
   const panel = (n, close) => {
     if (n.kind === 'in') return <>{greeting}{onFail}</>
     if (n.kind === 'menu') return menuCard(cfg.menus.find((m) => `m:${m.id}` === n.id), cfg.menus.findIndex((m) => `m:${m.id}` === n.id), close)
+    if (n.kind in STEP_KIND) return stepCard(cfg.steps.find((s) => `s:${s.id}` === n.id), close)
+    if (n.kind === 'mailbox')
+      return (
+        <div class="card">
+          <div class="card-title">Buzón de {n.title}</div>
+          <p class="small muted">Quien llama deja un mensaje o pide que le devuelvan la llamada, y queda como pendiente en la Agenda del equipo. Lo que se oye se cambia en la campaña.</p>
+          <a class="small" href={`#/campanas/${n.campaign.id}`}>Abrir la campaña</a>
+        </div>
+      )
     if (n.kind === 'campaign')
       return (
         <div class="card">
@@ -380,13 +422,15 @@ function Editor({ api, id, readOnly: ro }) {
           <a class="small" href={`#/campanas/${n.campaign.id}`}>Abrir la campaña</a>
         </div>
       )
-    // t:<menú>:<n> o t:fail
-    const [, menuId, k] = n.id.split(':')
-    const a = menuId === 'fail' ? cfg.on_fail : cfg.menus.find((m) => m.id === menuId).options[k].action
+    // t:<caja de la que sale>:<n>
+    const from = n.id.slice(2, n.id.lastIndexOf(':'))
+    const k = Number(n.id.slice(n.id.lastIndexOf(':') + 1))
+    const s = cfg.steps.find((x) => `s:${x.id}` === from)
+    const a = from === 'in' ? cfg.on_fail : s ? s[EXITS[s.kind][k][0]] : cfg.menus.find((m) => `m:${m.id}` === from).options[k].action
     return (
       <div class="card">
         <div class="card-title">Mensaje y colgar</div>
-        <Field label="Qué se le dice antes de colgar"><textarea rows="3" maxLength={1000} value={a.text} disabled={ro} onInput={(e) => setAction(menuId === 'fail' ? 'in' : `m:${menuId}`, Number(k), { type: 'message', text: e.target.value })} /></Field>
+        <div class="l">Qué se le dice antes de colgar<TextVars rows={3} value={a.text} vars={vars} ro={ro} label="Qué se le dice antes de colgar" onChange={(text) => setAction(from, k, { type: 'message', text })} /></div>
       </div>
     )
   }
@@ -412,7 +456,7 @@ function Editor({ api, id, readOnly: ro }) {
       </div>
       {view === 'map' ? (
         <>
-          <IvrMap cfg={cfg} campaigns={d.campaigns} ro={ro} trail={trail} setAction={setAction} addMenu={addMenu} renderPanel={panel} tester={tester} />
+          <IvrMap cfg={cfg} campaigns={d.campaigns} connections={d.connections} ro={ro} trail={trail} setAction={setAction} addMenu={addMenu} addStep={addStep} renderPanel={panel} tester={tester} />
           <div class="cc-im-more">{settings}</div>
         </>
       ) : (
@@ -420,7 +464,13 @@ function Editor({ api, id, readOnly: ro }) {
           <div class="col-main">
             {greeting}
             {cfg.menus.map((m, i) => menuCard(m, i))}
-            {!ro && cfg.menus.length < 20 && <button type="button" class="b b-outline" style="margin-top:14px" onClick={addMenu}><Icon name="plus" size={14} /> Agregar submenú</button>}
+            {cfg.steps.map((s) => stepCard(s))}
+            {!ro && (
+              <div class="cc-im-bar" style="margin-top:14px">
+                {cfg.menus.length < 20 && <button type="button" class="b b-outline" onClick={addMenu}><Icon name="plus" size={14} /> Agregar submenú</button>}
+                {cfg.steps.length < 37 && <AddStep onAdd={addStep} />}
+              </div>
+            )}
             {onFail}
           </div>
           <div class="col-side">
@@ -433,39 +483,7 @@ function Editor({ api, id, readOnly: ro }) {
   )
 }
 
-/** Texto que lee la voz o, si se pone, un audio grabado */
-function Prompt({ label, hint, value, ro, onChange }) {
-  const [audio, setAudio] = useState(Boolean(value.audio_url))
-  return (
-    <>
-      <Field label={label} hint={value.audio_url ? 'Se usa el audio; el texto queda como referencia.' : hint}><textarea rows="2" maxLength={1000} value={value.text} disabled={ro} onInput={(e) => onChange({ ...value, text: e.target.value })} /></Field>
-      {audio ? (
-        <Field label="Audio grabado (URL https de MP3 o WAV)"><input type="url" value={value.audio_url} placeholder="https://…" disabled={ro} onInput={(e) => onChange({ ...value, audio_url: e.target.value.trim() })} /></Field>
-      ) : (
-        !ro && <button type="button" class="link small cc-ivr-audio" onClick={() => setAudio(true)}>Usar un audio grabado</button>
-      )}
-    </>
-  )
-}
-
-function ActionEdit({ a, campaigns, menus, ro, onChange }) {
-  const v = a.type === 'campaign' ? `c:${a.campaign_id}` : a.type === 'menu' ? `m:${a.menu_id}` : 'msg'
-  const known = a.type === 'message' || (a.type === 'campaign' ? campaigns.some((c) => c.id === a.campaign_id) : menus.some((m) => m.id === a.menu_id))
-  const pick = (x) => onChange(x.startsWith('c:') ? { type: 'campaign', campaign_id: x.slice(2) } : x.startsWith('m:') ? { type: 'menu', menu_id: x.slice(2) } : { type: 'message', text: '' })
-  return (
-    <div class="cc-ivr-action">
-      <select value={known ? v : ''} disabled={ro} onChange={(e) => e.target.value && pick(e.target.value)} aria-label="Destino">
-        {!known && <option value="">Elige un destino…</option>}
-        <optgroup label="Campaña">{campaigns.map((c) => <option key={c.id} value={`c:${c.id}`}>{c.name}{c.status === 'active' ? '' : ' (no activa)'}</option>)}</optgroup>
-        {menus.length > 0 && <optgroup label="Menú">{menus.map((m) => <option key={m.id} value={`m:${m.id}`}>{m.name}</option>)}</optgroup>}
-        <option value="msg">Mensaje y colgar</option>
-      </select>
-      {a.type === 'message' && <input value={a.text} maxLength={1000} disabled={ro} placeholder="Qué se le dice antes de colgar" aria-label="Mensaje" onInput={(e) => onChange({ type: 'message', text: e.target.value })} />}
-    </div>
-  )
-}
-
-function MenuCard({ m, main, menus, campaigns, ro, set, remove }) {
+function MenuCard({ m, main, menus, steps, vars, campaigns, ro, set, remove }) {
   const free = KEYS.find((k) => !m.options.some((o) => o.digit === k))
   const setOpt = (i, patch) => set({ options: m.options.map((o, k) => (k === i ? { ...o, ...patch } : o)) })
   return (
@@ -474,12 +492,12 @@ function MenuCard({ m, main, menus, campaigns, ro, set, remove }) {
         {main ? 'Menú principal' : <input class="cc-ivr-name" value={m.name} maxLength={60} disabled={ro} aria-label="Nombre del submenú" onInput={(e) => set({ name: e.target.value })} />}
         {!main && !ro && <button type="button" class="link link-danger" onClick={remove}>Quitar</button>}
       </div>
-      <Prompt label="Qué se oye" hint="Di las opciones: «Para ventas, marque 1. Para soporte, marque 2.»" value={m.prompt} ro={ro} onChange={(prompt) => set({ prompt })} />
+      <Prompt label="Qué se oye" hint="Di las opciones: «Para ventas, marque 1. Para soporte, marque 2.»" value={m.prompt} vars={vars} ro={ro} onChange={(prompt) => set({ prompt })} />
       {m.options.map((o, i) => (
         <div key={i} class="cc-ivr-opt">
           <select value={o.digit} disabled={ro} aria-label="Tecla" class="mono" onChange={(e) => setOpt(i, { digit: e.target.value })}>{KEYS.map((k) => <option key={k} value={k}>{k}</option>)}</select>
           <input value={o.label} maxLength={60} disabled={ro} placeholder="Ventas" aria-label="Nombre de la opción" onInput={(e) => setOpt(i, { label: e.target.value })} />
-          <ActionEdit a={o.action} campaigns={campaigns} menus={menus} ro={ro} onChange={(action) => setOpt(i, { action })} />
+          <ActionEdit a={o.action} campaigns={campaigns} menus={menus} steps={steps} ro={ro} onChange={(action) => setOpt(i, { action })} />
           {!ro && <button type="button" class="icon-x" aria-label={`Quitar la tecla ${o.digit}`} onClick={() => set({ options: m.options.filter((_, k) => k !== i) })}>✕</button>}
         </div>
       ))}
@@ -496,7 +514,13 @@ function Tester({ api, id, cfg, dirty, ro, onTrail }) {
   const [busy, run] = useAction()
   const cur = useRef(null)
   const live = s?.call.live
-  const menu = s?.call.status === 'ivr'
+  const menu = s?.call.status === 'ivr' || s?.call.status === 'mailbox'
+  const [typed, setTyped] = useState('')
+  const box = useRef(null)
+  useEffect(() => void (box.current && (box.current.scrollTop = box.current.scrollHeight)), [log])
+  // Lo que espera la llamada: una tecla, varios dígitos, el mensaje de voz o nada (sigue sola)
+  const ask = menu ? s.steps.at(-1) : null
+  const many = ask?.do === 'gather' && ask.digits > 1
   const lines = (steps) => steps.flatMap((x) => (x.do === 'say' ? [x.text] : x.do === 'play' ? [`🎵 ${x.url}`] : x.do === 'gather' ? lines(x.prompt) : []))
   const apply = (r, said) => {
     if (!r) return
@@ -510,6 +534,12 @@ function Tester({ api, id, cfg, dirty, ro, onTrail }) {
     const t = setInterval(() => cur.current && api.get(`cc/ivr-test/${cur.current}`).then((r) => apply(r)).catch(() => null), 2000)
     return () => clearInterval(t)
   }, [live, menu])
+  // «Un momento, por favor»: sigue sola con la consulta
+  useEffect(() => {
+    if (ask?.do !== 'next') return
+    const t = setTimeout(() => cur.current && key(null), 700)
+    return () => clearTimeout(t)
+  }, [s])
   useEffect(() => () => void (cur.current && api.post(`cc/ivr-test/${cur.current}/hangup`).catch(() => null)), [])
   const start = async () => {
     setLog([])
@@ -518,11 +548,11 @@ function Tester({ api, id, cfg, dirty, ro, onTrail }) {
     apply(r)
     if (r?.call.status === 'ivr') onTrail(['in|0'])
   }
-  const key = async (digit) => {
-    const r = await run(() => api.post(`cc/ivr-test/${s.call.id}/key`, { digit }))
-    apply(r, digit ? `Marcó ${digit}` : 'No marcó nada')
-    const e = r && stepEdge(cfg, s.menu, digit, r)
-    if (e) onTrail((t) => [...t, e])
+  const key = async (digit, recorded) => {
+    setTyped('')
+    const r = await run(() => api.post(`cc/ivr-test/${s.call.id}/key`, { digit, recorded }))
+    apply(r, recorded ? 'Dejó un mensaje de voz' : digit ? `Marcó ${digit}` : ask?.do === 'next' ? null : 'No marcó nada')
+    if (r) onTrail((t) => [...t, ...trailOf(cfg, s.menu, digit, r)])
   }
   const hangup = async () => apply(await run(() => api.post(`cc/ivr-test/${s.call.id}/hangup`)), 'Colgó')
   if (ro) return null
@@ -537,13 +567,22 @@ function Tester({ api, id, cfg, dirty, ro, onTrail }) {
           {dirty && <span class="small muted"> Guarda los cambios para probarlos.</span>}
         </>
       )}
-      {log.length > 0 && <div class="cc-ivr-log" role="log">{log.map((x, i) => <div key={i} class={x.me ? 'me' : ''}>{x.t}</div>)}</div>}
+      {log.length > 0 && <div ref={box} class="cc-ivr-log" role="log">{log.map((x, i) => <div key={i} class={x.me ? 'me' : ''}>{x.t}</div>)}</div>}
       {status && <p class="small" role="status">{status}</p>}
+      <IvrData title="Lo que ve el asesor" items={s?.call.ivr_data} />
       {live && (
         <>
-          {menu && <div class="cc-ivr-pad">{['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'].map((k) => <button key={k} type="button" class="b b-outline" disabled={busy} onClick={() => key(k)}>{k}</button>)}</div>}
+          {many && (
+            <form class="cc-ivr-type" onSubmit={(e) => { e.preventDefault(); if (typed) key(typed) }}>
+              <input inputmode="numeric" class="mono" value={typed} maxLength={ask.digits} autocomplete="off" placeholder={`Hasta ${ask.digits} dígitos`} aria-label="Dígitos que marca" onInput={(e) => setTyped(e.target.value.replace(/\D/g, ''))} />
+              <button class="b b-primary b-sm" disabled={busy || !typed}>Marcar</button>
+            </form>
+          )}
+          {ask?.do === 'record' && <button type="button" class="b b-primary b-sm" disabled={busy} onClick={() => key(null, 8)}>Dejar un mensaje de prueba</button>}
+          {ask?.do === 'next' && <p class="small muted">Consultando…</p>}
+          {ask?.do === 'gather' && !many && <div class="cc-ivr-pad">{['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'].map((k) => <button key={k} type="button" class="b b-outline" disabled={busy} onClick={() => key(k)}>{k}</button>)}</div>}
           <div style="display:flex;gap:8px;margin-top:10px">
-            {menu && <button type="button" class="b b-outline b-sm" disabled={busy} onClick={() => key(null)}>No marcar nada</button>}
+            {ask?.do === 'gather' && <button type="button" class="b b-outline b-sm" disabled={busy} onClick={() => key(null)}>No marcar nada</button>}
             <button type="button" class="b b-danger b-sm" disabled={busy} onClick={hangup}>Colgar</button>
           </div>
         </>

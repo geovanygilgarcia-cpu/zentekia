@@ -60,6 +60,8 @@ export interface Env {
   TELEPHONY_SIM_RING_MS?: string
   /** Entrantes: milisegundos para que el asesor entre a la llamada antes de regresar al cliente a la cola (por defecto 20000) */
   TELEPHONY_JOIN_MS?: string
+  /** Solo pruebas: único origen http que aceptan las conexiones a API del IVR */
+  CC_API_TEST_ORIGIN?: string
 }
 
 /** owner y editor administran; supervisor y agent trabajan en la bandeja */

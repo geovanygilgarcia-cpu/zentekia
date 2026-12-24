@@ -8,7 +8,8 @@
     POST /v1/tel/twilio/client                  Voice URL de la TwiML App del softphone (no se usa para marcar)
     POST /v1/tel/twilio/inbound/:tenantId/:ccId llamada entrante al número (o dominio SIP) del Contact Center
     POST /v1/tel/twilio/inbound-status          terminó una entrante («Call status changes» del número)
-    POST /v1/tel/twilio/ivr/:callId             tecla del menú (Digits; vacío = no marcó)
+    POST /v1/tel/twilio/ivr/:callId             lo que marcó (Digits; vacío = nada) o terminó de grabar su mensaje
+    POST /v1/tel/twilio/mailbox/:callId         sale de la cola al buzón de voz: esperó de más
     POST /v1/tel/twilio/hold/:callId            qué se oye en la cola de espera
     POST /v1/tel/twilio/conf/:callId            alguien salió de la sala o se cerró
 
@@ -51,14 +52,15 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
     return json({ ok: true })
   }
 
-  const mm = rest.match(/^(voice|status|amd|recording|ivr|hold|conf)\/([0-9a-f-]{36})$/)
+  const mm = rest.match(/^(voice|status|amd|recording|ivr|hold|conf|mailbox)\/([0-9a-f-]{36})$/)
   if (!mm) return json({ error: { code: 'not_found', message: 'No encontrado.' } }, 404)
   const call = await env.DB.prepare('SELECT * FROM cc_calls WHERE id = ?').bind(mm[2]!).first<CallRow>()
-  if (!call) return ['voice', 'ivr', 'hold'].includes(mm[1]!) ? xml(messageAndHangup('')) : json({ ok: true })
+  if (!call) return ['voice', 'ivr', 'hold', 'mailbox'].includes(mm[1]!) ? xml(messageAndHangup('')) : json({ ok: true })
   // El SID que manda Twilio debe ser el de esta llamada (o el del tramo del asesor)
   if (params.CallSid && call.provider_sid && params.CallSid !== call.provider_sid && params.CallSid !== call.agent_leg_sid && mm[1] !== 'recording' && mm[1] !== 'conf') return json({ error: { code: 'sid', message: 'La llamada no coincide.' } }, 403)
 
   const d = new Dialer(env, call.tenant_id, url.origin)
+  d.defer = (p) => ctx.waitUntil(p)
   const campaign = call.campaign_id ? await new CcOpsRepo(env.DB, call.tenant_id).campaign(null, call.campaign_id) : null
   const cfg = campaign ? campaignConfig(campaign) : null
   const later = (fn: () => Promise<unknown>) => ctx.waitUntil(fn().catch((e) => console.error('tel_webhook', e)))
@@ -66,10 +68,14 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
 
   switch (mm[1]) {
     case 'ivr': {
-      const r = await new IvrEngine(d).key(call, params.Digits || null)
+      // <Record> avisa aquí al terminar, también si colgó (Digits = hangup)
+      const rec = params.RecordingUrl || params.RecordingSid ? { duration_sec: params.RecordingDuration ? Number(params.RecordingDuration) : null } : null
+      const r = await new IvrEngine(d).key(call, rec ? null : params.Digits || null, rec)
       if (r.queued) later(() => d.matchWaiting(r.queued!, campaignConfig(r.queued)))
       return xml(renderSteps(r.steps, await ivrTargets(d, call.id)))
     }
+    case 'mailbox':
+      return xml(renderSteps((await new IvrEngine(d).offer(call)).steps, await ivrTargets(d, call.id)))
     case 'hold': {
       const r = await new IvrEngine(d).hold(call)
       if (r.tick) later(() => d.matchWaiting(r.tick!, campaignConfig(r.tick)))
@@ -78,6 +84,8 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
     case 'conf': {
       // Colgó el cliente, o se cerró la sala porque colgó el asesor
       const ev = params.StatusCallbackEvent ?? ''
+      // Salió de la espera hacia el buzón: la llamada sigue
+      if (call.status === 'mailbox') return json({ ok: true })
       if (ev === 'conference-end' || (ev === 'participant-leave' && params.CallSid === call.provider_sid)) {
         await d.onEnded(call, 'completed', cfg)
         nextTick()
@@ -130,7 +138,7 @@ async function ivrTargets(d: Dialer, id: string) {
   const c = await d.call(id)
   const camp = c?.campaign_id ? await d.ops.campaign(null, c.campaign_id) : null
   const r = recordOpts(d, id, camp ? campaignConfig(camp) : null)
-  return { ...ivrUrls(d.env, d.origin, id), record: r.record ? r.recordingCallback : null }
+  return { ...ivrUrls(d.env, d.origin, id), record: r.record ? r.recordingCallback : null, voicemail: r.recordingCallback }
 }
 
 /**
@@ -141,6 +149,7 @@ async function handleInbound(env: Env, url: URL, ctx: ExecutionContext, tenantId
   const cc = await env.DB.prepare("SELECT id FROM contact_centers WHERE tenant_id = ? AND id = ? AND status = 'active'").bind(tenantId, ccId).first()
   if (!cc) return xml(sayOnly('Este número no está disponible.', env.TWILIO_VOICE))
   const d = new Dialer(env, tenantId, url.origin)
+  d.defer = (p) => ctx.waitUntil(p)
   const did = partyNumber(params.To)
   const from = partyNumber(params.From)
   // Por troncal SIP el número marcado no es de Twilio y no sirve como identificador de salida: se usa el de la cuenta
