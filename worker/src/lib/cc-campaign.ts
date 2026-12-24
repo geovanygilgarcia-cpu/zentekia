@@ -267,16 +267,19 @@ export function aiCapable(tenant: Pick<TenantRow, 'products_json'>, cc: Pick<Con
 
 /* ---------- horario ---------- */
 const dayIdx: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
-/** ¿Está abierta la campaña en este momento? Sin días configurados = siempre abierta. */
-export function inSchedule(cfg: { schedule: Pick<CampaignConfig['schedule'], 'tz' | 'days'> }, at = Date.now()): boolean {
-  if (!cfg.schedule.days.length) return true
+/** Día de la semana (0 = domingo) y hora «HH:MM» en una zona */
+export function localClock(tz: string, at = Date.now()): { d: number; now: string } {
   const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', { timeZone: cfg.schedule.tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
       .formatToParts(new Date(at))
       .map((x) => [x.type, x.value]),
   )
-  const d = dayIdx[p.weekday ?? ''] ?? -1
-  const now = `${p.hour}:${p.minute}`
+  return { d: dayIdx[p.weekday ?? ''] ?? -1, now: `${p.hour}:${p.minute}` }
+}
+/** ¿Está abierta la campaña en este momento? Sin días configurados = siempre abierta. */
+export function inSchedule(cfg: { schedule: Pick<CampaignConfig['schedule'], 'tz' | 'days'> }, at = Date.now()): boolean {
+  if (!cfg.schedule.days.length) return true
+  const { d, now } = localClock(cfg.schedule.tz, at)
   return cfg.schedule.days.some((x) => x.d === d && now >= x.from && now < x.to)
 }
 

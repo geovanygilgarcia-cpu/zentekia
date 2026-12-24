@@ -94,9 +94,10 @@ npx wrangler secret put TELEPHONY_PUBLIC_URL --config worker/wrangler.toml --env
 
 - **Alta**: solo el Super Admin, en el panel de Zentekia (*cliente → Contact Centers → Números*). Con Twilio conectado se consulta (solo lectura) si el número está en la cuenta; para hacer llamadas debe estar ahí o verificado. No se compra ni se cambia nada en Twilio.
 - **Entrada**: en *Contact Center → Números* cada número entra a **una** campaña o a **un** IVR. Para moverlo primero se libera; asignar uno ocupado se rechaza y dice quién lo tiene. Directo a una campaña no hay menú: entra a su cola.
-- **Salida**: cada campaña elige los suyos en *Marcador y listas*, rotando o por prioridad; un número puede servir a varias campañas. Sin elegir, sale con `TWILIO_CALLER_ID`.
+- **Salida**: cada campaña elige los suyos en *Canales → Telefonía*, rotando o por prioridad; un número puede servir a varias campañas. Sin elegir, sale con `TWILIO_CALLER_ID`.
 - **Remarcado**: se activa por campaña con un número obligatorio. Aparece «Llamar» en la ficha del contacto y «Llamar a un número» en Marcador; el contacto se busca o se crea por teléfono.
 - **Agendas**: al tipificar «volver a llamar» con fecha, o con «Agendar» en la ficha y en la bandeja. Son de un asesor o de la cola de la campaña. A la hora se avisa (por defecto) o se marca sola si el asesor está libre, según la campaña. A los 5 minutos sin atenderse salen en Supervisión como vencidas. No las detiene el máximo de intentos en total.
+- Sin número de salida la llamada no sale: el asesor ve el motivo, la agenda sigue pendiente y el contacto no se le queda abierto. Igual en el remarcado.
 - Las revisan las pantallas de los asesores cada 20 s; sin nadie conectado, el cron cada 10 minutos.
 
 | Pieza | Dónde |
@@ -104,6 +105,14 @@ npx wrangler secret put TELEPHONY_PUBLIC_URL --config worker/wrangler.toml --env
 | Datos | `worker/src/db/numbers-repo.ts`, `agenda-repo.ts` |
 | API | `worker/src/routes/cc-numbers.ts`, `cc-agenda.ts` y los números en `admin.ts` |
 | Pantallas | `apps/cc/Numeros.jsx`, `apps/cc/Agenda.jsx` |
+
+## «¿Por qué no entra mi llamada?»
+
+Botón de la campaña cuando recibe llamadas. Revisa, con lo guardado y en ese momento: campaña activa, telefonía conectada, horario, asesores conectados al Marcador y, por cada camino (número directo o IVR), si está activo, su horario contra el de la campaña y la URL del número en Twilio. Solo consulta: no cambia nada, tampoco en Twilio.
+
+- Lo que no se puede comprobar (Twilio no contesta, número de otro proveedor) sale como «por confirmar», nunca en verde.
+- También dice cuándo llegó la última llamada real y en qué terminó.
+- Código: `worker/src/telephony/inbound-check.ts` y `apps/cc/Revision.jsx`.
 
 ## IVR de entrada (v16)
 
