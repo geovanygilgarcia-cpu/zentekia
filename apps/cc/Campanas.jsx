@@ -9,6 +9,7 @@ import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections
 import { Icon } from '../portal/sections/icons.jsx'
 import { FormBuilder } from './Constructor.jsx'
 import { AddContactDialog, DedupCard, ImportDialog } from './Importar.jsx'
+import { OutNumbers, RedialAgenda, RetryRules } from './Numeros.jsx'
 import { Modal, slug } from './lib.jsx'
 
 const STATUS = { draft: 'Borrador', active: 'Activa', paused: 'Pausada', archived: 'Archivada' }
@@ -465,7 +466,7 @@ function TabDialer({ api, c, cfg, up, ro, me }) {
           </div>
           {lists && (
             <>
-              <p class="small muted" style="margin-top:0">{lists.stats.total} contactos · {lists.stats.pending} pendientes · {lists.stats.done} terminados · {lists.stats.failed} sin éxito · {lists.stats.excluded} excluidos</p>
+              <p class="small muted" style="margin-top:0">{lists.stats.total} contactos · {lists.stats.pending} pendientes · {lists.stats.done} terminados · {lists.stats.scheduled} agendados · {lists.stats.exhausted} agotados · {lists.stats.failed} sin éxito · {lists.stats.excluded} excluidos</p>
               {lists.items.length === 0 ? (
                 <p class="small muted">Sin listas. Importa un CSV con el teléfono y los datos que quieras, y dinos qué es cada columna.</p>
               ) : (
@@ -489,6 +490,9 @@ function TabDialer({ api, c, cfg, up, ro, me }) {
           )}
         </div>
         <DedupCard cfg={cfg} up={up} ro={ro} />
+        <OutNumbers api={api} c={c} d={d} set={set} ro={ro} />
+        <RetryRules d={d} set={set} ro={ro} />
+        <RedialAgenda d={d} set={set} cfg={cfg} up={up} ro={ro} api={api} />
         <div class="card">
           <div class="card-title">Envío de plantilla de WhatsApp a la lista</div>
           <p class="small muted" style="margin-top:0">Manda una plantilla aprobada a los contactos pendientes. Las respuestas entran a esta campaña (con o sin IA, según su modo).</p>
@@ -528,12 +532,11 @@ function TabDialer({ api, c, cfg, up, ro, me }) {
             <Field label="Abandono objetivo (%)"><input type="number" min="0" max="100" step="0.5" value={d.abandon_target} disabled={ro} onInput={(e) => set({ abandon_target: Number(e.target.value) })} /></Field>
             {d.mode === 'predictive' && <Field label="Máximo por asesor libre" hint="Tope de llamadas simultáneas"><input type="number" min="1" max="5" step="0.1" value={d.max_ratio} disabled={ro} onInput={(e) => set({ max_ratio: Number(e.target.value) })} /></Field>}
             {d.mode === 'auto' && <Field label="Líneas simultáneas"><input type="number" min="1" max="100" value={d.auto_lines} disabled={ro} onInput={(e) => set({ auto_lines: Number(e.target.value) })} /></Field>}
-            <Field label="Reintentos"><input type="number" min="1" max="20" value={d.retries} disabled={ro} onInput={(e) => set({ retries: Number(e.target.value) })} /></Field>
-            <Field label="Mínimo entre intentos (min)"><input type="number" min="0" max="10080" value={d.retry_gap_min} disabled={ro} onInput={(e) => set({ retry_gap_min: Number(e.target.value) })} /></Field>
+            <Field label="Intentos en total" hint="Al acabarse, el contacto queda «Agotado»"><input type="number" min="1" max="20" value={d.retries} disabled={ro} onInput={(e) => set({ retries: Number(e.target.value) })} /></Field>
+            <Field label="Entre intentos (min)" hint="General; abajo lo cambias por resultado"><input type="number" min="0" max="10080" value={d.retry_gap_min} disabled={ro} onInput={(e) => set({ retry_gap_min: Number(e.target.value) })} /></Field>
             <Field label="Intentos por día (máx.)"><input type="number" min="1" max="10" value={d.daily_max} disabled={ro} onInput={(e) => set({ daily_max: Number(e.target.value) })} /></Field>
             <Field label="Timbrar (s)"><input type="number" min="10" max="60" value={d.ring_sec} disabled={ro} onInput={(e) => set({ ring_sec: Number(e.target.value) })} /></Field>
             <Field label="Espera antes de abandono (s)"><input type="number" min="0" max="10" value={d.abandon_wait_sec} disabled={ro} onInput={(e) => set({ abandon_wait_sec: Number(e.target.value) })} /></Field>
-            <Field label="Número de salida" hint="+52… · vacío = el de la cuenta"><input value={d.caller_id} maxLength={20} disabled={ro} placeholder="+5255…" onInput={(e) => set({ caller_id: e.target.value.trim() })} /></Field>
           </div>
           {d.mode === 'auto' && <Field label="Mensaje que escucha quien contesta"><textarea rows="3" maxLength={1000} value={d.auto_message} disabled={ro} onInput={(e) => set({ auto_message: e.target.value })} /></Field>}
           <Field label="Mensaje de abandono" hint="Lo escucha quien contestó si no hay asesor libre a tiempo; se le vuelve a llamar pronto."><textarea rows="2" maxLength={500} value={d.abandon_message} disabled={ro} onInput={(e) => set({ abandon_message: e.target.value })} /></Field>
@@ -557,7 +560,7 @@ function TabDialer({ api, c, cfg, up, ro, me }) {
           )}
           <div class="card-title" style="margin-top:14px">Tipificación automática</div>
           <p class="small muted" style="margin-top:0">Lo que el marcador resuelve sin asesor se tipifica solo. Elige la tipificación de tu árbol o deja la del sistema.</p>
-          {[['no_answer', 'No contesta'], ['busy', 'Ocupado'], ['machine', 'Buzón de voz'], ['failed', 'Número inválido'], ['abandoned', 'Abandonada'], ['delivered', 'Mensaje entregado (automático)']].map(([k, t]) => (
+          {[['no_answer', 'No contesta'], ['busy', 'Ocupado'], ['machine', 'Buzón de voz'], ['failed', 'Fallida (número inválido o sin ruta)'], ['abandoned', 'Abandonada'], ['delivered', 'Mensaje entregado (automático)']].map(([k, t]) => (
             <Field key={k} label={t}>
               <select value={d.auto_codes[k]} disabled={ro} onChange={(e) => set({ auto_codes: { ...d.auto_codes, [k]: e.target.value } })}>
                 <option value="">La del sistema</option>

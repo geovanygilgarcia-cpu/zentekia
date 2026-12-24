@@ -119,7 +119,7 @@ function CallTable({ api, items, showAgent, manage, readOnly, reload }) {
               <td class="small">{date(c.created_at)}<div class="muted">{c.direction === 'in' ? '↙ Entrante' : '↗ Saliente'}</div></td>
               <td>{c.contact_name || (c.to === 'privado' ? 'Número privado' : 'Sin nombre')}{c.to !== 'privado' && <div class="small muted mono">{c.to}</div>}</td>
               {showAgent && <td class="small">{c.agent || '—'}</td>}
-              <td class="small">{c.campaign || '—'}</td>
+              <td class="small">{c.campaign || '—'}{c.line && <div class="muted mono">{c.line}</div>}</td>
               <td class="small">{c.result || c.label}</td>
               <td class="small mono">{c.talk_ms == null ? '—' : clock(c.talk_ms)}</td>
               <td>{c.recordings.length ? c.recordings.map((r) => <Recording key={r.id} api={api} rec={r} manage={manage} readOnly={readOnly} onDeleted={reload} />) : <span class="small muted">—</span>}</td>

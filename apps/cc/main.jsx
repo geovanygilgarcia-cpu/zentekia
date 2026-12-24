@@ -4,11 +4,13 @@
   chat web y WhatsApp. Mismo inicio de sesión y misma API que el portal (cookie del cliente + /v1).
     #/bandeja                espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
     #/marcador               listas de las campañas, contacto por contacto
+    #/agenda                 llamadas agendadas: las propias y las de la cola
     #/llamadas               historial de llamadas y grabaciones (el asesor, las suyas)
     #/contactos[/<id>]       directorio, ficha e historial de cada persona
     #/supervision            supervisión en vivo, colas y respuestas rápidas
     #/campanas[/<id>/<tab>]  proyectos y campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
     #/flujos[/<id>]          editor de flujos
+    #/numeros                a dónde entra cada número y con cuáles se marca
     #/ivr[/<id>]             IVR de entrada: menú por teclas, cola de espera, horario y troncal
     #/plantillas             plantillas de WhatsApp (HSM)
     #/reportes               reportería
@@ -29,7 +31,7 @@ import { ThemeSwitch, ThemeToggle } from '../shared/Theme.jsx'
 import { stackTablesOnMobile } from '../shared/tableStack.js'
 import { DialerDock, useDialer } from './dialer.jsx'
 import { useSoftphone } from './Softphone.jsx'
-import { Inbox, Presence, useInboxSocket } from '../portal/sections/Bandeja.jsx'
+import { Inbox, Presence, beep, useInboxSocket } from '../portal/sections/Bandeja.jsx'
 import Equipo from '../portal/sections/Equipo.jsx'
 import Seguridad from '../portal/sections/Seguridad.jsx'
 import MiCuenta from '../portal/sections/MiCuenta.jsx'
@@ -41,6 +43,8 @@ import Supervision from './Supervision.jsx'
 import Campanas from './Campanas.jsx'
 import Marcador from './Marcador.jsx'
 import Llamadas from './Llamadas.jsx'
+import Agenda, { AgendaDock, useAgenda } from './Agenda.jsx'
+import Numeros from './Numeros.jsx'
 import { clearDrafts } from './draft.jsx'
 import Contactos from './Contactos.jsx'
 import Flujos from './Flujos.jsx'
@@ -65,6 +69,7 @@ const ADMIN = ['owner', 'editor']
 const SECTIONS = [
   { id: 'bandeja', label: 'Bandeja', icon: 'inbox', perm: 'workspace', group: 'Atención' },
   { id: 'marcador', label: 'Marcador', icon: 'phone', perm: 'workspace', group: 'Atención', needsCampaign: true },
+  { id: 'agenda', label: 'Agenda', icon: 'calendar', perm: 'workspace', group: 'Atención', needsCampaign: true },
   { id: 'llamadas', label: 'Llamadas', own: 'Mis llamadas', icon: 'clock', anyPerm: ['recordings.listen', 'workspace'], group: 'Atención' },
   { id: 'contactos', label: 'Contactos', icon: 'user', perm: 'workspace', group: 'Atención' },
   { id: 'backoffice', label: 'Backoffice', icon: 'list', perm: 'backoffice.cases', group: 'Atención' },
@@ -73,6 +78,7 @@ const SECTIONS = [
   { id: 'calidad', label: 'Calidad', icon: 'target', perm: 'quality.evaluate', group: 'Gestión' },
   { id: 'campanas', label: 'Proyectos y campañas', icon: 'bolt', perm: 'campaigns.manage', group: 'Configuración' },
   { id: 'flujos', label: 'Flujos', icon: 'compass', perm: 'flows.manage', group: 'Configuración' },
+  { id: 'numeros', label: 'Números', icon: 'phone', anyPerm: ['campaigns.manage', 'flows.manage'], group: 'Configuración' },
   { id: 'ivr', label: 'IVR', icon: 'phone', perm: 'flows.manage', group: 'Configuración' },
   { id: 'plantillas', label: 'Plantillas HSM', icon: 'whatsapp', perm: 'templates.manage', group: 'Configuración' },
   { id: 'canales', label: 'Canales', icon: 'chat', roles: ADMIN, group: 'Configuración' },
@@ -93,6 +99,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   const [ccMe, setCcMe] = useState(null)
   const [error, setError] = useState(null)
   const [dialerOn, setDialerOn] = useState(false)
+  const [agendaSoon, setAgendaSoon] = useState(false)
   const role = me.impersonating ? 'owner' : me.user.role
   const readOnly = Boolean(me.read_only)
   const ccKey = `zk_cc_${root.dataset.slug}`
@@ -144,9 +151,26 @@ function ContactCenter({ me, logout, reloadMe }) {
   const sections = cme ? SECTIONS.filter(allowed) : []
   const s = sections.find((x) => x.id === r.section) || sections[0]
   // El marcador y el softphone viven aquí para que el asesor siga conectado (y en su llamada) al cambiar de sección
-  const softphone = useSoftphone(api, s?.id === 'marcador' || s?.id === 'supervision' || dialerOn)
+  const softphone = useSoftphone(api, s?.id === 'marcador' || s?.id === 'supervision' || dialerOn || agendaSoon)
   const dialer = useDialer({ api, campaigns: cme?.campaigns || [], enabled: can(cme, 'workspace'), visible: s?.id === 'marcador', storageKey: `zk_dialer_${root.dataset.slug}`, sp: softphone })
   useEffect(() => setDialerOn(Boolean(dialer.s?.joined)), [dialer.s?.joined])
+  const agenda = useAgenda(api, can(cme, 'workspace') && cme.campaigns.some((c) => c.status === 'active'))
+  // Una agenda que se marca sola necesita el softphone listo antes de la hora
+  useEffect(() => setAgendaSoon(agenda.soon), [agenda.soon])
+  const toDialer = async (campaignId) => {
+    if (dialer.camp !== campaignId) await dialer.pick(campaignId)
+    location.hash = '#/marcador'
+    dialer.load()
+    agenda.load()
+  }
+  /** Llama (remarcado o agenda) y lleva al asesor al Marcador con su contacto abierto */
+  const callNow = async (b) => {
+    const r = await api.post(b.agenda_id ? `cc/agenda/${b.agenda_id}/call` : 'cc/redial', b.agenda_id ? {} : b).catch((e) => (toast(e.message, true), null))
+    if (!r) return (agenda.load(), false)
+    toast('Marcando…')
+    await toDialer(r.campaign_id || b.campaign_id)
+    return true
+  }
   // Un solo WebSocket para toda la app: si dependiera de la bandeja, el asesor quedaría «Desconectado» al pasar al Marcador
   const listener = useRef(null)
   const live = useInboxSocket(
@@ -174,6 +198,15 @@ function ContactCenter({ me, logout, reloadMe }) {
       loadBoot()
     }
     if (ev.type === 'dialer.call') dialer.load()
+    if (ev.type === 'agenda.due') {
+      beep()
+      agenda.load()
+    }
+    if (ev.type === 'agenda.call') {
+      beep()
+      toast(`Llamando a ${ev.name}: estaba agendado para esta hora`)
+      toDialer(ev.campaign_id)
+    }
     // Al reconectar pudo haber quedado «Desconectado» por el corte
     if (ev.type === 'reconnected' || (ev.type === 'presence.changed' && ev.user_id === boot?.me.id)) loadMe()
   }
@@ -189,10 +222,12 @@ function ContactCenter({ me, logout, reloadMe }) {
   }
   let view
   if (s.id === 'bandeja')
-    view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} d={d} reload={reload} readOnly={readOnly} />} />
-  else if (s.id === 'marcador') view = <Marcador api={api} me={cme} dialer={dialer} readOnly={readOnly} />
+    view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} agenda={agenda} d={d} reload={reload} readOnly={readOnly} />} />
+  else if (s.id === 'marcador') view = <Marcador api={api} me={cme} dialer={dialer} agenda={agenda} callNow={callNow} readOnly={readOnly} />
+  else if (s.id === 'agenda') view = <Agenda api={api} me={cme} agenda={agenda} callNow={callNow} readOnly={readOnly} />
+  else if (s.id === 'numeros') view = <Numeros api={api} readOnly={readOnly} />
   else if (s.id === 'llamadas') view = <Llamadas api={api} me={cme} readOnly={readOnly} />
-  else if (s.id === 'contactos') view = <Contactos key={r.a || 'list'} api={api} me={cme} personId={r.a} readOnly={readOnly} />
+  else if (s.id === 'contactos') view = <Contactos key={r.a || 'list'} api={api} me={cme} personId={r.a} readOnly={readOnly} agenda={agenda} callNow={callNow} />
   else if (s.id === 'supervision') view = <Supervision api={api} me={cme} sp={softphone} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
   else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />
@@ -242,6 +277,7 @@ function ContactCenter({ me, logout, reloadMe }) {
                 <a key={x.id} class={'nv' + (s.id === x.id ? ' on' : '')} href={`#/${x.id}`} aria-current={s.id === x.id ? 'page' : undefined}>
                   <span class="nv-ic" aria-hidden="true"><Icon name={x.icon} /></span>
                   {x.own && !can(cme, x.anyPerm[0]) ? x.own : x.label}
+                  {x.id === 'agenda' && agenda.due.length > 0 && <span class="ib-n" style="margin-left:auto">{agenda.due.length}</span>}
                   {x.id === 'bandeja' && boot.counts.unassigned > 0 && <span class="ib-n" style="margin-left:auto">{boot.counts.unassigned}</span>}
                 </a>,
               ]
@@ -269,6 +305,7 @@ function ContactCenter({ me, logout, reloadMe }) {
             </div>
           )}
           {s.id !== 'marcador' && <DialerDock dialer={dialer} me={cme} go={go} readOnly={readOnly} />}
+          {s.id !== 'agenda' && !readOnly && <AgendaDock agenda={agenda} busy={Boolean(dialer.s?.call?.live || dialer.s?.contact)} callNow={callNow} go={go} />}
           {view}
         </main>
       </div>

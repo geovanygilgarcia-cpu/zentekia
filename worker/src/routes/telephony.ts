@@ -19,6 +19,7 @@ import type { Env } from '../env'
 import { json } from '../lib/http'
 import { campaignConfig, type CampaignConfig } from '../lib/cc-campaign'
 import { CcOpsRepo } from '../db/cc-ops-repo'
+import { NumbersRepo } from '../db/numbers-repo'
 import { Dialer, hookUrls, publicBase, type CallRow } from '../telephony/dialer'
 import { validTwilioSignature, roomOf } from '../telephony/twilio'
 import { IvrEngine, partyNumber } from '../telephony/ivr'
@@ -146,12 +147,18 @@ async function handleInbound(env: Env, url: URL, ctx: ExecutionContext, tenantId
   const callerId = /^sips?:/i.test(params.To ?? '') ? null : (params.To ?? null)
 
   const engine = new IvrEngine(d)
-  const ivr = await engine.forNumber(ccId, did)
-  if (ivr) {
+  // El número tiene un solo destino: una campaña o un IVR. Sin destino, el IVR que atiende «todos los demás»
+  const num = await new NumbersRepo(env.DB, tenantId, ccId).byDid(did)
+  const direct = num?.dest_type === 'campaign' ? await d.ops.campaign(ccId, num.dest_id!) : null
+  if (direct && direct.status !== 'active') return xml(sayOnly('Este número no está disponible por el momento.', env.TWILIO_VOICE))
+  const ivr = direct ? null : await engine.forNumber(ccId, did)
+  if (ivr || direct) {
     // Reintento de Twilio con la misma llamada: sigue donde iba, sin duplicarla
     const dup = params.CallSid ? await env.DB.prepare("SELECT * FROM cc_calls WHERE tenant_id = ? AND provider_sid = ? AND direction = 'in'").bind(tenantId, params.CallSid).first<CallRow>() : null
     if (dup) return xml(renderSteps((await engine.key(dup, null)).steps, await ivrTargets(d, dup.id)))
-    const r = await engine.start({ ivr, provider: 'twilio', sid: params.CallSid ?? null, from, did, callerId })
+    const base = { provider: 'twilio', sid: params.CallSid ?? null, from, did, callerId }
+    const r = direct ? await engine.direct({ campaign: direct, ...base }) : await engine.start({ ivr: ivr!, ...base })
+    if (r.queued) ctx.waitUntil(d.matchWaiting(r.queued, campaignConfig(r.queued)).catch((e) => console.error('inbound_direct', e)))
     return xml(renderSteps(r.steps, await ivrTargets(d, r.call.id)))
   }
 

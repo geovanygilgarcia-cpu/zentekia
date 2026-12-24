@@ -58,6 +58,18 @@ export class TwilioProvider implements TelephonyProvider {
     return data
   }
 
+  /** ¿Qué es ese número en la cuenta? Solo consulta: aquí nunca se compra ni se cambia nada */
+  async lookupNumber(number: string): Promise<'twilio' | 'verified' | null> {
+    const has = async (list: 'IncomingPhoneNumbers' | 'OutgoingCallerIds') => {
+      const r = await fetch(`${this.base}/${list}.json?PhoneNumber=${encodeURIComponent(number)}`, { headers: { Authorization: `Basic ${btoa(`${this.env.TWILIO_ACCOUNT_SID}:${this.env.TWILIO_AUTH_TOKEN}`)}` } })
+      const d = (await r.json().catch(() => ({}))) as Record<string, unknown>
+      if (!r.ok) throw new TwilioError(r.status, `Twilio ${r.status}: ${String(d.message ?? 'error')}`)
+      const rows = (d.incoming_phone_numbers ?? d.outgoing_caller_ids) as Array<{ phone_number?: string }> | undefined
+      return (rows ?? []).some((x) => x.phone_number === number)
+    }
+    return (await has('IncomingPhoneNumbers')) ? 'twilio' : (await has('OutgoingCallerIds')) ? 'verified' : null
+  }
+
   async placeCall(i: PlaceCallInput) {
     const d = await this.req('/Calls.json', {
       To: i.to,

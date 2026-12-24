@@ -8,6 +8,7 @@ import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, useAction } from '../portal/sections/common.jsx'
 import { Modal, can } from './lib.jsx'
+import { AgendaDialog } from './Agenda.jsx'
 import { PersonPanel } from './Contactos.jsx'
 import { FormFields } from './FormFields.jsx'
 import { DraftNote, useDraft } from './draft.jsx'
@@ -37,7 +38,7 @@ export function DispositionPicker({ tree, value, onChange, disabled }) {
   )
 }
 
-export function WorkPanel({ api, me, d, reload, readOnly }) {
+export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
   const c = d.conversation
   const [w, setW] = useState(null)
   const [err, setErr] = useState(null)
@@ -47,6 +48,7 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
   const [sug, setSug] = useState(null)
   const [caseOpen, setCaseOpen] = useState(false)
   const [hist, setHist] = useState(false)
+  const [plan, setPlan] = useState(false)
   const [whisper, setWhisper] = useState('')
   const [busy, run] = useAction()
   const mine = c.status === 'human_active' && c.assignee_user_id === me.user_id
@@ -112,6 +114,7 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
         <p class="small muted" style="margin:0">Este canal no está en ninguna campaña activa: no hay formulario ni tipificación.</p>
       )}
       {w.person_id && <button type="button" class="b b-outline b-sm" onClick={() => setHist(true)}>Historial del contacto</button>}
+      {w.person_id && !readOnly && agenda.campaigns.length > 0 && <button type="button" class="b b-outline b-sm" onClick={() => setPlan(true)}>Agendar llamada</button>}
       {w.case && <div class="alert alert-ok small">Caso de backoffice #{w.case.number} · {w.case.status === 'resolved' ? 'resuelto' : `vence ${date(w.case.due_at)}`}</div>}
 
       {w.copilot && canWork && c.status !== 'closed' && (
@@ -191,6 +194,7 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
           </ul>
         </div>
       )}
+      {plan && <AgendaDialog api={api} me={me} agenda={agenda} person={{ id: w.person_id, name: c.contact_name, phone: c.contact_phone }} campaignId={camp?.id} onClose={() => setPlan(false)} onSaved={() => setPlan(false)} />}
       {hist && <Modal title={c.contact_name || 'Contacto'} onClose={() => setHist(false)} wide><PersonPanel api={api} personId={w.person_id} readOnly={readOnly} /></Modal>}
       {caseOpen && <CaseDialog api={api} conv={c} onClose={() => setCaseOpen(false)} done={() => { setCaseOpen(false); load(); reload() }} />}
     </div>

@@ -19,6 +19,7 @@ import { CcOpsRepo, type CampaignRow } from '../db/cc-ops-repo'
 import { ContactCenterRepo } from '../db/cc-repo'
 import { productsOf } from './products'
 import { checkRules, formValues, visibleFields } from './form-rules'
+import type { NumberRow } from '../db/numbers-repo'
 import { propValue, type PersonRow, type PropDef } from '../db/people-repo'
 
 export const MODES = ['human', 'ai_first', 'copilot', 'ai_only'] as const
@@ -57,6 +58,8 @@ const formField = z.object({
     .default(null),
 })
 
+const retryRule = (retry: boolean) => z.object({ retry: z.boolean().default(retry), gap_min: z.number().int().min(0).max(43_200).nullable().default(null) }).prefault({})
+
 export const campaignConfigSchema = z.object({
   channel_ids: z.array(z.string().max(64)).max(20).default([]),
   voice: z.boolean().default(false),
@@ -93,6 +96,8 @@ export const campaignConfigSchema = z.object({
       action: z.enum(['skip', 'update', 'retry']).default('update'),
     })
     .prefault({}),
+  /** Llamadas agendadas: avisar al asesor (él marca) o marcar solas a la hora */
+  agenda: z.object({ action: z.enum(['notify', 'dial']).default('notify') }).prefault({}),
   modes: z
     .object({
       web: z.enum(MODES).default('human'),
@@ -126,8 +131,23 @@ export const campaignConfigSchema = z.object({
       /** Segundos que espera una persona que contestó antes de contar como abandono */
       abandon_wait_sec: z.number().int().min(0).max(10).default(2),
       abandon_message: z.string().trim().max(500).default('Gracias por contestar. En este momento nuestros asesores están ocupados; le volveremos a llamar en breve.'),
-      /** Número de salida (+52…); vacío = el de la cuenta de telefonía */
+      /** Hasta v22: un solo número de salida. Ahora out_numbers */
       caller_id: z.string().trim().max(20).regex(/^(\+\d{8,15})?$/, 'usa formato +52…').default(''),
+      /** Números con los que sale la campaña (del inventario del Contact Center); vacío = el de la cuenta de telefonía */
+      out_numbers: z.array(z.string().trim().regex(/^\+\d{8,15}$/, 'usa formato +52…')).max(50).default([]),
+      /** rotate = uno por llamada, en orden · priority = siempre el primero que esté disponible */
+      out_pick: z.enum(['rotate', 'priority']).default('rotate'),
+      /** Volver a llamar (o llamar a un número suelto) desde la ficha o el marcador */
+      redial: z.object({ enabled: z.boolean().default(false), number: z.string().trim().regex(/^(\+\d{8,15})?$/, 'usa formato +52…').default('') }).prefault({}),
+      /** Reintento según cómo terminó la llamada; gap_min vacío = retry_gap_min */
+      retry_rules: z
+        .object({
+          no_answer: retryRule(true),
+          busy: retryRule(true),
+          machine: retryRule(true),
+          failed: retryRule(false),
+        })
+        .prefault({}),
       record: z.boolean().default(false),
       /** Horario permitido para llamar (además del horario de la campaña), en la zona de la campaña */
       legal_hours: z
@@ -182,7 +202,8 @@ export function defaultCampaignConfig(): CampaignConfig {
 }
 
 /** Errores de una configuración que no tienen que ver con la forma (canales de otro Contact Center, IA no contratada…) */
-export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactCenterRow, cfg: CampaignConfig, selfId: string | null, agents: AgentRow[], props: PropDef[]): Promise<string | null> {
+export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactCenterRow, cfg: CampaignConfig, selfId: string | null, own: { agents: AgentRow[]; props: PropDef[]; numbers: NumberRow[] }): Promise<string | null> {
+  const { agents, props, numbers } = own
   const mine = agents.filter((a) => a.cc_id === cc.id)
   for (const id of cfg.channel_ids) if (!mine.some((a) => a.id === id)) return 'Uno de los canales no pertenece a este Contact Center.'
   if (!aiCapable(tenant, cc)) {
@@ -204,6 +225,12 @@ export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactC
   }
   const rules = checkRules(cfg.form)
   if (rules) return rules
+  const canOut = (n: string) => numbers.some((x) => x.number === n && x.can_out)
+  const badOut = [...cfg.dialer.out_numbers, cfg.dialer.caller_id].find((n) => n && !canOut(n))
+  if (badOut) return `El número ${badOut} no está habilitado para llamadas de salida en este Contact Center.`
+  const rd = cfg.dialer.redial
+  if (rd.enabled && !rd.number) return 'Para activar el remarcado elige el número con el que se marca.'
+  if (rd.enabled && !canOut(rd.number)) return `El número de remarcado ${rd.number} no está habilitado para llamadas de salida.`
   for (const d of cfg.schedule.days) if (d.from >= d.to) return 'En el horario, la hora de inicio debe ser antes de la de fin.'
   for (const [k, v] of Object.entries(cfg.dialer.auto_codes)) if (v && !findDisposition(cfg, v)) return `La tipificación automática «${k}» (${v}) no está en el árbol de tipificaciones.`
   for (const w of [cfg.dialer.legal_hours.weekdays, cfg.dialer.legal_hours.weekend]) if (w.from >= w.to) return 'En el horario permitido para llamar, la hora de inicio debe ser antes de la de fin.'

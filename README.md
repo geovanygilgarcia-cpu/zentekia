@@ -149,6 +149,13 @@ Todo vive en `/cc/` y en la API `/v1/cc/…` (`worker/src/routes/cc-ops.ts`). Mi
 - **Plantillas HSM**: estado en Meta (aprobada, pendiente, rechazada y motivo) y alta de plantillas nuevas con vista
   previa (360dialog y YCloud).
 
+- **Contactos** (v21, `db/people-repo.ts`): una persona por teléfono en cada Contact Center, con propiedades propias, notas e
+  historial de llamadas, WhatsApp y chat. Regla de duplicados por campaña (ventana y qué hacer), carga de CSV con mapeo de
+  columnas y API con llave: `POST /v1/cc-api/campaigns/<campaña>/contacts`.
+- **Formularios** (v22): campos ligados a la ficha, reglas para mostrar campos y opciones dependientes, versiones (lo ya
+  guardado se lee con las etiquetas de entonces) y borrador automático.
+- **Números, remarcado y agendas** (v23): ver `TELEFONIA.md`.
+
 Pendiente (necesita decisiones de infraestructura): **telefonía** (troncal SIP, softphone WebRTC, grabación,
 escucha/susurro/intervención de llamadas, ACD de voz y marcador predictivo/automático), **canal de correo** y el
 **portal del revendedor** con marca blanca. Los modos de voz y correo ya existen en la campaña, deshabilitados.

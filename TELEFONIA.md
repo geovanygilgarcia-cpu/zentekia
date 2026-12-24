@@ -1,4 +1,4 @@
-# Telefonía, marcador predictivo e IVR (Contact Center v16)
+# Telefonía, marcador predictivo e IVR (Contact Center)
 
 Todo el marcador ya está construido. Sin credenciales corre en **modo simulado**: las llamadas «timbran» unos segundos y el resultado sale del último dígito del número. Para pasar a llamadas reales solo hay que cargar las variables de Twilio en el Worker; no se toca código.
 
@@ -24,7 +24,8 @@ Todo el marcador ya está construido. Sin credenciales corre en **modo simulado*
 ### Reglas de marcación
 
 - Horario de la campaña **y** horario permitido para llamar (por defecto L-V 9:00 a 21:00 y fin de semana 9:00 a 18:00, en la zona de la campaña). Revisa que coincida con lo que exige tu regulación.
-- Reintentos, tiempo mínimo entre intentos y máximo de intentos por día por contacto.
+- Intentos en total, tiempo mínimo entre intentos y máximo por día por persona. Por resultado (no contesta, ocupado, buzón, fallida) se elige si se reintenta y a los cuántos minutos. Al acabarse los intentos, el contacto queda **Agotado**.
+- Las llamadas a mano, el remarcado y las agendas respetan el horario permitido, la lista de exclusión y el máximo por día.
 - Lista de exclusión (carga ahí los números del REPEP): se revisa al importar y otra vez justo antes de marcar.
 - Detección de buzón (AMD): el buzón nunca llega al asesor; se cuelga o se deja un mensaje.
 - Abandono: si contesta una persona y no hay asesor libre en `abandon_wait_sec` (2 s por defecto), escucha el mensaje de abandono, se cuelga y se le vuelve a llamar en máximo 15 minutos.
@@ -52,7 +53,7 @@ El resultado depende del último dígito del teléfono:
 | `TWILIO_API_KEY_SID` | variable (SK…) | Tokens del softphone |
 | `TWILIO_API_KEY_SECRET` | **secreto** | Tokens del softphone |
 | `TWILIO_TWIML_APP_SID` | variable (AP…) | TwiML App del softphone |
-| `TWILIO_CALLER_ID` | variable (+52…) | Número de salida por defecto (cada campaña puede poner otro) |
+| `TWILIO_CALLER_ID` | variable (+52…) | Número de salida por defecto (cada campaña puede elegir los suyos) |
 | `TELEPHONY_PUBLIC_URL` | variable | URL pública de los webhooks. En dev: `https://dev.zentekia.com`. En producción, si no se pone, se usa `https://chat.zentekia.com` |
 | `TELEPHONY_COUNTRIES` | opcional | Países a los que se puede llamar: prefijos sin `+`, separados por coma (`52,1`). Si no se pone, solo México (`52`). Un contacto de otro país no se marca: queda como excluido |
 | `TWILIO_VOICE` | opcional | Voz de los mensajes (por defecto `Polly.Mia`) |
@@ -89,6 +90,21 @@ npx wrangler secret put TELEPHONY_PUBLIC_URL --config worker/wrangler.toml --env
 4. Supervisión agrega al supervisor a la misma conferencia: escuchar (silenciado), susurrar (`Coaching` al asesor) o intervenir.
 5. `/status/:id` cierra la llamada; si nadie la atendió se tipifica sola y el contacto se reprograma.
 
+## Números, remarcado y agendas (v23)
+
+- **Alta**: solo el Super Admin, en el panel de Zentekia (*cliente → Contact Centers → Números*). Con Twilio conectado se consulta (solo lectura) si el número está en la cuenta; para hacer llamadas debe estar ahí o verificado. No se compra ni se cambia nada en Twilio.
+- **Entrada**: en *Contact Center → Números* cada número entra a **una** campaña o a **un** IVR. Para moverlo primero se libera; asignar uno ocupado se rechaza y dice quién lo tiene. Directo a una campaña no hay menú: entra a su cola.
+- **Salida**: cada campaña elige los suyos en *Marcador y listas*, rotando o por prioridad; un número puede servir a varias campañas. Sin elegir, sale con `TWILIO_CALLER_ID`.
+- **Remarcado**: se activa por campaña con un número obligatorio. Aparece «Llamar» en la ficha del contacto y «Llamar a un número» en Marcador; el contacto se busca o se crea por teléfono.
+- **Agendas**: al tipificar «volver a llamar» con fecha, o con «Agendar» en la ficha y en la bandeja. Son de un asesor o de la cola de la campaña. A la hora se avisa (por defecto) o se marca sola si el asesor está libre, según la campaña. A los 5 minutos sin atenderse salen en Supervisión como vencidas. No las detiene el máximo de intentos en total.
+- Las revisan las pantallas de los asesores cada 20 s; sin nadie conectado, el cron cada 10 minutos.
+
+| Pieza | Dónde |
+|---|---|
+| Datos | `worker/src/db/numbers-repo.ts`, `agenda-repo.ts` |
+| API | `worker/src/routes/cc-numbers.ts`, `cc-agenda.ts` y los números en `admin.ts` |
+| Pantallas | `apps/cc/Numeros.jsx`, `apps/cc/Agenda.jsx` |
+
 ## IVR de entrada (v16)
 
 Sin IA: menú por teclas y asesores humanos. Se configura en *Contact Center → IVR* (permiso «Editar flujos»).
@@ -97,7 +113,7 @@ Sin IA: menú por teclas y asesores humanos. Se configura en *Contact Center →
 Llamada → IVR del número → horario → menú / submenús → campaña → cola con música → asesor libre
 ```
 
-- **Varios IVR** por Contact Center: cada uno con sus números. El que no tiene números atiende todos los demás.
+- **Varios IVR** por Contact Center: cada uno con sus números (ver «Números»). El que no tiene números atiende todos los que no tengan otro destino.
 - Cada tecla lleva a una **campaña**, a otro **menú** o a un **mensaje** y colgar. Se respeta el horario del IVR y el de la campaña (si la campaña dice «cola» fuera de horario, entra a la cola).
 - **Cola**: mensaje, lugar en la fila, música (la incluida o una URL) y espera máxima. Se reparte en orden de llegada.
 - El asesor se conecta a la campaña en *Marcador* con estado «Disponible». Sigue conectado aunque cambie de sección (una barra le muestra la llamada, la espera o lo que falta tipificar) y sale con «Salir del marcador», al cerrar sesión o la pestaña. Para campañas que no marcan está el modo **Solo entrantes** (*Campañas → Marcador*). Al colgar, tipifica: quien llamó queda como contacto en la lista «Llamadas entrantes».

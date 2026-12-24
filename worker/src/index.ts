@@ -26,7 +26,7 @@ import { ccRoutes } from './routes/cc'
 import { sendScheduledReports } from './routes/cc-ops'
 import { telephonyWebhook } from './routes/telephony'
 import { contactsApi } from './routes/cc-people'
-import { tickAllRunning } from './telephony/dialer'
+import { runAgendas, tickAllRunning } from './telephony/dialer'
 import { sweepRecordings } from './telephony/recordings'
 import { holdMusic } from './telephony/hold-music'
 import { ccForgotApi, ccLoginApi, ccLoginExchange, ccLoginPage, ccLoginScript } from './routes/cc-login'
@@ -310,6 +310,8 @@ async function cron(env: Env) {
   await sendScheduledReports(env).catch((e) => console.error('cc_reports', e))
   // Contact Center: grabaciones (copiar a R2, borrar de Twilio y vencer las que pasaron su plazo)
   await sweepRecordings(env).catch((e) => console.error('recordings_sweep', e))
+  // Agendas a las que ya les toca (lo normal es que las disparen los asesores conectados, cada pocos segundos)
+  await runAgendas(env, env.TELEPHONY_PUBLIC_URL || '').catch((e) => console.error('agenda_cron', e))
   // Marcador: un ciclo de las campañas con el marcador corriendo (el ritmo normal lo dan los asesores conectados)
   await tickAllRunning(env, env.TELEPHONY_PUBLIC_URL || '').catch((e) => console.error('dialer_cron', e))
 }

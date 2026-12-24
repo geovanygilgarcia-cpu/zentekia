@@ -23,11 +23,12 @@ import { formValues } from '../../worker/src/lib/form-rules.ts'
 import { can, phoneText } from './lib.jsx'
 import { PersonPanel } from './Contactos.jsx'
 import { SoftphoneBar } from './Softphone.jsx'
+import { WhenFields, whenBody } from './Agenda.jsx'
 import { ContactCalls } from './Llamadas.jsx'
 
 const MODE_LABEL = { preview: 'Vista previa', progressive: 'Progresivo', predictive: 'Predictivo', auto: 'Automático', inbound: 'Solo entrantes' }
 
-export default function Marcador({ api, me, dialer, readOnly }) {
+export default function Marcador({ api, me, dialer, agenda, callNow, readOnly }) {
   const { active, camp, pick, s } = dialer
   if (!active.length)
     return (
@@ -45,13 +46,34 @@ export default function Marcador({ api, me, dialer, readOnly }) {
           Campaña
           <select value={camp} disabled={s?.call?.live} title={s?.call?.live ? 'Termina la llamada para cambiar de campaña' : undefined} onChange={(e) => pick(e.target.value)}>{active.map((x) => <option key={x.id} value={x.id}>{x.name} · {MODE_LABEL[x.dialer] || x.dialer}</option>)}</select>
         </label>
+        {!readOnly && <DialNumber api={api} camp={camp} agenda={agenda} dialer={dialer} callNow={callNow} />}
       </div>
-      <Session key={camp} api={api} me={me} camp={camp} mode={mode} dialer={dialer} readOnly={readOnly} />
+      <Session key={camp} agenda={agenda} api={api} me={me} camp={camp} mode={mode} dialer={dialer} readOnly={readOnly} />
     </>
   )
 }
 
-function Session({ api, me, camp, mode, dialer, readOnly }) {
+/** Llamar a un número suelto con el remarcado de la campaña: el contacto se busca o se crea solo */
+function DialNumber({ camp, agenda, dialer, callNow }) {
+  const [phone, setPhone] = useState('')
+  const [busy, setBusy] = useState(false)
+  if (!agenda.campaigns.find((c) => c.id === camp)?.redial) return null
+  const taken = dialer.s?.call?.live || dialer.s?.contact
+  const go = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    if (await callNow({ campaign_id: camp, phone })) setPhone('')
+    setBusy(false)
+  }
+  return (
+    <form class="cc-row-form cc-dialnum" onSubmit={go}>
+      <input type="tel" value={phone} maxLength={40} placeholder="Llamar a un número" aria-label="Número a llamar" disabled={Boolean(taken)} title={taken ? 'Primero termina con el contacto que tienes abierto' : undefined} onInput={(e) => setPhone(e.target.value)} />
+      <button class="b b-outline" disabled={busy || Boolean(taken) || phone.replace(/\D/g, '').length < 8}><Icon name="phone" size={14} /> Llamar</button>
+    </form>
+  )
+}
+
+function Session({ agenda, api, me, camp, mode, dialer, readOnly }) {
   // predictivo y automático solo marcan solos; progresivo puede ser automático o manual; vista previa es manual
   const { s, load, hangup, busy, run, sp, draft, tab, setTab } = dialer
   const auto = mode === 'progressive' ? (tab ? tab === 'auto' : Boolean(s?.joined)) : mode !== 'preview'
@@ -74,13 +96,17 @@ function Session({ api, me, camp, mode, dialer, readOnly }) {
         </div>
       )}
       {mode === 'auto' ? (
-        <AutoCampaign s={s} manager={manager} running={running} busy={busy} />
+        <>
+          <AutoCampaign s={s} manager={manager} running={running} busy={busy} />
+          {/* Un remarcado o una agenda en una campaña de mensajes también se atiende y se tipifica */}
+          {s.contact && <ContactWork agenda={agenda} api={api} me={me} s={s} draft={draft} reload={load} readOnly={readOnly} />}
+        </>
       ) : auto ? (
-        <AutoAgent api={api} me={me} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} draft={draft} />
+        <AutoAgent agenda={agenda} api={api} me={me} s={s} join={join} running={running} manager={manager} busy={busy} readOnly={readOnly} reload={load} draft={draft} />
       ) : (
         <>
           {s.inbound && <InboundJoin api={api} me={me} s={s} join={join} busy={busy} readOnly={readOnly} reload={load} />}
-          <Manual api={api} me={me} s={s} draft={draft} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
+          <Manual agenda={agenda} api={api} me={me} s={s} draft={draft} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
         </>
       )}
     </>
@@ -121,7 +147,7 @@ function InboundInfo({ i }) {
       <span>Entrantes hoy <b>{i.offered}</b></span>
       <span>Atendidas <b>{i.answered}</b></span>
       <span>En espera <b>{i.waiting}</b></span>
-      {!i.ivr && <span class="muted">Ningún IVR activo manda llamadas a esta campaña.</span>}
+      {!i.ivr && <span class="muted">Ningún número ni IVR activo manda llamadas a esta campaña.</span>}
     </div>
   )
 }
@@ -181,7 +207,7 @@ function AutoCampaign({ s, manager, running, busy }) {
   )
 }
 
-function AutoAgent({ api, me, s, join, running, manager, busy, readOnly, reload, draft }) {
+function AutoAgent({ agenda, api, me, s, join, running, manager, busy, readOnly, reload, draft }) {
   const c = s.contact
   const inOnly = s.campaign.dialer.mode === 'inbound'
   return (
@@ -190,7 +216,7 @@ function AutoAgent({ api, me, s, join, running, manager, busy, readOnly, reload,
         <div class="cc-dial-head">
           <div>
             <div class="card-title" style="margin:0">{s.joined ? (s.call?.live ? 'En llamada' : c ? 'Tipifica para recibir la siguiente' : 'Esperando llamada…') : 'No estás conectado al marcador'}</div>
-            <p class="small muted" style="margin:4px 0 0">{inOnly ? 'Te llegan las llamadas de quienes eligen esta campaña en el IVR. Tu estado debe ser «Disponible».' : 'El sistema marca, descarta buzones y no contesta, y te pasa la llamada cuando contesta una persona.'}</p>
+            <p class="small muted" style="margin:4px 0 0">{inOnly ? 'Te llegan las llamadas de quienes marcan al número de esta campaña o la eligen en el IVR. Tu estado debe ser «Disponible».' : 'El sistema marca, descarta buzones y no contesta, y te pasa la llamada cuando contesta una persona.'}</p>
           </div>
           {!readOnly && <button class={'b ' + (s.joined ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => join(!s.joined)}>{s.joined ? 'Salir del marcador' : 'Conectarme al marcador'}</button>}
         </div>
@@ -209,12 +235,12 @@ function AutoAgent({ api, me, s, join, running, manager, busy, readOnly, reload,
         )}
         {!inOnly && s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">El marcador está en pausa: {s.inbound ? 'solo llegarán entrantes' : 'no llegarán llamadas'} hasta que lo arranquen.</div>}
       </div>
-      {c && <ContactWork api={api} me={me} s={s} draft={draft} reload={reload} readOnly={readOnly} />}
+      {c && <ContactWork agenda={agenda} api={api} me={me} s={s} draft={draft} reload={reload} readOnly={readOnly} />}
     </>
   )
 }
 
-function Manual({ api, me, s, draft, camp, mode, readOnly, reload }) {
+function Manual({ agenda, api, me, s, draft, camp, mode, readOnly, reload }) {
   const [busy, run] = useAction()
   const [autoNext, setAutoNext] = useState(true)
   const next = async () => {
@@ -240,7 +266,7 @@ function Manual({ api, me, s, draft, camp, mode, readOnly, reload }) {
           <button class="b b-primary" disabled={busy || readOnly} onClick={next}>Siguiente contacto</button>
         </div>
       ) : (
-        <ContactWork api={api} me={me} s={s} draft={draft} reload={reload} readOnly={readOnly} onCall={call} callBusy={busy} after={(r) => autoNext && mode !== 'preview' && setTimeout(next, (r.wrap_sec || 0) * 1000 + 300)} />
+        <ContactWork agenda={agenda} api={api} me={me} s={s} draft={draft} reload={reload} readOnly={readOnly} onCall={call} callBusy={busy} after={(r) => autoNext && mode !== 'preview' && setTimeout(next, (r.wrap_sec || 0) * 1000 + 300)} />
       )}
     </>
   )
@@ -250,7 +276,7 @@ function Manual({ api, me, s, draft, camp, mode, readOnly, reload }) {
 function ContactWork(p) {
   return <Work key={p.s.contact.id} {...p} />
 }
-function Work({ api, me, s, draft, reload, readOnly, onCall, callBusy, after }) {
+function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, after }) {
   const c = s.contact
   // Lo que lleva escrito se conserva al ir a otra sección y volver (draft) y al cerrar la pestaña (saver)
   const [f, setF] = useState(() => (draft.current?.id === c.id ? draft.current : { id: c.id, form: {}, code: '', note: '', cb: '' }))
@@ -276,18 +302,19 @@ function Work({ api, me, s, draft, reload, readOnly, onCall, callBusy, after }) 
         if (!on) return
         const d = saver.newest(known.draft)
         // Lo que alcanzó a escribir mientras cargaba manda sobre lo guardado
-        setF((x) => (draft.current = { id: c.id, known, restored: d?.at, form: { ...known.form, ...d?.form, ...x.form }, code: x.code || d?.code || '', note: x.note || d?.note || '', cb: x.cb || d?.cb || '' }))
+        setF((x) => (draft.current = { id: c.id, known, restored: d?.at, form: { ...known.form, ...d?.form, ...x.form }, code: x.code || d?.code || '', note: x.note || d?.note || '', cb: x.cb || d?.cb || '', when: x.when || d?.when }))
       })
     return () => (on = false)
   }, [])
   const outcome = code ? s.campaign.dispositions.find((d) => d.code === code.split('/')[0])?.outcome : null
   const save = async (e) => {
     e.preventDefault()
-    const r = await run(() => api.post(`cc/dialer/contacts/${c.id}/result`, { code, form: formValues(s.campaign.form, form), note: note || undefined, callback_at: outcome === 'callback' && cb ? new Date(cb).getTime() : undefined }), 'Resultado guardado')
+    const r = await run(() => api.post(`cc/dialer/contacts/${c.id}/result`, { code, form: formValues(s.campaign.form, form), note: note || undefined, agenda: outcome === 'callback' && cb ? whenBody(f.when, cb, me) : undefined }), 'Resultado guardado')
     if (r) {
       draft.current = null
       saver.drop()
       reload()
+      agenda.load()
       after?.(r)
     }
   }
@@ -331,7 +358,7 @@ function Work({ api, me, s, draft, reload, readOnly, onCall, callBusy, after }) 
           <DraftNote draft={saver} restored={f.restored} />
           <FormFields fields={s.campaign.form} values={form} set={(v) => set({ form: v })} disabled={readOnly} />
           <DispositionPicker tree={s.campaign.dispositions} value={code} onChange={(v) => set({ code: v })} disabled={readOnly} />
-          {outcome === 'callback' && <Field label="Volver a llamar el"><input type="datetime-local" value={cb} onInput={(e) => set({ cb: e.target.value })} /></Field>}
+          {outcome === 'callback' && <WhenFields me={me} team={agenda.team} tz={s.campaign.tz} at={cb} when={f.when} onChange={(at, when) => set({ cb: at, when })} hint="Sin fecha, vuelve a la lista después del tiempo entre intentos." />}
           <Field label="Nota"><input value={note} maxLength={2000} onInput={(e) => set({ note: e.target.value })} /></Field>
           <button class="b b-primary" style="margin-top:14px" disabled={busy || readOnly || !code}>Guardar resultado</button>
         </form>

@@ -527,6 +527,7 @@ function ContactCenters({ id, data, reload }) {
   const [nf, setNf] = useState(null)
   const [edit, setEdit] = useState(null)
   const [made, setMade] = useState(null)
+  const [nums, setNums] = useState(null)
   const [busy, run] = useAction()
   const def = data.default_seat_price_micro
   const body = (x) => ({
@@ -587,11 +588,12 @@ function ContactCenters({ id, data, reload }) {
               <td class="num">{x.seats_used}/{x.seats}</td>
               <td class="num">{usd(x.effective_seat_price_micro, 2)}<div class="small muted">{usd(x.seats * x.effective_seat_price_micro, 2)}/mes</div></td>
               <td class="num">{x.online}{x.concurrent ? ` / ${x.concurrent}` : ''}</td>
-              <td class="nowrap"><button class="link" onClick={() => setEdit({ ...x, seat_price: x.seat_price_micro == null ? '' : x.seat_price_micro / 1e6, concurrent: x.concurrent ?? '', label: x.label || '' })}>Editar</button></td>
+              <td class="nowrap"><button class="link" onClick={() => setNums(nums === x.id ? null : x.id)}>Números</button> <button class="link" onClick={() => setEdit({ ...x, seat_price: x.seat_price_micro == null ? '' : x.seat_price_micro / 1e6, concurrent: x.concurrent ?? '', label: x.label || '' })}>Editar</button></td>
             </tr>
           ))}
         </tbody></table>
       )}
+      {nums && ccs.some((x) => x.id === nums) && <CcNumbers key={nums} id={id} cc={ccs.find((x) => x.id === nums)} />}
       {edit && (
         <form class="card" style="margin-top:12px" onSubmit={save}>
           <div class="card-title">Editar {edit.name}</div>
@@ -618,6 +620,59 @@ function ContactCenters({ id, data, reload }) {
       {made && <CcAccessBox r={made} />}
       {ccs.length > 0 && <CcAdminForm id={id} ccs={ccs} onDone={reload} />}
     </>
+  )
+}
+
+const SOURCE = { twilio: 'En Twilio', verified: 'Verificado en Twilio (solo salida)', external: 'No está en Twilio: llega por otra troncal', unchecked: 'Sin revisar en Twilio' }
+/** Números telefónicos de un Contact Center. Solo se registran: aquí no se compra ni se cambia nada en Twilio */
+function CcNumbers({ id, cc }) {
+  const base = `tenants/${id}/contact-centers/${cc.id}/numbers`
+  const { data, error, reload } = useLoad(() => api.get(base))
+  const blank = { number: '', label: '', can_in: true, can_out: true }
+  const [f, setF] = useState(blank)
+  const [busy, run] = useAction()
+  const save = async (e) => {
+    e.preventDefault()
+    const b = { label: f.label || null, can_in: f.can_in, can_out: f.can_out }
+    if (await run(() => (f.id ? api.put(`${base}/${f.id}`, b) : api.post(base, { ...b, number: f.number })), f.id ? 'Número actualizado' : 'Número agregado')) {
+      setF(blank)
+      reload()
+    }
+  }
+  const del = (n) => confirm(`¿Quitar ${n.number} de ${cc.name}? No se cancela en Twilio.`) && run(() => api.del(`${base}/${n.id}`), 'Número quitado').then(reload)
+  return (
+    <div class="card" style="margin-top:12px">
+      <div class="card-title">Números de {cc.name}</div>
+      {!data ? <Loading error={error} /> : (
+        <>
+          {data.items.length === 0 ? <div class="small muted">Sin números todavía.</div> : (
+            <div style="overflow-x:auto">
+            <table class="tbl"><thead><tr><th>Número</th><th>Uso</th><th>Entra a</th><th>Salida en</th><th></th></tr></thead><tbody>
+              {data.items.map((n) => (
+                <tr key={n.id}>
+                  <td><b class="mono">{n.number}</b><div class="small muted">{[n.label, SOURCE[n.source]].filter(Boolean).join(' · ')}</div></td>
+                  <td>{[n.can_in && 'Entrada', n.can_out && 'Salida'].filter(Boolean).join(' y ')}</td>
+                  <td class="small">{n.can_in ? n.dest || 'Sin destino' : '—'}</td>
+                  <td class="small">{n.out.join(', ') || '—'}</td>
+                  <td class="nowrap"><button class="link" onClick={() => setF({ ...n, label: n.label || '' })}>Editar</button> <button class="link" disabled={busy} onClick={() => del(n)}>Quitar</button></td>
+                </tr>
+              ))}
+            </tbody></table>
+            </div>
+          )}
+          <form onSubmit={save} style="margin-top:12px">
+            <div class="row" style="align-items:flex-start">
+              <label class="l grow">Número<input type="tel" class="mono" required maxLength="40" value={f.number} disabled={Boolean(f.id)} onInput={(e) => setF({ ...f, number: e.target.value })} placeholder="+525512345678" /></label>
+              <label class="l grow">Nombre (opcional)<input maxLength="80" value={f.label} onInput={(e) => setF({ ...f, label: e.target.value })} placeholder="Línea de ventas" /></label>
+            </div>
+            <label class="check"><input type="checkbox" checked={f.can_in} onChange={(e) => setF({ ...f, can_in: e.target.checked })} /> <span>Recibe llamadas</span></label>
+            <label class="check"><input type="checkbox" checked={f.can_out} onChange={(e) => setF({ ...f, can_out: e.target.checked })} /> <span>Hace llamadas</span></label>
+            <div class="small muted" style="margin-top:6px">{data.live ? 'Para hacer llamadas, el número debe estar en la cuenta de Twilio o verificado ahí.' : 'La telefonía está simulada: el número no se revisa en Twilio.'} Aquí no se compra ni se cambia nada en Twilio. A dónde entra cada número lo decide el Contact Center.</div>
+            <div class="row" style="gap:8px;margin-top:12px"><button class="b b-primary b-sm" disabled={busy}>{f.id ? 'Guardar' : 'Agregar número'}</button>{f.id && <button type="button" class="b b-ghost b-sm" onClick={() => setF(blank)}>Cancelar</button>}</div>
+          </form>
+        </>
+      )}
+    </div>
   )
 }
 
