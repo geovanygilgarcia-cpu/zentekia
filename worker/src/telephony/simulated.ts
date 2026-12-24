@@ -12,6 +12,9 @@ import type { CallRef, PlaceCallInput, TelephonyProvider } from './provider'
 
 export type SimOutcome = 'no_answer' | 'busy' | 'machine' | 'failed' | 'human' | 'hold'
 
+/** Código SIP que daría la red en cada caso */
+export const SIM_SIP = { no_answer: 487, busy: 486, failed: 404 }
+
 export function simOutcome(phone: string): SimOutcome {
   const d = Number(phone.replace(/\D/g, '').slice(-1) || '5')
   if (d <= 1) return 'no_answer'

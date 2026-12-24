@@ -21,6 +21,7 @@ import { fail, json, readJson } from '../lib/http'
 import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import type { Perm } from '../lib/cc-perms'
+import { sipCode } from '../lib/sip-codes'
 import { AGENT_STALE_MS, CALL_LABEL, dayStartIn, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
 import { stateOf } from '../inbox/cc-runtime'
 import { identityOf, telephonyStatus } from '../telephony/provider'
@@ -65,6 +66,8 @@ export const publicCall = (c: CallRow) => ({
   queued_at: c.queued_at,
   status: c.status,
   label: CALL_LABEL[c.status] ?? c.status,
+  /** Por qué no entró, según la red telefónica (solo fallas) */
+  sip: (c.sip_code ?? 0) >= 400 ? { code: c.sip_code, label: sipCode(c.sip_code)?.label ?? null } : null,
   amd: c.amd,
   agent_user_id: c.agent_user_id,
   abandoned: Boolean(c.abandoned),

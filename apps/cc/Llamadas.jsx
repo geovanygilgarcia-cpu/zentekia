@@ -131,10 +131,11 @@ function CallTable({ api, items, showAgent, manage, readOnly, reload }) {
   )
 }
 
-/** Lo que pasó antes de hablar con alguien: datos del IVR, buzón y WhatsApp por llamada perdida */
+/** Lo que pasó antes de hablar con alguien: código de la red si no entró, datos del IVR, buzón y WhatsApp por llamada perdida */
 function CallExtra({ c }) {
   return (
     <>
+      {c.sip && <div class="muted"><span class="mono">SIP {c.sip.code}</span>{c.sip.label && ` · ${c.sip.label}`}</div>}
       {c.voicemail && <div class="muted">{c.voicemail === 'message' ? 'Dejó mensaje de voz' : 'Pidió que le devuelvan la llamada'}</div>}
       {c.missed_wa && <div class={c.missed_wa === 'sent' ? 'muted' : 'cc-bad'}>{c.missed_wa === 'sent' ? 'Se le escribió por WhatsApp' : `No salió el WhatsApp: ${c.missed_wa}`}</div>}
       {c.ivr_data?.length > 0 && <details><summary>Datos del IVR</summary><IvrData title="" items={c.ivr_data} /></details>}

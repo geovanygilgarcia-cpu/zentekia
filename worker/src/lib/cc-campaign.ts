@@ -12,6 +12,7 @@
   Un canal solo puede estar en UNA campaña activa. Las conversaciones toman la campaña de su canal al entrar a la
   bandeja (conversations.campaign_id) y de ahí salen las colas, el horario, la tipificación y los reportes.
 */
+import { RECOMMENDED_CODES } from './sip-codes'
 import { z } from 'zod'
 import type { Env } from '../env'
 import { parseJson, type AgentConfig, type AgentRow, type ContactCenterRow, type TenantRow } from '../db/types'
@@ -173,6 +174,8 @@ export const campaignConfigSchema = z.object({
           failed: retryRule(false),
         })
         .prefault({}),
+      /** Excepciones por código SIP (lib/sip-codes.ts): mandan sobre retry_rules. Sin entrada, vale la regla del resultado */
+      retry_codes: z.record(z.string().regex(/^[456]\d\d$/, 'no es un código SIP de falla'), z.object({ retry: z.boolean(), gap_min: z.number().int().min(0).max(43_200).nullable().default(null) })).default({}),
       record: z.boolean().default(false),
       /** Horario permitido para llamar (además del horario de la campaña), en la zona de la campaña */
       legal_hours: z
@@ -234,6 +237,7 @@ export function scheduleProblem(schedule: Pick<CampaignConfig['schedule'], 'tz' 
 
 export function defaultCampaignConfig(): CampaignConfig {
   return campaignConfigSchema.parse({
+    dialer: { retry_codes: RECOMMENDED_CODES },
     schedule: { tz: 'America/Mexico_City', days: [1, 2, 3, 4, 5].map((d) => ({ d, from: '09:00', to: '19:00' })).concat([{ d: 6, from: '09:00', to: '14:00' }]) },
     dispositions: [
       { code: 'contacto_efectivo', label: 'Contacto efectivo', outcome: 'effective', children: [{ code: 'resuelto', label: 'Resuelto' }, { code: 'venta', label: 'Venta' }] },

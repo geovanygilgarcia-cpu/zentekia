@@ -25,6 +25,7 @@ Todo el marcador ya está construido. Sin credenciales corre en **modo simulado*
 
 - Horario de la campaña **y** horario permitido para llamar (por defecto L-V 9:00 a 21:00 y fin de semana 9:00 a 18:00, en la zona de la campaña). Revisa que coincida con lo que exige tu regulación.
 - Intentos en total, tiempo mínimo entre intentos y máximo por día por persona. Por resultado (no contesta, ocupado, buzón, fallida) se elige si se reintenta y a los cuántos minutos. Al acabarse los intentos, el contacto queda **Agotado**.
+- Por código SIP (opcional): cada código de falla (4xx, 5xx, 6xx) puede tener su propia regla, que manda sobre la del resultado. El código llega en `SipResponseCode` cuando termina la llamada, se guarda en `cc_calls.sip_code` y se ve en el historial. Las campañas nuevas nacen con las recomendadas; las que ya existían no cambian. Q.850 y GSM son solo equivalencias: Twilio no los manda en ese aviso. Catálogo y fuentes en `worker/src/lib/sip-codes.ts`.
 - Las llamadas a mano, el remarcado y las agendas respetan el horario permitido, la lista de exclusión y el máximo por día.
 - Lista de exclusión (carga ahí los números del REPEP): se revisa al importar y otra vez justo antes de marcar.
 - Detección de buzón (AMD): el buzón nunca llega al asesor; se cuelga o se deja un mensaje.

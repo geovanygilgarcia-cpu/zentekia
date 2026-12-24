@@ -28,7 +28,8 @@ import { stateOf } from '../inbox/cc-runtime'
 import { userEvent } from '../inbox/core'
 import { pacing, withinLegalHours, type PacingResult } from './pacing'
 import { identityOf, telephonyFor, type MonitorMode, type TelephonyProvider } from './provider'
-import { simOutcome, type SimOutcome } from './simulated'
+import { SIM_SIP, simOutcome, type SimOutcome } from './simulated'
+import { sipCode } from '../lib/sip-codes'
 
 export interface CallRow {
   id: string
@@ -69,6 +70,8 @@ export interface CallRow {
   ivr_secret: string | null
   voicemail: 'message' | 'callback' | null
   missed_wa: string | null
+  /** v27: respuesta SIP final que reportó el proveedor (lib/sip-codes.ts) */
+  sip_code: number | null
 }
 
 export type CallStatus = 'ivr' | 'mailbox' | 'queued' | 'ringing' | 'answered' | 'waiting' | 'bridged' | 'completed' | 'no_answer' | 'busy' | 'failed' | 'machine' | 'abandoned' | 'delivered'
@@ -596,8 +599,13 @@ export class Dialer {
     return id
   }
 
-  /** La llamada terminó del lado del proveedor (status callback) o del asesor (colgar) */
-  async onEnded(call: CallRow, providerStatus: string, cfg: CampaignConfig | null) {
+  /** La llamada terminó del lado del proveedor (status callback) o del asesor (colgar). sip = respuesta SIP final */
+  async onEnded(call: CallRow, providerStatus: string, cfg: CampaignConfig | null, sip: number | null = null) {
+    if (sip) {
+      // También si ya estaba cerrada (colgó el asesor): el código queda en el historial
+      await this.q('UPDATE cc_calls SET sip_code = ? WHERE tenant_id = ? AND id = ?', sip, this.tenantId, call.id).run()
+      call = { ...call, sip_code: sip }
+    }
     if (call.ended_at) return
     // Colgó en el menú, sin elegir campaña
     if (call.status === 'ivr') return this.finish(call, 'completed', null)
@@ -626,8 +634,9 @@ export class Dialer {
     const cfg = campaignConfig(campaign)
     const mapped = cfg.dialer.auto_codes[auto] ? findDisposition(cfg, cfg.dialer.auto_codes[auto]) : null
     const d = mapped ?? SYSTEM_CODES[auto]
-    await this.ops.addDisposition({ cc_id: campaign.cc_id, campaign_id: campaign.id, conversation_id: null, contact_id: contact.id, user_id: 'system', code: d.code, label: d.label, outcome: d.outcome, form_json: null, call_id: call.id, note: `Llamada ${call.id.slice(0, 8)} · ${CALL_LABEL[status]}` })
-    const rule = retryRuleOf(cfg, auto)
+    const sip = sipCode(call.sip_code)
+    await this.ops.addDisposition({ cc_id: campaign.cc_id, campaign_id: campaign.id, conversation_id: null, contact_id: contact.id, user_id: 'system', code: d.code, label: d.label, outcome: d.outcome, form_json: null, call_id: call.id, note: `Llamada ${call.id.slice(0, 8)} · ${CALL_LABEL[status]}${sip ? ` · SIP ${sip.code}: ${sip.label}` : ''}` })
+    const rule = retryRuleOf(cfg, auto, call.sip_code)
     const gap = rule.gap * 60_000
     let st: ContactRow['status'] = 'pending'
     let next = t + gap
@@ -666,9 +675,9 @@ export class Dialer {
       const campaign = call.campaign_id ? await this.ops.campaign(null, call.campaign_id) : null
       const cfg = campaign ? campaignConfig(campaign) : null
       if (o === 'hold') continue
-      if (o === 'no_answer') await this.onEnded(call, 'no-answer', cfg)
-      else if (o === 'busy') await this.onEnded(call, 'busy', cfg)
-      else if (o === 'failed') await this.onEnded(call, 'failed', cfg)
+      if (o === 'no_answer') await this.onEnded(call, 'no-answer', cfg, SIM_SIP.no_answer)
+      else if (o === 'busy') await this.onEnded(call, 'busy', cfg, SIM_SIP.busy)
+      else if (o === 'failed') await this.onEnded(call, 'failed', cfg, SIM_SIP.failed)
       else {
         const amdOn = call.kind !== 'manual' && (cfg?.dialer.amd ?? false)
         await this.onAnswered(call, amdOn ? (o === 'machine' ? 'machine_end_beep' : 'human') : null, cfg)
@@ -681,8 +690,13 @@ export class Dialer {
 /** Números de salida elegidos en la campaña */
 const outPool = (cfg: CampaignConfig) => (cfg.dialer.out_numbers.length ? cfg.dialer.out_numbers : cfg.dialer.caller_id ? [cfg.dialer.caller_id] : [])
 
-/** ¿Se reintenta ese resultado, y después de cuántos minutos? */
-export function retryRuleOf(cfg: CampaignConfig, key: string): { retry: boolean; gap: number } {
+/** Resultados en los que nadie contestó: ahí el código SIP dice por qué */
+const BY_SIP = ['no_answer', 'busy', 'failed']
+
+/** ¿Se reintenta ese resultado, y después de cuántos minutos? La regla del código SIP, si la campaña la tiene, manda */
+export function retryRuleOf(cfg: CampaignConfig, key: string, sip: number | null = null): { retry: boolean; gap: number } {
+  const own = sip && BY_SIP.includes(key) ? cfg.dialer.retry_codes[sip] : null
+  if (own) return { retry: own.retry, gap: own.gap_min ?? cfg.dialer.retry_gap_min }
   const r = (cfg.dialer.retry_rules as Record<string, { retry: boolean; gap_min: number | null } | undefined>)[key]
   return { retry: r?.retry ?? true, gap: r?.gap_min ?? cfg.dialer.retry_gap_min }
 }

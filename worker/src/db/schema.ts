@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '26'
+const SCHEMA_VERSION = '27'
 
 let ready: Promise<void> | null = null
 
@@ -309,6 +309,8 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV24(db)
       await migrateV25(db)
       await migrateV26(db)
+      // v27: código SIP con el que terminó cada llamada saliente (lib/sip-codes.ts)
+      await addColumns(db, 'cc_calls', [['sip_code', 'INTEGER']])
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {

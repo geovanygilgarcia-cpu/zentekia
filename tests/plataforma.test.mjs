@@ -2829,6 +2829,59 @@ test('números, reintentos y agendas v23: zona horaria, prioridad y reglas por r
   assert.deepEqual([cfg.dialer.redial.enabled, cfg.agenda.action, cfg.dialer.out_pick], [false, 'notify', 'rotate'])
 })
 
+test('reintentos por código SIP v27: catálogo y reglas (unidad)', async () => {
+  const m = await unit("export * from './worker/src/lib/sip-codes.ts'; export { campaignConfigSchema, defaultCampaignConfig } from './worker/src/lib/cc-campaign.ts'; export { retryRuleOf } from './worker/src/telephony/dialer.ts'")
+  assert.equal(new Set(m.SIP_CODES.map((c) => c.code)).size, m.SIP_CODES.length)
+  assert.equal(new Set(m.CAUSES.map((c) => c.code)).size, m.CAUSES.length)
+  assert.ok(m.SIP_CODES.every((c) => m.SIP_GROUPS.some((g) => g.key === c.group)))
+  for (const c of [...m.CAUSES.flatMap((x) => x.sip), ...Object.keys(m.RECOMMENDED_CODES).map(Number)]) assert.ok(m.sipCode(c), `${c} no está en el catálogo`)
+  assert.deepEqual(m.causesOf(486), [17])
+  // Una campaña de antes no cambia: con cualquier código vale la regla del resultado
+  const old = m.campaignConfigSchema.parse({ dialer: { retry_gap_min: 30 } })
+  assert.deepEqual(old.dialer.retry_codes, {})
+  assert.deepEqual([m.retryRuleOf(old, 'busy', 486), m.retryRuleOf(old, 'failed', 503)], [{ retry: true, gap: 30 }, { retry: false, gap: 30 }])
+  // El código manda sobre el resultado, pero no sobre un buzón ni un abandono; sin minutos usa la espera general
+  const cfg = m.campaignConfigSchema.parse({ dialer: { retry_gap_min: 30, retry_codes: { 503: { retry: true, gap_min: 5 }, 408: { retry: true }, 603: { retry: false } } } })
+  assert.deepEqual(m.retryRuleOf(cfg, 'failed', 503), { retry: true, gap: 5 })
+  assert.deepEqual(m.retryRuleOf(cfg, 'failed', 408), { retry: true, gap: 30 })
+  assert.equal(m.retryRuleOf(cfg, 'busy', 603).retry, false)
+  assert.equal(m.retryRuleOf(cfg, 'machine', 603).retry, true)
+  assert.equal(m.retryRuleOf(cfg, 'abandoned', 603).retry, true)
+  assert.deepEqual(m.retryRuleOf(cfg, 'failed', 404), { retry: false, gap: 30 })
+  // Las nuevas nacen con las recomendadas; un código que no es de falla no se acepta
+  assert.deepEqual(m.defaultCampaignConfig().dialer.retry_codes, m.RECOMMENDED_CODES)
+  assert.equal(m.campaignConfigSchema.safeParse({ dialer: { retry_codes: { 200: { retry: true } } } }).success, false)
+})
+
+test('reintentos por código SIP v27: el código de Twilio decide el reintento y queda en el historial', async () => {
+  const { own, ag1 } = await ccTeam('sip', [['ag1', 'agent']])
+  const { id: camp } = await ccCampaign(own, 'Códigos', {}, { retry_codes: { 503: { retry: true, gap_min: 7 }, 603: { retry: false, gap_min: null } } })
+  assert.equal((await own.cc('GET', `campaigns/${camp}`)).json.config.dialer.retry_codes[503].gap_min, 7)
+  await ag1.cc('PUT', 'state', { state: 'available' })
+  // Los números terminados en 9 esperan el aviso de Twilio
+  const end = async (phone, CallStatus, SipResponseCode) => {
+    assert.equal((await own.cc('POST', `campaigns/${camp}/contacts`, { phone, name: phone })).status, 200)
+    const k = (await ag1.cc('POST', 'dialer/next', { campaign_id: camp })).json.contact
+    const c = (await ag1.cc('POST', 'calls/manual', { contact_id: k.id })).json.call
+    const path = `/v1/tel/twilio/status/${c.id}`
+    const params = { CallSid: `SIM${c.id.replace(/-/g, '').slice(0, 31)}`, CallStatus, ...(SipResponseCode ? { SipResponseCode } : {}) }
+    const sig = createHmac('sha1', 'tw_test_token').update(BASE + path + Object.keys(params).sort().map((x) => x + params[x]).join('')).digest('base64')
+    const r = await fetch(BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Twilio-Signature': sig }, body: new URLSearchParams(params) })
+    assert.equal(r.status, 200)
+    const contact = (await own.cc('GET', `campaigns/${camp}/contacts`)).json.items.find((x) => x.id === k.id)
+    const log = (await own.cc('GET', `call-log?campaign=${camp}`)).json.items.find((x) => x.id === c.id)
+    return { status: contact.status, min: contact.next_at ? Math.round((contact.next_at - Date.now()) / 60_000) : null, sip: log.sip }
+  }
+  // Congestión: «fallida» no se reintenta, pero su código sí y a los 7 minutos
+  assert.deepEqual(await end('5533330019', 'failed', '503'), { status: 'pending', min: 7, sip: { code: 503, label: 'Red congestionada o sin líneas libres' } })
+  // Rechazada: aunque «ocupado» sí se reintenta, su código no
+  assert.equal((await end('5533330029', 'busy', '603')).status, 'failed')
+  // Sin regla propia, con un código desconocido o sin código: la del resultado
+  assert.deepEqual(await end('5533330039', 'no-answer', '487'), { status: 'pending', min: 120, sip: { code: 487, label: 'Timbró y se acabó el tiempo sin contestar' } })
+  assert.deepEqual((await end('5533330049', 'failed', '499')).sip, { code: 499, label: null })
+  assert.deepEqual(await end('5533330059', 'failed'), { status: 'failed', min: null, sip: null })
+})
+
 test('contact center v23: números con un solo destino, rotación de salida, agotado, remarcado y agendas', async () => {
   const { own, ag1, ag2, sup, tenantId, ccId } = await ccTeam('num', [['ag1', 'agent'], ['ag2', 'agent'], ['sup', 'supervisor']])
   const nums = `/admin/v1/tenants/${tenantId}/contact-centers/${ccId}/numbers`
