@@ -53,7 +53,7 @@ export function FormBuilder({ api, form, set, ro }) {
       <div class="col-main">
         <div class="card">
           <div class="card-title">Formulario del agente</div>
-          <p class="small muted" style="margin-top:0">Lo llena el agente al tipificar. Un campo puede llenarse solo con un dato del contacto y aparecer según lo que se conteste antes.</p>
+          <p class="small muted" style="margin-top:0">Lo llena el agente al guardar el resultado. Un campo puede llenarse solo con un dato del contacto y aparecer según lo que se conteste antes.</p>
           {form.length === 0 && <p class="small muted">Sin campos.</p>}
           {form.map((f, i) => (
             <div key={i} class="cc-fb">

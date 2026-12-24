@@ -111,14 +111,14 @@ export default function Reportes({ api, me }) {
             <Kpi label="TMO" value={clock(k.aht_ms)} sub={d.goals.aht_sec ? `meta ${clock(d.goals.aht_sec * 1000)}` : 'atención promedio'} trend={prev && { cur: k.aht_ms, prev: prev.aht_ms, better: 'down', fmt: clock }} />
             <Kpi label="Abandono" value={pct(k.abandon_rate)} sub={`${k.abandoned} de ${k.offered}`} trend={prev && { cur: k.abandon_rate, prev: prev.abandon_rate, better: 'down', fmt: (x) => `${x} pts` }} />
             <Kpi label="Ocupación" value={pct(k.occupancy)} sub="atención ÷ disponible" />
-            <Kpi label="Efectividad" value={pct(k.effectiveness)} sub={`${k.dispositions} tipificaciones`} trend={prev && { cur: k.effectiveness, prev: prev.effectiveness, fmt: (x) => `${x} pts` }} />
+            <Kpi label="Efectividad" value={pct(k.effectiveness)} sub={`${k.dispositions} resultados`} trend={prev && { cur: k.effectiveness, prev: prev.effectiveness, fmt: (x) => `${x} pts` }} />
             {(k.contact_rate != null || prev?.contact_rate != null) && <Kpi label="Contactabilidad" value={pct(k.contact_rate)} sub={`meta ${d.goals.contact_rate}%`} trend={prev && { cur: k.contact_rate, prev: prev.contact_rate, fmt: (x) => `${x} pts` }} />}
           </div>
           <div class="cols" style="margin-top:16px">
             <div class="col-main">
               <div class="card">
                 <div class="card-title">Embudo de interacciones</div>
-                <Funnel steps={[{ label: 'Ofrecidas', n: d.funnel.interactions.offered }, { label: 'Atendidas', n: d.funnel.interactions.answered }, { label: 'Tipificadas', n: d.funnel.interactions.disposed }, { label: 'Efectivas', n: d.funnel.interactions.effective }]} />
+                <Funnel steps={[{ label: 'Ofrecidas', n: d.funnel.interactions.offered }, { label: 'Atendidas', n: d.funnel.interactions.answered }, { label: 'Con resultado', n: d.funnel.interactions.disposed }, { label: 'Efectivas', n: d.funnel.interactions.effective }]} />
               </div>
             </div>
             <div class="col-side">
@@ -141,7 +141,7 @@ export default function Reportes({ api, me }) {
             ) : (
               <div class="tbl-wrap">
                 <table class="tbl cc-num">
-                  <thead><tr><th>Agente</th><th>Interacciones</th><th>TMO</th><th>Tipificaciones</th><th>Efectividad</th><th>Ocupación</th><th>En atención</th>{d.states.map((s) => <th key={s.id}>{s.label}</th>)}</tr></thead>
+                  <thead><tr><th>Agente</th><th>Interacciones</th><th>TMO</th><th>Resultados</th><th>Efectividad</th><th>Ocupación</th><th>En atención</th>{d.states.map((s) => <th key={s.id}>{s.label}</th>)}</tr></thead>
                   <tbody>
                     {d.agents.map((a) => (
                       <tr key={a.user_id}>
@@ -161,9 +161,9 @@ export default function Reportes({ api, me }) {
             )}
           </div>
           <div class="card">
-            <div class="card-title">Tipificaciones</div>
+            <div class="card-title">Resultados</div>
             {d.dispositions.length === 0 ? (
-              <p class="small muted">Sin tipificaciones en el periodo.</p>
+              <p class="small muted">Sin resultados en el periodo.</p>
             ) : (
               <div class="rep-bars">
                 {d.dispositions.map((x) => (
@@ -176,7 +176,7 @@ export default function Reportes({ api, me }) {
               </div>
             )}
           </div>
-          <p class="small muted">Ofrecidas = entraron a la bandeja · Atendidas = alguien las tomó · Nivel de servicio = atendidas dentro del umbral ÷ ofrecidas · Ocupación = tiempo atendiendo ÷ (atendiendo + disponible) · Efectividad = tipificaciones efectivas ÷ tipificaciones · Contactabilidad = contactos del marcador con resultado efectivo ÷ intentados · Las flechas comparan contra el periodo anterior del mismo largo. Zona horaria {d.tz}.</p>
+          <p class="small muted">Ofrecidas = entraron a la bandeja · Atendidas = alguien las tomó · Nivel de servicio = atendidas dentro del umbral ÷ ofrecidas · Ocupación = tiempo atendiendo ÷ (atendiendo + disponible) · Efectividad = resultados efectivos ÷ resultados · Contactabilidad = contactos del marcador con resultado efectivo ÷ intentados · Las flechas comparan contra el periodo anterior del mismo largo. Zona horaria {d.tz}.</p>
         </>
       )}
       {sched && <ScheduleDialog api={api} me={me} camp={camp} proj={proj} onClose={() => setSched(false)} />}
@@ -191,7 +191,7 @@ function Compare({ title, rows, first, withCount }) {
       <div class="card-title">{title}</div>
       <div class="tbl-wrap">
         <table class="tbl cc-num">
-          <thead><tr><th>{first}</th>{withCount && <th>Campañas</th>}<th>Ofrecidas</th><th>Atendidas</th><th>Nivel de servicio</th><th>Abandono</th><th>TMO</th><th>Tipificaciones</th><th>Efectividad</th><th>Contactabilidad</th></tr></thead>
+          <thead><tr><th>{first}</th>{withCount && <th>Campañas</th>}<th>Ofrecidas</th><th>Atendidas</th><th>Nivel de servicio</th><th>Abandono</th><th>TMO</th><th>Resultados</th><th>Efectividad</th><th>Contactabilidad</th></tr></thead>
           <tbody>
             {rows.map((x) => (
               <tr key={x.id || 'none'}>

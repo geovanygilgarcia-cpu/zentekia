@@ -38,7 +38,7 @@ export default function Backoffice({ api, readOnly, caseId }) {
   if (!data) return <Loading error={err} />
   return (
     <>
-      <PageHead title="Backoffice" sub="Casos derivados desde la atención, con su SLA. El resumen lo escribe el agente al derivar (o la IA, si la campaña la usa)." />
+      <PageHead title="Backoffice" sub="Casos derivados desde la atención, con su plazo. El resumen lo escribe el agente al derivar (o la IA, si la campaña la usa)." />
       <div class={'cc-bo' + (caseId ? ' has-sel' : '')}>
         <div class="card cc-bo-list">
           <div class="cc-toolbar">
@@ -51,7 +51,7 @@ export default function Backoffice({ api, readOnly, caseId }) {
             <p class="small muted">No hay casos aquí.</p>
           ) : (
             <table class="tbl">
-              <thead><tr><th>Caso</th><th>Asunto</th><th>Origen</th><th>SLA</th><th>Estado</th></tr></thead>
+              <thead><tr><th>Caso</th><th>Asunto</th><th>Origen</th><th>Plazo</th><th>Estado</th></tr></thead>
               <tbody>
                 {data.items.map((c) => (
                   <tr key={c.id} class={'cc-click' + (caseId === c.id ? ' cc-row-on' : '')} onClick={() => (location.hash = `#/backoffice/${c.id}`)}>
@@ -99,7 +99,7 @@ function CaseDetail({ api, id, team, readOnly, changed }) {
         <div>
           <span class="mono muted">Caso #{k.number}</span>
           <h2>{k.subject}</h2>
-          <span class={'small' + (k.overdue ? ' cc-bad' : ' muted')}>SLA {k.sla_hours} h · vence {date(k.due_at)}{k.overdue ? ' · vencido' : ''}</span>
+          <span class={'small' + (k.overdue ? ' cc-bad' : ' muted')}>Plazo {k.sla_hours} h · vence {date(k.due_at)}{k.overdue ? ' · vencido' : ''}</span>
         </div>
         <a class="icon-x" href="#/backoffice" aria-label="Cerrar caso">✕</a>
       </div>

@@ -49,7 +49,7 @@ function Sample({ api, me, forms, readOnly }) {
           <p class="small muted">No hay conversaciones sin evaluar en ese periodo.</p>
         ) : (
           <table class="tbl">
-            <thead><tr><th>Contacto</th><th>Agente</th><th>Tipificación</th><th>Cerrada</th><th></th></tr></thead>
+            <thead><tr><th>Contacto</th><th>Agente</th><th>Resultado</th><th>Cerrada</th><th></th></tr></thead>
             <tbody>
               {items.map((c) => (
                 <tr key={c.id}>
@@ -179,7 +179,7 @@ function Forms({ api, forms, reload, readOnly }) {
     <div class="card" style="max-width:880px">
       <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
         Formularios de calidad
-        {!readOnly && <button class="b b-primary b-sm" onClick={() => setEdit({ name: '', criteria: [{ key: 'saludo', label: 'Saludo y presentación', weight: 10, critical: false }, { key: 'solucion', label: 'Resolvió la solicitud', weight: 50, critical: true }, { key: 'cierre', label: 'Cierre y tipificación correcta', weight: 40, critical: false }] })}>Nuevo formulario</button>}
+        {!readOnly && <button class="b b-primary b-sm" onClick={() => setEdit({ name: '', criteria: [{ key: 'saludo', label: 'Saludo y presentación', weight: 10, critical: false }, { key: 'solucion', label: 'Resolvió la solicitud', weight: 50, critical: true }, { key: 'cierre', label: 'Cierre y resultado correcta', weight: 40, critical: false }] })}>Nuevo formulario</button>}
       </div>
       {forms.length === 0 && <p class="small muted">Sin formularios.</p>}
       <ul class="ib-qlist">

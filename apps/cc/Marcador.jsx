@@ -215,7 +215,7 @@ function AutoAgent({ agenda, api, me, s, join, running, manager, busy, readOnly,
       <div class="card" style="margin-top:12px">
         <div class="cc-dial-head">
           <div>
-            <div class="card-title" style="margin:0">{s.joined ? (s.call?.live ? 'En llamada' : c ? 'Tipifica para recibir la siguiente' : 'Esperando llamada…') : 'No estás conectado al marcador'}</div>
+            <div class="card-title" style="margin:0">{s.joined ? (s.call?.live ? 'En llamada' : c ? 'Guarda el resultado para recibir la siguiente' : 'Esperando llamada…') : 'No estás conectado al marcador'}</div>
             <p class="small muted" style="margin:4px 0 0">{inOnly ? 'Te llegan las llamadas de quienes marcan al número de esta campaña o la eligen en el IVR. Tu estado debe ser «Disponible».' : 'El sistema marca, descarta buzones y no contesta, y te pasa la llamada cuando contesta una persona.'}</p>
           </div>
           {!readOnly && <button class={'b ' + (s.joined ? 'b-outline' : 'b-primary')} disabled={busy} onClick={() => join(!s.joined)}>{s.joined ? 'Salir del marcador' : 'Conectarme al marcador'}</button>}
@@ -230,7 +230,7 @@ function AutoAgent({ agenda, api, me, s, join, running, manager, busy, readOnly,
         <NotAvailable api={api} me={me} s={s} reload={reload} readOnly={readOnly} />
         {s.joined && c && !s.call?.live && (
           <div class="alert alert-warn small" style="margin-top:10px" role="status">
-            {s.inbound?.waiting ? `${s.inbound.waiting === 1 ? 'Hay 1 llamada' : `Hay ${s.inbound.waiting} llamadas`} en espera. ` : ''}Elige la tipificación y guarda el resultado para recibir la siguiente llamada.
+            {s.inbound?.waiting ? `${s.inbound.waiting === 1 ? 'Hay 1 llamada' : `Hay ${s.inbound.waiting} llamadas`} en espera. ` : ''}Elige y guarda el resultado para recibir la siguiente llamada.
           </div>
         )}
         {!inOnly && s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">El marcador está en pausa: {s.inbound ? 'solo llegarán entrantes' : 'no llegarán llamadas'} hasta que lo arranquen.</div>}
@@ -353,7 +353,7 @@ function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, a
       </div>
       <div class="col-side">
         <form class="card" onSubmit={save}>
-          <div class="card-title">Formulario y tipificación</div>
+          <div class="card-title">Formulario y resultado</div>
           {f.known?.saved_at && <p class="small muted" style="margin:0 0 10px">Datos guardados el {date(f.known.saved_at)} · corrígelos si cambiaron</p>}
           <DraftNote draft={saver} restored={f.restored} />
           <FormFields fields={s.campaign.form} values={form} set={(v) => set({ form: v })} disabled={readOnly} />

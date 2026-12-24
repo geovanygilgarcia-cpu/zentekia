@@ -172,7 +172,7 @@ export default function Agenda({ api, me, agenda, callNow, readOnly }) {
       {!items ? <Loading error={all.error} /> : (
         <div class="card">
           {items.length === 0 ? (
-            <p class="muted" style="margin:0">No hay llamadas agendadas. Se crean al tipificar «volver a llamar», o con «Agendar» en la ficha de un contacto.</p>
+            <p class="muted" style="margin:0">No hay llamadas agendadas. Se crean al guardar el resultado «volver a llamar», o con «Agendar» en la ficha de un contacto.</p>
           ) : (
             <div class="tbl-wrap">
               <table class="tbl">

@@ -127,7 +127,7 @@ export function DialerDock({ dialer, me, go, readOnly }) {
   const live = s.call?.live
   const since = s.call?.bridged_at || s.call?.answered_at || s.call?.created_at
   const state = me.states.find((x) => x.id === s.state)?.label || 'Desconectado'
-  const title = live ? s.call.label : s.contact ? 'Falta tipificar el contacto' : 'Conectado al marcador'
+  const title = live ? s.call.label : s.contact ? 'Falta el resultado del contacto' : 'Conectado al marcador'
   const detail = live
     ? `${s.call.direction === 'in' ? 'Entrante de ' : ''}${s.call.to || ''}`
     : s.contact
@@ -144,7 +144,7 @@ export function DialerDock({ dialer, me, go, readOnly }) {
       </div>
       {live && since && <span class="mono cc-phone-time">{clock(serverNow() - since)}</span>}
       {live && sp.mode === 'twilio' && <button type="button" class="b b-outline b-sm" onClick={sp.mute} aria-pressed={sp.muted}>{sp.muted ? 'Activar micrófono' : 'Silenciar'}</button>}
-      <button type="button" class={'b b-sm ' + (live || s.contact ? 'b-primary' : 'b-outline')} onClick={() => go('marcador')}>{live ? 'Ver llamada' : s.contact ? 'Tipificar' : 'Ir al marcador'}</button>
+      <button type="button" class={'b b-sm ' + (live || s.contact ? 'b-primary' : 'b-outline')} onClick={() => go('marcador')}>{live ? 'Ver llamada' : s.contact ? 'Poner resultado' : 'Ir al marcador'}</button>
       {live && <button type="button" class="b b-danger b-sm" disabled={busy} onClick={dialer.hangup}>Colgar</button>}
       {!live && s.joined && !readOnly && <button type="button" class="b b-outline b-sm" disabled={busy} onClick={() => dialer.join(false)}>Salir del marcador</button>}
     </div>
