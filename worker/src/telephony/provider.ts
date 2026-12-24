@@ -46,6 +46,8 @@ export interface TelephonyProvider {
   monitor(call: CallRef, supervisorIdentity: string, mode: MonitorMode): Promise<{ legSid: string | null }>
   /** Cambia lo que escucha el cliente por un mensaje y cuelga (abandono) */
   playAndHangup(sid: string, message: string): Promise<void>
+  /** Saca al cliente de la espera y le da las instrucciones de esa URL (buzón de voz) */
+  redirect(sid: string, url: string): Promise<void>
   hangup(sid: string): Promise<void>
   /** Token para el softphone del navegador (null = no hay SDK: softphone simulado) */
   agentToken(identity: string): Promise<string | null>

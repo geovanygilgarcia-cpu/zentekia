@@ -23,6 +23,7 @@ import { NumbersRepo } from '../db/numbers-repo'
 import { PeopleRepo, type PersonRow } from '../db/people-repo'
 import { normPhone, storedPhone } from '../lib/phone'
 import { parseJson } from '../db/types'
+import { missedCallWhatsApp } from '../lib/cc-missed'
 import { stateOf } from '../inbox/cc-runtime'
 import { userEvent } from '../inbox/core'
 import { pacing, withinLegalHours, type PacingResult } from './pacing'
@@ -63,12 +64,18 @@ export interface CallRow {
   ivr_tries: number
   ivr_path: string | null
   queued_at: number | null
+  /* v25: datos del IVR (ivr-vars.ts), mensaje de voz o «devuélvanme la llamada», y el WhatsApp por llamada perdida */
+  ivr_data: string | null
+  ivr_secret: string | null
+  voicemail: 'message' | 'callback' | null
+  missed_wa: string | null
 }
 
-export type CallStatus = 'ivr' | 'queued' | 'ringing' | 'answered' | 'waiting' | 'bridged' | 'completed' | 'no_answer' | 'busy' | 'failed' | 'machine' | 'abandoned' | 'delivered'
-export const LIVE_STATUSES: CallStatus[] = ['ivr', 'queued', 'ringing', 'answered', 'waiting', 'bridged']
+export type CallStatus = 'ivr' | 'mailbox' | 'queued' | 'ringing' | 'answered' | 'waiting' | 'bridged' | 'completed' | 'no_answer' | 'busy' | 'failed' | 'machine' | 'abandoned' | 'delivered'
+export const LIVE_STATUSES: CallStatus[] = ['ivr', 'mailbox', 'queued', 'ringing', 'answered', 'waiting', 'bridged']
 export const CALL_LABEL: Record<CallStatus, string> = {
   ivr: 'En el menú (IVR)',
+  mailbox: 'En el buzón de voz',
   queued: 'En cola de marcación',
   ringing: 'Timbrando',
   answered: 'Contestó (detectando buzón)',
@@ -135,6 +142,8 @@ export class Dialer {
     this.ops = new CcOpsRepo(env.DB, tenantId)
     this.tel = telephonyFor(env)
   }
+  /** Lo que puede correr después de contestarle al proveedor (ctx.waitUntil). Sin esto, se espera */
+  defer: ((p: Promise<unknown>) => void) | null = null
   private q(sql: string, ...params: unknown[]) {
     return this.env.DB.prepare(sql).bind(...params)
   }
@@ -462,8 +471,40 @@ export class Dialer {
     for (const call of waiting) {
       let done = false
       while (!done && free.length) done = await this.bridge(call, free.shift()!, cfg)
-      if (!done && (call.wait_until ?? 0) <= Date.now()) await this.abandon(call, cfg)
+      if (!done && (call.wait_until ?? 0) <= Date.now()) await this.expire(call, cfg)
     }
+  }
+
+  /** Asesores conectados a la campaña en este momento (libres o no) */
+  async connected(campaignId: string): Promise<number> {
+    return (await this.q('SELECT COUNT(*) AS n FROM cc_dialer_agents WHERE tenant_id = ? AND campaign_id = ? AND seen_at > ?', this.tenantId, campaignId, Date.now() - AGENT_STALE_MS).first<{ n: number }>())?.n ?? 0
+  }
+
+  /** Se cumplió la espera. Una entrante pasa al buzón, si la campaña lo tiene encendido */
+  private async expire(call: CallRow, cfg: CampaignConfig) {
+    if (call.kind !== 'inbound' || !cfg.mailbox.busy) return this.abandon(call, cfg)
+    // Primero el estado: al salir de la sala, el proveedor avisa que «se fue» y todavía no termina
+    const r = await this.q("UPDATE cc_calls SET status = 'mailbox', ivr_menu = 'mb:busy', abandoned = 1 WHERE tenant_id = ? AND id = ? AND status = 'waiting'", this.tenantId, call.id).run()
+    if (!r.meta.changes || !call.provider_sid) return
+    try {
+      await this.tel.redirect(call.provider_sid, `${publicBase(this.env, this.origin)}/v1/tel/twilio/mailbox/${call.id}`)
+    } catch {
+      await this.closeMailbox((await this.call(call.id))!, call.campaign_id ? await this.ops.campaign(null, call.campaign_id) : null)
+    }
+  }
+
+  /** Terminó en el buzón, con mensaje o sin él */
+  async closeMailbox(call: CallRow, campaign: CampaignRow | null) {
+    await this.finish(call, call.abandoned ? 'abandoned' : 'completed', call.abandoned ? 'abandoned' : null)
+    const now = await this.call(call.id)
+    if (now && !now.voicemail && campaign) await this.missed(now, campaign)
+  }
+
+  /** WhatsApp a quien llamó y nadie le contestó, si la campaña lo tiene encendido. Nunca detiene la llamada */
+  async missed(call: CallRow, campaign: CampaignRow) {
+    const p = missedCallWhatsApp(this.env, this.tenantId, call, campaign).catch((e) => console.error('missed_wa', e))
+    if (this.defer) this.defer(p)
+    else await p
   }
 
   /** Abandono: nadie libre a tiempo. Mensaje, colgar y tipificar (vuelve antes a la lista) */
@@ -475,6 +516,8 @@ export class Dialer {
       const ivr = call.ivr_id ? await this.q('SELECT config_json FROM cc_ivrs WHERE tenant_id = ? AND id = ?', this.tenantId, call.ivr_id).first<{ config_json: string }>() : null
       const msg = parseJson<{ queue?: { timeout_message?: string } }>(ivr?.config_json, {}).queue?.timeout_message ?? (call.campaign_id ? 'No pudimos atenderle en este momento. Por favor intente más tarde.' : '')
       if (call.provider_sid) await this.tel.playAndHangup(call.provider_sid, msg).catch(() => null)
+      const camp = call.campaign_id ? await this.ops.campaign(null, call.campaign_id) : null
+      if (camp) await this.missed(call, camp)
       return
     }
     if (call.provider_sid) await this.tel.playAndHangup(call.provider_sid, cfg?.dialer.abandon_message ?? '').catch(() => null)
@@ -558,6 +601,8 @@ export class Dialer {
     if (call.ended_at) return
     // Colgó en el menú, sin elegir campaña
     if (call.status === 'ivr') return this.finish(call, 'completed', null)
+    // Si colgó grabando, falta que el proveedor avise si alcanzó a dejar mensaje: ahí se decide el WhatsApp
+    if (call.status === 'mailbox') return this.closeMailbox(call, call.campaign_id && call.ivr_menu !== 'mb:rec' ? await this.ops.campaign(null, call.campaign_id) : null)
     if (providerStatus === 'busy') return this.finish(call, 'busy', 'busy')
     if (providerStatus === 'no-answer' || providerStatus === 'canceled') return this.finish(call, 'no_answer', 'no_answer')
     if (providerStatus === 'failed') return this.finish(call, 'failed', 'failed')
@@ -571,7 +616,7 @@ export class Dialer {
   /** Cierra la llamada (una sola vez), libera al asesor y, si nadie la atendió, tipifica y reprograma el contacto */
   async finish(call: CallRow, status: CallStatus, auto: AutoKey | null) {
     const t = Date.now()
-    const r = await this.q('UPDATE cc_calls SET status = ?, ended_at = ?, auto_code = ? WHERE tenant_id = ? AND id = ? AND ended_at IS NULL', status, t, auto, this.tenantId, call.id).run()
+    const r = await this.q('UPDATE cc_calls SET status = ?, ended_at = ?, auto_code = ?, ivr_secret = NULL WHERE tenant_id = ? AND id = ? AND ended_at IS NULL', status, t, auto, this.tenantId, call.id).run()
     if (!r.meta.changes) return
     await this.q('UPDATE cc_dialer_agents SET call_id = NULL, idle_since = ? WHERE tenant_id = ? AND call_id = ?', t, this.tenantId, call.id).run()
     if (!auto || !call.contact_id || !call.campaign_id) return
@@ -597,6 +642,7 @@ export class Dialer {
   async hangupByUser(call: CallRow) {
     if (call.provider_sid) await this.tel.hangup(call.provider_sid).catch(() => null)
     if (call.status === 'bridged' || call.status === 'ivr') return this.finish(call, 'completed', null)
+    if (call.status === 'mailbox') return this.closeMailbox(call, null)
     if (call.kind === 'inbound') await this.q('UPDATE cc_calls SET abandoned = 1 WHERE tenant_id = ? AND id = ?', this.tenantId, call.id).run()
     return this.finish(call, call.status === 'waiting' ? 'abandoned' : 'no_answer', call.kind === 'manual' ? null : call.status === 'waiting' ? 'abandoned' : 'no_answer')
   }
@@ -672,7 +718,7 @@ export async function runAgendas(env: Env, origin: string) {
 /** Ciclo de todas las campañas con el marcador corriendo (cron) */
 export async function tickAllRunning(env: Env, origin: string) {
   // Entrantes que colgaron en el menú sin que el proveedor avisara
-  await env.DB.prepare("UPDATE cc_calls SET status = 'completed', ended_at = ? WHERE status = 'ivr' AND created_at < ?").bind(Date.now(), Date.now() - 15 * 60_000).run()
+  await env.DB.prepare("UPDATE cc_calls SET status = CASE WHEN abandoned = 1 THEN 'abandoned' ELSE 'completed' END, ended_at = ?, ivr_secret = NULL WHERE (status = 'ivr' AND created_at < ?) OR (status = 'mailbox' AND created_at < ?)").bind(Date.now(), Date.now() - 15 * 60_000, Date.now() - 75 * 60_000).run()
   const rows = await env.DB.prepare("SELECT * FROM cc_campaigns WHERE status = 'active' AND (dialer_running = 1 OR id IN (SELECT DISTINCT campaign_id FROM cc_calls WHERE status IN ('queued','ringing','answered','waiting')))").all<CampaignRow & { tenant_id: string; dialer_running: number; dialer_tick_at: number }>()
   for (const c of rows.results) await new Dialer(env, c.tenant_id, origin).tick(c).catch((e) => console.error('dialer_tick', e))
 }

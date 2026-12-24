@@ -11,7 +11,7 @@ import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
-import { Modal, can, clock, dayStart, isoDay } from './lib.jsx'
+import { IvrData, Modal, can, clock, dayStart, isoDay } from './lib.jsx'
 
 const DAY = 86_400_000
 const PRESETS = { today: 'Hoy', yesterday: 'Ayer', d7: 'Últimos 7 días', d30: 'Últimos 30 días', all: 'Todas', custom: 'Personalizado' }
@@ -120,7 +120,7 @@ function CallTable({ api, items, showAgent, manage, readOnly, reload }) {
               <td>{c.contact_name || (c.to === 'privado' ? 'Número privado' : 'Sin nombre')}{c.to !== 'privado' && <div class="small muted mono">{c.to}</div>}</td>
               {showAgent && <td class="small">{c.agent || '—'}</td>}
               <td class="small">{c.campaign || '—'}{c.line && <div class="muted mono">{c.line}</div>}</td>
-              <td class="small">{c.result || c.label}</td>
+              <td class="small">{c.result || c.label}<CallExtra c={c} /></td>
               <td class="small mono">{c.talk_ms == null ? '—' : clock(c.talk_ms)}</td>
               <td>{c.recordings.length ? c.recordings.map((r) => <Recording key={r.id} api={api} rec={r} manage={manage} readOnly={readOnly} onDeleted={reload} />) : <span class="small muted">—</span>}</td>
             </tr>
@@ -128,6 +128,17 @@ function CallTable({ api, items, showAgent, manage, readOnly, reload }) {
         </tbody>
       </table>
     </div>
+  )
+}
+
+/** Lo que pasó antes de hablar con alguien: datos del IVR, buzón y WhatsApp por llamada perdida */
+function CallExtra({ c }) {
+  return (
+    <>
+      {c.voicemail && <div class="muted">{c.voicemail === 'message' ? 'Dejó mensaje de voz' : 'Pidió que le devuelvan la llamada'}</div>}
+      {c.missed_wa && <div class={c.missed_wa === 'sent' ? 'muted' : 'cc-bad'}>{c.missed_wa === 'sent' ? 'Se le escribió por WhatsApp' : `No salió el WhatsApp: ${c.missed_wa}`}</div>}
+      {c.ivr_data?.length > 0 && <details><summary>Datos del IVR</summary><IvrData title="" items={c.ivr_data} /></details>}
+    </>
   )
 }
 

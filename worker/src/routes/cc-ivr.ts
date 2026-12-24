@@ -8,7 +8,7 @@
     GET    ivr-calls                   bitácora de entrantes (menú elegido, espera, asesor)
   Prueba sin teléfono (mismo motor que las llamadas reales; ver telephony/ivr.ts)
     POST   ivrs/:id/test               { from?, did? }
-    POST   ivr-test/:callId/key        { digit }  null = no marcó nada
+    POST   ivr-test/:callId/key        { digit, recorded? }  null = no marcó nada · recorded = segundos de su mensaje de voz
     GET    ivr-test/:callId            en qué va; mientras espera, corre la cola
     POST   ivr-test/:callId/hangup
   Con la telefonía simulada la prueba entra a la cola y le llega a un asesor conectado. Con Twilio conectado llega
@@ -20,7 +20,7 @@ import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import { Dialer, type CallRow } from '../telephony/dialer'
 import { NumbersRepo } from '../db/numbers-repo'
-import { addCampaign, checkIvr, ivrCampaigns, IvrEngine, ivrConfig, ivrConfigSchema, nextKey, partyNumber, sampleIvr, type IvrResult, type IvrRow } from '../telephony/ivr'
+import { addCampaign, checkIvr, ivrCampaigns, IvrEngine, ivrConfig, ivrConfigSchema, nextKey, partyNumber, sampleIvr, type IvrConfig, type IvrResult, type IvrRow } from '../telephony/ivr'
 import { publicCall, type TelCtx } from './cc-tel'
 
 const MAX_IVRS = 20
@@ -35,6 +35,12 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
   const ivrOr404 = async (id: string) => (await q('SELECT * FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? AND id = ?', tenant.id, cc.id, id).first<IvrRow>()) ?? fail(404, 'not_found', 'IVR no encontrado.')
   const campaigns = async () => (await d.ops.campaigns(cc.id)).filter((c) => c.status !== 'archived')
   let p: Record<string, string> | null
+
+  const conns = async () => (await q('SELECT id, name FROM cc_api_conns WHERE tenant_id = ? AND cc_id = ? ORDER BY name', tenant.id, cc.id).all<{ id: string; name: string }>()).results
+  const check = async (c: IvrConfig) => {
+    const [camps, cs] = await Promise.all([campaigns(), conns()])
+    return checkIvr(c, new Set(camps.map((k) => k.id)), new Set(cs.map((k) => k.id)))
+  }
 
   if (sub === 'ivrs' && m === 'GET') {
     x.need('flows.manage')
@@ -81,10 +87,10 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
   if ((p = match('ivrs/:id', sub))) {
     x.need('flows.manage')
     const r = await ivrOr404(p.id!)
-    if (m === 'GET') return json({ id: r.id, name: r.name, status: r.status, config: ivrConfig(r) ?? sampleIvr(tenant.name, []), campaigns: (await campaigns()).map((c) => ({ id: c.id, name: c.name, status: c.status })) })
+    if (m === 'GET') return json({ id: r.id, name: r.name, status: r.status, config: ivrConfig(r) ?? sampleIvr(tenant.name, []), campaigns: (await campaigns()).map((c) => ({ id: c.id, name: c.name, status: c.status })), connections: await conns(), can_manage_api: x.isAdmin })
     if (m === 'PUT') {
       const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80), status: z.enum(['active', 'paused']), config: ivrConfigSchema }))
-      const problem = checkIvr(b.config, new Set((await campaigns()).map((c) => c.id)))
+      const problem = await check(b.config)
       // En pausa se puede guardar a medias; activo contesta llamadas reales, así que debe estar completo
       if (b.status === 'active') {
         if (problem) fail(400, 'config', problem)
@@ -141,13 +147,13 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
       c.campaign_id ? d.ops.campaign(cc.id, c.campaign_id) : null,
       c.agent_user_id ? q('SELECT COALESCE(name, email) AS n FROM users WHERE tenant_id = ? AND id = ?', tenant.id, c.agent_user_id).first<{ n: string }>() : null,
     ])
-    return json({ call: publicCall(c), steps: r.steps, menu: c.ivr_menu, campaign: camp?.name ?? null, agent: agent?.n ?? null, position: c.status === 'waiting' ? await engine.position(c) : null, dry: d.tel.live })
+    return json({ call: publicCall(c), steps: r.steps, trace: engine.trace, menu: c.ivr_menu, campaign: camp?.name ?? null, agent: agent?.n ?? null, position: c.status === 'waiting' ? await engine.position(c) : null, dry: d.tel.live })
   }
   if ((p = match('ivrs/:id/test', sub)) && m === 'POST') {
     x.need('flows.manage')
     const r = await ivrOr404(p.id!)
     const cfg = ivrConfig(r)
-    const problem = cfg ? checkIvr(cfg, new Set((await campaigns()).map((c) => c.id))) : 'La configuración no es válida.'
+    const problem = cfg ? await check(cfg) : 'La configuración no es válida.'
     if (problem) fail(400, 'config', problem)
     const b = await readJson(request, z.object({ from: z.string().trim().max(40).default('') }))
     const o = await engine.start({ ivr: r, provider: 'simulated', sid: null, from: partyNumber(b.from), did: cfg!.numbers[0] ?? null, callerId: null })
@@ -156,9 +162,9 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
   if ((p = match('ivr-test/:id/key', sub)) && m === 'POST') {
     x.need('flows.manage')
     const c = await testCall(p.id!)
-    const b = await readJson(request, z.object({ digit: z.string().regex(/^[0-9*#]$/).nullable() }))
-    if (c.status !== 'ivr') fail(400, 'not_menu', 'La llamada ya no está en el menú.')
-    const r = await engine.key(c, b.digit)
+    const b = await readJson(request, z.object({ digit: z.string().regex(/^([*#]|\d{1,20})$/).nullable(), recorded: z.number().min(0).max(600).optional() }))
+    if (c.status !== 'ivr' && c.status !== 'mailbox') fail(400, 'not_menu', 'La llamada ya no está en el menú.')
+    const r = await engine.key(c, b.digit, b.recorded == null ? null : { duration_sec: b.recorded })
     if (r.queued) await d.matchWaiting(r.queued, campaignConfig(r.queued))
     return state(c.id, r)
   }
@@ -173,7 +179,9 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
     const c = await testCall(p.id!)
     const camp = c.status === 'waiting' && c.campaign_id ? await d.ops.campaign(cc.id, c.campaign_id) : null
     if (camp) await d.matchWaiting(camp, campaignConfig(camp))
-    return state(c.id, { steps: [] })
+    // Se cumplió la espera: sigue en el buzón
+    const now = (await d.call(c.id))!
+    return state(c.id, now.status === 'mailbox' && now.ivr_menu === 'mb:busy' ? await engine.offer(now) : { steps: [] })
   }
   return null
 }

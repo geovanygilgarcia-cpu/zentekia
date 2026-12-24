@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '24'
+const SCHEMA_VERSION = '25'
 
 let ready: Promise<void> | null = null
 
@@ -307,6 +307,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV22(db)
       await migrateV23(db)
       await migrateV24(db)
+      await migrateV25(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -1225,6 +1226,25 @@ async function migrateV24(db: D1Database) {
       'CREATE INDEX IF NOT EXISTS ix_calls_cc_day ON cc_calls(tenant_id, cc_id, created_at)',
     ].map((s) => db.prepare(s)),
   )
+}
+
+/**
+ * v25: API del cliente en el IVR (cc_api_conns y los datos de cada llamada), buzón de voz y «te devolvemos la llamada»
+ * (quedan como agenda, con su llamada) y WhatsApp por llamada perdida (uno por número al día).
+ */
+async function migrateV25(db: D1Database) {
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_api_conns (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, cc_id TEXT NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL,
+        auth_type TEXT NOT NULL DEFAULT 'none', auth_name TEXT, secret_enc TEXT, config_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+      'CREATE INDEX IF NOT EXISTS ix_api_conns_cc ON cc_api_conns(tenant_id, cc_id)',
+      'CREATE TABLE IF NOT EXISTS cc_missed_wa (tenant_id TEXT NOT NULL, cc_id TEXT NOT NULL, phone TEXT NOT NULL, call_id TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY (tenant_id, cc_id, phone))',
+    ].map((s) => db.prepare(s)),
+  )
+  await addColumns(db, 'cc_calls', [['ivr_data', 'TEXT'], ['ivr_secret', 'TEXT'], ['voicemail', 'TEXT'], ['missed_wa', 'TEXT']])
+  await addColumns(db, 'cc_agenda', [['source', 'TEXT'], ['voice_call_id', 'TEXT']])
 }
 
 async function seedModels(db: D1Database) {

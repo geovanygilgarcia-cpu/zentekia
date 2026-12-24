@@ -138,6 +138,18 @@ export class TwilioProvider implements TelephonyProvider {
     await this.req(`/Calls/${sid}.json`, { Twiml: messageAndHangup(message, this.env.TWILIO_VOICE) })
   }
 
+  async redirect(sid: string, url: string) {
+    await this.req(`/Calls/${sid}.json`, { Url: url, Method: 'POST' })
+  }
+
+  /** Números comprados en la cuenta (solo consulta). Hasta 1000 */
+  async ownedNumbers(): Promise<Array<{ number: string; name: string | null }>> {
+    const r = await fetch(`${this.base}/IncomingPhoneNumbers.json?PageSize=1000`, { headers: { Authorization: `Basic ${btoa(`${this.env.TWILIO_ACCOUNT_SID}:${this.env.TWILIO_AUTH_TOKEN}`)}` }, signal: AbortSignal.timeout(8000) })
+    const d = (await r.json().catch(() => ({}))) as { message?: string; incoming_phone_numbers?: Array<{ phone_number: string; friendly_name?: string }> }
+    if (!r.ok) throw new TwilioError(r.status, `Twilio ${r.status}: ${d.message ?? 'error'}`)
+    return (d.incoming_phone_numbers ?? []).map((n) => ({ number: n.phone_number, name: n.friendly_name || null }))
+  }
+
   async hangup(sid: string) {
     await this.req(`/Calls/${sid}.json`, { Status: 'completed' })
   }

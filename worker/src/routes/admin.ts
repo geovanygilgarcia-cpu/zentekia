@@ -285,6 +285,41 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
     await audit('tenant.cc_updated', t!.id, { cc: cc!.name, ...b })
     return json({ ok: true })
   }
+  // Todos los números de todos los clientes: de quién es cada uno, dónde se usa y cuáles están libres. Solo consulta
+  if (sub === 'numbers' && m === 'GET') {
+    const [nums, camps] = await Promise.all([
+      env.DB.prepare(
+        `SELECT n.*, t.name AS tenant, t.status AS tenant_status, COALESCE(c.label, c.name) AS cc, c.status AS cc_status, COALESCE(k.name, i.name) AS dest, COALESCE(k.status, i.status) AS dest_status
+           FROM cc_numbers n JOIN tenants t ON t.id = n.tenant_id JOIN contact_centers c ON c.id = n.cc_id
+           LEFT JOIN cc_campaigns k ON n.dest_type = 'campaign' AND k.tenant_id = n.tenant_id AND k.id = n.dest_id
+           LEFT JOIN cc_ivrs i ON n.dest_type = 'ivr' AND i.tenant_id = n.tenant_id AND i.id = n.dest_id
+         ORDER BY t.name, c.name, n.number`,
+      ).all<NumberRow & { tenant: string; tenant_status: string; cc: string; cc_status: string; dest: string | null; dest_status: string | null }>(),
+      env.DB.prepare("SELECT cc_id, name, config_json FROM cc_campaigns WHERE status <> 'archived' AND cc_id IN (SELECT cc_id FROM cc_numbers WHERE can_out = 1)").all<{ cc_id: string; name: string; config_json: string }>(),
+    ])
+    const out = camps.results.map((c) => ({ cc_id: c.cc_id, name: c.name, d: campaignConfig(c).dialer }))
+    const items = nums.results.map((n) => {
+      const uses = out.filter((c) => c.cc_id === n.cc_id && (c.d.out_numbers.includes(n.number) || (c.d.redial.enabled && c.d.redial.number === n.number))).map((c) => c.name)
+      return {
+        id: n.id, number: n.number, label: n.label, source: n.source, can_in: Boolean(n.can_in), can_out: Boolean(n.can_out), created_at: n.created_at,
+        tenant: { id: n.tenant_id, name: n.tenant, active: n.tenant_status === 'active' }, cc: { id: n.cc_id, name: n.cc, active: n.cc_status === 'active' },
+        dest: n.dest_type && n.dest ? { type: n.dest_type, name: n.dest, active: n.dest_status === 'active' } : null, out: uses, free: !(n.dest_type && n.dest) && !uses.length,
+      }
+    })
+    // Comprados en Twilio que todavía no se le dan a nadie
+    const tel = telephonyFor(env)
+    let unassigned: Array<{ number: string; name: string | null }> = []
+    let twilio_error: string | null = null
+    if (tel instanceof TwilioProvider) {
+      try {
+        const mine = new Set(items.map((n) => n.number))
+        unassigned = (await tel.ownedNumbers()).filter((n) => !mine.has(n.number))
+      } catch (e) {
+        twilio_error = e instanceof Error ? e.message : 'No se pudo consultar Twilio.'
+      }
+    }
+    return json({ live: tel.live, items, unassigned, twilio_error })
+  }
   // Números telefónicos de un Contact Center: solo Zentekia los da de alta. No compra ni cambia nada en Twilio
   if ((p = match('tenants/:id/contact-centers/:cc/numbers', sub) ?? match('tenants/:id/contact-centers/:cc/numbers/:num', sub))) {
     const t = await platform.tenantById(p.id!)

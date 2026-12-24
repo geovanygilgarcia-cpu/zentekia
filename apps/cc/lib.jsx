@@ -113,6 +113,17 @@ export const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, 
 /** Teléfono para mostrar: los contactos lo guardan sin «+» */
 export const phoneText = (p) => (!p ? '' : p.startsWith('+') || p.length <= 10 ? p : `+${p}`)
 
+/** Datos que marcó quien llama o que respondió la API en el IVR */
+export function IvrData({ items, title }) {
+  if (!items?.length) return null
+  return (
+    <div class="cc-ivr-data">
+      <b class="small">{title}</b>
+      <dl>{items.map((x) => <div key={x.key}><dt>{x.label}</dt><dd>{x.value}</dd></div>)}</dl>
+    </div>
+  )
+}
+
 export function Modal({ title, onClose, children, wide }) {
   const box = useRef(null)
   useEffect(() => {

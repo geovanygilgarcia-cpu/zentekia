@@ -676,6 +676,61 @@ function CcNumbers({ id, cc }) {
   )
 }
 
+/** Todos los números de la plataforma: de quién es cada uno, dónde se usa y cuáles están libres */
+function Numeros() {
+  const { data, error, reload } = useLoad(() => api.get('numbers'))
+  const [q, setQ] = useState('')
+  const [who, setWho] = useState('')
+  const [only, setOnly] = useState('')
+  if (!data) return <Loading error={error} />
+  const tenants = [...new Map(data.items.map((n) => [n.tenant.id, n.tenant.name]))].sort((a, b) => a[1].localeCompare(b[1]))
+  const find = q.toLowerCase().trim()
+  const digits = find.replace(/\D/g, '')
+  const off = (n) => !n.tenant.active || !n.cc.active || (n.dest && !n.dest.active)
+  const items = data.items.filter((n) => (!who || n.tenant.id === who) && (only !== 'free' || n.free) && (only !== 'off' || off(n)) && (!find || (digits && n.number.includes(digits)) || `${n.label ?? ''} ${n.tenant.name} ${n.cc.name}`.toLowerCase().includes(find)))
+  const free = data.items.filter((n) => n.free).length
+  const spare = !who && only !== 'off' ? data.unassigned.filter((n) => !find || (digits && n.number.includes(digits)) || (n.name ?? '').toLowerCase().includes(find)) : []
+  return (
+    <>
+      <div class="stats">
+        {[['Números asignados', data.items.length, `${tenants.length} ${tenants.length === 1 ? 'cliente' : 'clientes'}`], ['Libres', free, 'dados de alta, sin campaña ni IVR'], ['En Twilio sin cliente', data.live && !data.twilio_error ? data.unassigned.length : '—', data.live ? 'comprados y sin asignar' : 'la telefonía está simulada']].map(([k, v, s]) => <div key={k} class="stat"><div class="k">{k}</div><div class="v">{v}</div><div class="small muted">{s}</div></div>)}
+      </div>
+      {data.twilio_error && <div class="alert alert-warn small" style="margin-top:12px">No se pudieron leer los números de Twilio: {data.twilio_error}</div>}
+      <div class="card" style="margin-top:14px">
+        <div class="row" style="align-items:flex-end;gap:12px">
+          <label class="l grow">Buscar<input type="search" value={q} placeholder="Número, cliente o nombre" onInput={(e) => setQ(e.target.value)} /></label>
+          <label class="l grow">Cliente<select value={who} onChange={(e) => setWho(e.target.value)}><option value="">Todos</option>{tenants.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
+          <label class="l grow">Mostrar<select value={only} onChange={(e) => setOnly(e.target.value)}><option value="">Todos</option><option value="free">Solo libres</option><option value="off">Con algo inactivo</option></select></label>
+          <button class="b b-outline b-sm" onClick={reload}>Actualizar</button>
+        </div>
+        {items.length + spare.length === 0 ? <p class="small muted">{data.items.length ? 'Ningún número coincide.' : 'Todavía no hay números. Se dan de alta en el Contact Center de cada cliente.'}</p> : (
+          <div style="overflow-x:auto;margin-top:12px">
+            <table class="tbl">
+              <thead><tr><th>Número</th><th>Cliente</th><th>Uso</th><th>Entra a</th><th>Salida en</th><th>Estado</th></tr></thead>
+              <tbody>
+                {spare.map((n) => (
+                  <tr key={n.number}><td><b class="mono">{n.number}</b><div class="small muted">{n.name || 'En Twilio'}</div></td><td class="muted">Sin cliente</td><td>—</td><td>—</td><td>—</td><td><span class="badge">Sin asignar</span></td></tr>
+                ))}
+                {items.map((n) => (
+                  <tr key={n.id}>
+                    <td><b class="mono">{n.number}</b><div class="small muted">{[n.label, SOURCE[n.source]].filter(Boolean).join(' · ')}</div></td>
+                    <td>{n.tenant.name}{!n.tenant.active && <span class="small muted"> (inactivo)</span>}<div class="small muted">{n.cc.name}{n.cc.active ? '' : ' (inactivo)'}</div></td>
+                    <td class="small">{[n.can_in && 'Entrada', n.can_out && 'Salida'].filter(Boolean).join(' y ')}</td>
+                    <td class="small">{n.dest ? <>{n.dest.type === 'ivr' ? 'IVR' : 'Campaña'} «{n.dest.name}»{!n.dest.active && <div class="muted">no está activo</div>}</> : '—'}</td>
+                    <td class="small">{n.out.join(', ') || '—'}</td>
+                    <td><span class={'badge ' + (n.free ? 'badge-ok' : '')}>{n.free ? 'Libre' : 'En uso'}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p class="small muted" style="margin-bottom:0">Para dar de alta o quitar un número, entra al cliente en <a href="#/clientes">Clientes</a> → Contact Centers → Números.</p>
+      </div>
+    </>
+  )
+}
+
 /** Productos del cliente: agentes virtuales y/o contact center con licencias de agente humano */
 function ProductsFields({ f, setF, defaultPrice, used, online, tenantName, edit }) {
   if (edit)
@@ -1337,12 +1392,13 @@ function Cuenta({ me, reloadMe }) {
 const HEAD = {
   clientes: ['01 · Clientes', 'Tus clientes,', 'en un solo lugar.'],
   tarifas: ['02 · Tarifas', 'Precio por token,', 'bajo control.'],
-  consumo: ['03 · Consumo', 'Lo que se usa,', 'lo que se cobra.'],
-  auditoria: ['04 · Auditoría', 'Cada acción,', 'registrada.'],
+  numeros: ['03 · Números', 'Cada línea,', 'con su dueño.'],
+  consumo: ['04 · Consumo', 'Lo que se usa,', 'lo que se cobra.'],
+  auditoria: ['05 · Auditoría', 'Cada acción,', 'registrada.'],
   cuenta: ['Mi cuenta', 'Tu perfil,', 'tu seguridad.'],
 }
 
-const TABS = [['clientes', 'Clientes', Clientes], ['tarifas', 'Tarifas', Tarifas], ['consumo', 'Consumo', Consumo], ['auditoria', 'Auditoría', Auditoria]]
+const TABS = [['clientes', 'Clientes', Clientes], ['tarifas', 'Tarifas', Tarifas], ['numeros', 'Números', Numeros], ['consumo', 'Consumo', Consumo], ['auditoria', 'Auditoría', Auditoria]]
 // Páginas que no van en las pestañas (se abren desde el menú de usuario)
 const HIDDEN = [['cuenta', 'Mi cuenta', Cuenta]]
 

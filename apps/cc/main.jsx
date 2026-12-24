@@ -9,10 +9,12 @@
     #/llamadas               historial de llamadas y grabaciones (el asesor, las suyas)
     #/contactos[/<id>]       directorio, ficha e historial de cada persona
     #/supervision            supervisión en vivo, colas y respuestas rápidas
+    #/supervision/tv[/<id>]  modo TV para la pantalla del piso (id = una campaña)
     #/campanas[/<id>/<tab>]  proyectos y campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
     #/flujos[/<id>]          editor de flujos
     #/numeros                a dónde entra cada número y con cuáles se marca
-    #/ivr[/<id>]             IVR de entrada: menú por teclas, cola de espera, horario y troncal
+    #/ivr[/<id>]             IVR de entrada: menú por teclas, consultas a la API del cliente, cola de espera, horario y troncal
+    #/ivr/conexiones         las API del cliente
     #/plantillas             plantillas de WhatsApp (HSM)
     #/reportes               reportería
     #/backoffice[/<id>]      casos derivados
@@ -44,6 +46,7 @@ import Inicio from './Inicio.jsx'
 import Marca, { BrandMark } from './Marca.jsx'
 import { CcCtx, StateSelect, can } from './lib.jsx'
 import { WorkPanel } from './Workspace.jsx'
+import ModoTV from './ModoTV.jsx'
 import Supervision from './Supervision.jsx'
 import Campanas from './Campanas.jsx'
 import Marcador from './Marcador.jsx'
@@ -289,6 +292,9 @@ function ContactCenter({ me, logout, reloadMe }) {
   else if (s.id === 'equipo') view = <Equipo key={boot.cc.id} {...props} />
   else if (s.id === 'seguridad') view = <Seguridad {...props} />
   else view = <MiCuenta {...props} offerVa={!HAS_VA && role === 'owner'} />
+
+  // Pantalla del piso: sin menú ni avisos de quien la dejó abierta
+  if (s.id === 'supervision' && r.a === 'tv') return <ModoTV api={api} me={cme} brand={brand.name} campaignId={r.b} />
 
   let lastGroup
   return (

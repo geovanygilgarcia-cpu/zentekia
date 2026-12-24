@@ -19,6 +19,9 @@ export interface AgendaRow {
   created_by: string
   created_at: number
   closed_at: number | null
+  /** De dónde salió, si no la creó una persona: dejó un mensaje de voz o pidió que le devolvieran la llamada */
+  source: 'voicemail' | 'callback' | null
+  voice_call_id: string | null
 }
 export interface AgendaItem extends AgendaRow {
   campaign: string
@@ -26,13 +29,17 @@ export interface AgendaItem extends AgendaRow {
   person_name: string | null
   phone: string
   user_name: string | null
+  /** Mensaje de voz que se puede oír */
+  recording_id: string | null
+  recording_sec: number | null
 }
 /** Después de este tiempo sin atenderse, la agenda está vencida y la ve el supervisor */
 export const OVERDUE_MS = 5 * 60_000
 
-const SELECT = `SELECT a.*, c.name AS campaign, c.config_json, p.name AS person_name, p.phone, COALESCE(u.name, u.email) AS user_name
+const SELECT = `SELECT a.*, c.name AS campaign, c.config_json, p.name AS person_name, p.phone, COALESCE(u.name, u.email) AS user_name, r.id AS recording_id, r.duration_sec AS recording_sec
   FROM cc_agenda a JOIN cc_campaigns c ON c.tenant_id = a.tenant_id AND c.id = a.campaign_id
-  JOIN cc_people p ON p.tenant_id = a.tenant_id AND p.id = a.person_id LEFT JOIN users u ON u.tenant_id = a.tenant_id AND u.id = a.user_id`
+  JOIN cc_people p ON p.tenant_id = a.tenant_id AND p.id = a.person_id LEFT JOIN users u ON u.tenant_id = a.tenant_id AND u.id = a.user_id
+  LEFT JOIN cc_recordings r ON a.source = 'voicemail' AND r.id = (SELECT x.id FROM cc_recordings x WHERE x.tenant_id = a.tenant_id AND x.call_id = a.voice_call_id AND x.status IN ('remote','stored') ORDER BY x.created_at DESC LIMIT 1)`
 
 export class AgendaRepo {
   constructor(
@@ -54,6 +61,22 @@ export class AgendaRepo {
       ),
     ])
     return id
+  }
+  /**
+   * Pendiente que deja quien llamó y nadie contestó. Si ya tenía una agenda en la campaña no se pierde lo acordado:
+   * se le suma la nota y se adelanta si hace falta.
+   */
+  async fromCall(a: Pick<AgendaRow, 'campaign_id' | 'person_id' | 'due_at' | 'tz' | 'note' | 'source'> & { call_id: string }) {
+    const r = await this.q(
+      `UPDATE cc_agenda SET note = substr(? || CASE WHEN note IS NULL THEN '' ELSE ' · ' || note END, 1, 500), due_at = MIN(due_at, ?), notified_at = NULL, source = CASE WHEN source = 'voicemail' THEN source ELSE ? END, voice_call_id = CASE WHEN ? = 'voicemail' OR voice_call_id IS NULL THEN ? ELSE voice_call_id END
+       WHERE tenant_id = ? AND campaign_id = ? AND person_id = ? AND status = 'pending'`,
+      a.note, a.due_at, a.source, a.source, a.call_id, this.tenantId, a.campaign_id, a.person_id,
+    ).run()
+    if (r.meta.changes) return
+    await this.q(
+      "INSERT INTO cc_agenda (id, tenant_id, cc_id, campaign_id, person_id, user_id, due_at, tz, note, status, created_by, created_at, source, voice_call_id) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 'pending', 'system', ?, ?, ?)",
+      crypto.randomUUID(), this.tenantId, this.ccId, a.campaign_id, a.person_id, a.due_at, a.tz, a.note, Date.now(), a.source, a.call_id,
+    ).run()
   }
   get(id: string) {
     return this.q(`${SELECT} WHERE a.tenant_id = ? AND a.cc_id = ? AND a.id = ?`, this.tenantId, this.ccId, id).first<AgendaItem>()

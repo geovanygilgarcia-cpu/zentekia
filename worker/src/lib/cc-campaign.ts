@@ -15,9 +15,11 @@
 import { z } from 'zod'
 import type { Env } from '../env'
 import { parseJson, type AgentConfig, type AgentRow, type ContactCenterRow, type TenantRow } from '../db/types'
+import { ChannelRepo } from '../db/channel-repo'
 import { CcOpsRepo, type CampaignRow } from '../db/cc-ops-repo'
 import { ContactCenterRepo } from '../db/cc-repo'
 import { productsOf } from './products'
+import { localToUtc } from './tz'
 import { checkRules, formValues, visibleFields } from './form-rules'
 import type { NumberRow } from '../db/numbers-repo'
 import { propValue, type PersonRow, type PropDef } from '../db/people-repo'
@@ -100,6 +102,23 @@ export const campaignConfigSchema = z.object({
     .prefault({}),
   /** Llamadas agendadas: avisar al asesor (él marca) o marcar solas a la hora */
   agenda: z.object({ action: z.enum(['notify', 'dial']).default('notify') }).prefault({}),
+  /** Entrantes que nadie contesta (v25): quien llama deja un mensaje o pide que le devuelvan la llamada; queda en la Agenda */
+  mailbox: z
+    .object({
+      /** Al estar fuera de horario */
+      closed: z.boolean().default(false),
+      /** Sin nadie conectado, o cuando se cumple la espera máxima */
+      busy: z.boolean().default(false),
+      mode: z.enum(['both', 'voicemail', 'callback']).default('both'),
+      /** Vacío = el texto de cada modo */
+      text: z.string().trim().max(500).default(''),
+      max_sec: z.number().int().min(10).max(300).default(120),
+    })
+    .prefault({}),
+  /** WhatsApp por llamada perdida: plantilla aprobada por Meta. Uno por número al día */
+  missed_wa: z
+    .object({ enabled: z.boolean().default(false), channel_id: z.string().max(64).default(''), name: z.string().max(512).default(''), language: z.string().max(15).default('es_MX'), params: z.array(z.string().max(60)).max(20).default([]) })
+    .prefault({}),
   modes: z
     .object({
       web: z.enum(MODES).default('human'),
@@ -244,6 +263,11 @@ export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactC
   const rd = cfg.dialer.redial
   if (rd.enabled && !rd.number) return 'Para activar el remarcado elige el número con el que se marca.'
   if (rd.enabled && !canOut(rd.number)) return `El número de remarcado ${rd.number} no está habilitado para llamadas de salida.`
+  if (cfg.missed_wa.enabled && (!cfg.missed_wa.channel_id || !cfg.missed_wa.name)) return 'Para el WhatsApp por llamada perdida elige el número de WhatsApp y la plantilla.'
+  if (cfg.missed_wa.enabled) {
+    const ch = await new ChannelRepo(env.DB, tenant.id).get(cfg.missed_wa.channel_id)
+    if (!ch || !mine.some((a) => a.id === ch.agent_id)) return 'El número de WhatsApp para llamadas perdidas ya no está conectado a este Contact Center.'
+  }
   const sch = scheduleProblem(cfg.schedule)
   if (sch) return sch
   for (const [k, v] of Object.entries(cfg.dialer.auto_codes)) if (v && !findDisposition(cfg, v)) return `El resultado automático «${k}» (${v}) no está en la lista de resultados de la campaña.`
@@ -281,6 +305,20 @@ export function inSchedule(cfg: { schedule: Pick<CampaignConfig['schedule'], 'tz
   if (!cfg.schedule.days.length) return true
   const { d, now } = localClock(cfg.schedule.tz, at)
   return cfg.schedule.days.some((x) => x.d === d && now >= x.from && now < x.to)
+}
+
+/** Desde `at`, cuándo está abierto: ya, o al inicio del siguiente turno */
+export function nextOpening(schedule: Pick<CampaignConfig['schedule'], 'tz' | 'days'>, at = Date.now()): number {
+  if (inSchedule({ schedule }, at)) return at
+  const opens: number[] = []
+  for (let i = 0; i < 8; i++) {
+    const day = at + i * 86_400_000
+    const date = new Intl.DateTimeFormat('en-CA', { timeZone: schedule.tz }).format(day)
+    const { d } = localClock(schedule.tz, day)
+    for (const x of schedule.days) if (x.d === d) opens.push(localToUtc(`${date}T${x.from}`, schedule.tz) ?? 0)
+  }
+  const next = opens.filter((t) => t > at)
+  return next.length ? Math.min(...next) : at
 }
 
 /* ---------- ruta de una conversación ---------- */

@@ -20,7 +20,7 @@ import { DispositionPicker } from './Workspace.jsx'
 import { FormFields } from './FormFields.jsx'
 import { DraftNote, useDraft } from './draft.jsx'
 import { formValues } from '../../worker/src/lib/form-rules.ts'
-import { can, phoneText } from './lib.jsx'
+import { IvrData, can, phoneText } from './lib.jsx'
 import { PersonPanel } from './Contactos.jsx'
 import { SoftphoneBar } from './Softphone.jsx'
 import { WhenFields, whenBody } from './Agenda.jsx'
@@ -337,6 +337,7 @@ function Work({ agenda, api, me, s, draft, reload, readOnly, onCall, callBusy, a
               {c.phone && <a class="b b-outline" href={`https://wa.me/${c.phone.length === 10 ? `52${c.phone}` : c.phone.replace(/\D/g, '')}`} target="_blank" rel="noopener noreferrer"><Icon name="whatsapp" size={14} /> WhatsApp</a>}
             </div>
           </div>
+          {s.call?.contact_id === c.id && <IvrData title="Datos que dio en el IVR" items={s.call.ivr_data} />}
           {s.call && s.call.contact_id === c.id && !s.call.live && <p class="small muted">Última llamada: {s.call.label}.</p>}
           {Object.keys(c.data).length > 0 && (
             <dl class="lead-facts" style="margin-top:12px">

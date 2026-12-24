@@ -24,6 +24,7 @@ import type { Perm } from '../lib/cc-perms'
 import { AGENT_STALE_MS, CALL_LABEL, dayStartIn, Dialer, DialerError, LIVE_STATUSES, publicBase, type CallRow } from '../telephony/dialer'
 import { stateOf } from '../inbox/cc-runtime'
 import { identityOf, telephonyStatus } from '../telephony/provider'
+import { publicVars } from '../telephony/ivr-vars'
 import { WARMUP } from '../telephony/pacing'
 
 export interface TelCtx {
@@ -54,6 +55,11 @@ export const publicCall = (c: CallRow) => ({
   to: c.to_num,
   did: c.did,
   ivr_path: c.ivr_path,
+  /** Lo que marcó o se consultó en el IVR (sin los datos privados) */
+  ivr_data: publicVars(c),
+  voicemail: c.voicemail,
+  /** WhatsApp por llamada perdida: 'sent', el motivo por el que no salió o null */
+  missed_wa: c.missed_wa,
   // Históricas: entraron en dev por el número de prueba de Twilio, que ya no se acepta
   trial: c.provider === 'trial',
   queued_at: c.queued_at,
