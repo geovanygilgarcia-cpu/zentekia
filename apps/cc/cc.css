@@ -469,3 +469,17 @@
   .cc-im > .cc-im-canvas { max-height: 62vh; min-height: 280px; }
 }
 @media (max-width: 360px) { .cc-hours-t input::-webkit-calendar-picker-indicator { display: none; } } /* que quepa a. m. / p. m. */
+
+/* ---------- «¿Por qué no entra mi llamada?» ---------- */
+.cc-check-ask { margin: 0 0 12px; }
+.cc-check-h { margin: 16px 0 6px; overflow-wrap: anywhere; }
+.cc-checks { list-style: none; margin: 0; padding: 0; }
+.cc-checks li { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-top: 1px solid var(--line); }
+.cc-checks li:first-child { border-top: 0; }
+.cc-checks li > div { min-width: 0; overflow-wrap: anywhere; }
+.cc-checks b { color: var(--strong); font-weight: 600; }
+.cc-check-mark { flex: none; display: grid; place-items: center; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%; font: 700 12px/1 var(--font); }
+.is-ok .cc-check-mark { color: var(--ok-ink); background: var(--ok-soft); }
+.is-warn .cc-check-mark, .is-unknown .cc-check-mark { color: var(--warn-ink); background: var(--warn-soft); }
+.is-bad .cc-check-mark { color: var(--danger-ink); background: var(--danger-soft); }
+.cc-check-url { margin: 4px 0; }

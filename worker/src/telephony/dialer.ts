@@ -102,6 +102,7 @@ const TICK_MS = 1500
 export const AGENT_STALE_MS = 75_000
 /** Ventana de la estadística del ritmo */
 const WINDOW_MS = 60 * 60_000
+const NO_CALLER_ID = 'La campaña no tiene un número de salida disponible. Se elige en la campaña, en «Canales» → «Telefonía».'
 /** Una agenda que se marca sola se intenta durante este tiempo; después queda vencida para que la vea una persona */
 const AGENDA_DIAL_MS = 15 * 60_000
 
@@ -314,7 +315,7 @@ export class Dialer {
       id, this.tenantId, campaign.cc_id, campaign.id, ct.id, kind, this.tel.name, from || null, to, reservedUserId, sim, sim ? t + (Number.isFinite(ring) ? ring : 4000) : null, t,
     ).run()
     try {
-      if (this.tel.live && !from) throw new DialerError(400, 'caller_id', 'La campaña no tiene un número de salida disponible. Elígelo en Marcador y listas.')
+      if (this.tel.live && !from) throw new DialerError(400, 'caller_id', NO_CALLER_ID)
       const r = await this.tel.placeCall({ callId: id, to, from, amd: kind !== 'manual' && cfg.dialer.amd, ringSec: cfg.dialer.ring_sec, urls: hookUrls(this.env, this.origin, id) })
       await this.q("UPDATE cc_calls SET provider_sid = ?, status = 'ringing' WHERE tenant_id = ? AND id = ?", r.sid, this.tenantId, id).run()
     } catch (e) {
@@ -357,13 +358,16 @@ export class Dialer {
     if (await this.userBusy(userId)) throw new DialerError(409, 'busy', 'Ya tienes una llamada en curso.')
     const open = await this.q("SELECT k.person_id, c.name FROM cc_contacts k JOIN cc_campaigns c ON c.tenant_id = k.tenant_id AND c.id = k.campaign_id WHERE k.tenant_id = ? AND k.assigned_user_id = ? AND k.status = 'in_progress' AND NOT (k.campaign_id = ? AND k.person_id IS ?) LIMIT 1", this.tenantId, userId, campaign.id, person.id).first<{ name: string }>()
     if (open) throw new DialerError(409, 'open_contact', `Primero guarda el resultado del contacto que tienes abierto en «${open.name}».`)
+    // Antes de crear o tomar el contacto: sin número no hay llamada, y no debe quedarle abierto para tipificar
+    const from = o.from || (await this.pickOut(campaign, cfg)) || undefined
+    if (this.tel.live && !from) throw new DialerError(400, 'caller_id', NO_CALLER_ID)
     const ct = await new PeopleRepo(this.env.DB, this.tenantId, campaign.cc_id).contactFor(campaign.id, person, cfg.dedup, 'man')
     if (ct.status === 'in_progress' && ct.assigned_user_id !== userId) throw new DialerError(409, 'taken', 'Otra persona está atendiendo a este contacto.')
     await this.checkCallable(campaign, cfg, ct)
     if (!o.agenda && ct.attempts >= cfg.dialer.retries) throw new DialerError(400, 'exhausted', `Este contacto ya agotó sus ${cfg.dialer.retries} intentos en la campaña.`)
     const r = await this.q("UPDATE cc_contacts SET status = 'in_progress', assigned_user_id = ?, attempts = attempts + 1, last_at = ? WHERE tenant_id = ? AND id = ? AND (status <> 'in_progress' OR assigned_user_id = ?)", userId, Date.now(), this.tenantId, ct.id, userId).run()
     if (!r.meta.changes) throw new DialerError(409, 'taken', 'Otra persona está atendiendo a este contacto.')
-    return this.place(campaign, cfg, { ...ct, attempts: ct.attempts + 1 }, 'manual', userId, { from: o.from })
+    return this.place(campaign, cfg, { ...ct, attempts: ct.attempts + 1 }, 'manual', userId, { from })
   }
 
   /** Llama a una agenda. La aparta primero: dos asesores nunca le marcan a la vez */

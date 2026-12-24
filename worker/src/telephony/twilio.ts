@@ -32,6 +32,15 @@ export class TwilioError extends Error {
   }
 }
 
+/** Webhooks de voz de un número. Con trunk_sid o voice_application_sid, Twilio no usa voice_url */
+export interface NumberWebhooks {
+  voice_url?: string | null
+  voice_method?: string | null
+  status_callback?: string | null
+  voice_application_sid?: string | null
+  trunk_sid?: string | null
+}
+
 export const roomOf = (callId: string) => `cc-${callId}`
 
 export class TwilioProvider implements TelephonyProvider {
@@ -68,6 +77,17 @@ export class TwilioProvider implements TelephonyProvider {
       return (rows ?? []).some((x) => x.phone_number === number)
     }
     return (await has('IncomingPhoneNumbers')) ? 'twilio' : (await has('OutgoingCallerIds')) ? 'verified' : null
+  }
+
+  /** A dónde manda Twilio las llamadas de ese número (solo consulta). null = no está en la cuenta */
+  async inboundConfig(number: string): Promise<NumberWebhooks | null> {
+    const r = await fetch(`${this.base}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(number)}`, {
+      headers: { Authorization: `Basic ${btoa(`${this.env.TWILIO_ACCOUNT_SID}:${this.env.TWILIO_AUTH_TOKEN}`)}` },
+      signal: AbortSignal.timeout(6000),
+    })
+    const d = (await r.json().catch(() => ({}))) as { message?: string; incoming_phone_numbers?: Array<NumberWebhooks & { phone_number?: string }> }
+    if (!r.ok) throw new TwilioError(r.status, `Twilio ${r.status}: ${d.message ?? 'error'}`)
+    return d.incoming_phone_numbers?.find((x) => x.phone_number === number) ?? null
   }
 
   async placeCall(i: PlaceCallInput) {

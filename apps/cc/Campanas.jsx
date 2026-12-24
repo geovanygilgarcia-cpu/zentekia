@@ -10,6 +10,7 @@ import { Icon } from '../portal/sections/icons.jsx'
 import { FormBuilder } from './Constructor.jsx'
 import { AddContactDialog, DedupCard, ImportDialog } from './Importar.jsx'
 import { CampaignPhone, DIR_LABEL, phoneUse, RedialAgenda, RetryRules } from './Numeros.jsx'
+import { InboundCheck } from './Revision.jsx'
 import { Modal, slug } from './lib.jsx'
 
 const STATUS = { draft: 'Borrador', active: 'Activa', paused: 'Pausada', archived: 'Archivada' }
@@ -246,6 +247,7 @@ function Editor({ api, id, tab, readOnly, me }) {
   const [numbers, setNumbers] = useState(null)
   const [inIds, setInIds] = useState([])
   const [both, setBoth] = useState(false)
+  const [asking, setAsking] = useState(false)
   // Lo que había antes de cambiar la dirección, por si se arrepiente sin haber guardado
   const before = useRef({})
   const load = () =>
@@ -346,6 +348,8 @@ function Editor({ api, id, tab, readOnly, me }) {
         )}
       </div>
       <input class="cc-desc-input" value={cfg.description} maxLength={300} disabled={ro} placeholder={ro ? '' : 'Agrega una descripción'} aria-label="Descripción de la campaña" onInput={(e) => up({ description: e.target.value })} />
+      {use.on && <button type="button" class="b b-outline b-sm cc-check-ask" onClick={() => setAsking(true)}>¿Por qué no entra mi llamada?</button>}
+      {asking && <InboundCheck api={api} id={id} dirty={dirty} onClose={() => setAsking(false)} />}
       {dirty && <div class="alert alert-warn small" style="margin-bottom:12px">Tienes cambios sin guardar.</div>}
       <div class="tabs" role="tablist">
         {TABS.map((x) => <a key={x.id} role="tab" class={'cc-tab' + (t.id === x.id ? ' on' : '')} href={`#/campanas/${id}/${x.id}`}>{x.label}</a>)}

@@ -20,6 +20,7 @@
   Configuración
     GET|POST projects · PUT projects/:id  proyectos: agrupan campañas (Contact Center → Proyectos → Campañas)
     GET|POST campaigns · GET|PUT campaigns/:id · POST campaigns/:id/status   (project_id en POST y PUT)
+    GET campaigns/:id/inbound-check       «¿Por qué no entra mi llamada?»: ver telephony/inbound-check.ts
     Contactos (directorio, ficha, historial, propiedades y carga de listas): ver routes/cc-people.ts
     GET campaigns/:id/lists · DELETE campaigns/:id/lists/:lid · GET campaigns/:id/contacts
     POST campaigns/:id/whatsapp-send      envío de plantilla a los contactos pendientes (por tandas)
@@ -83,6 +84,7 @@ import { ccIvrRoutes } from './cc-ivr'
 import { ccRecordingRoutes } from './cc-recordings'
 import { ccPeopleRoutes } from './cc-people'
 import { Dialer, dayStartIn, retryRuleOf } from '../telephony/dialer'
+import { inboundCheck } from '../telephony/inbound-check'
 import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
 import { aiAllowed, closeByUser, InboxError, addNote, inboxEvent, userEvent } from '../inbox/core'
 import { checkFlow, flowSchema, sampleFlow, stepFlow, type FlowState } from '../inbox/flows'
@@ -491,6 +493,12 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (b.config && c.status === 'active') await applyCampaign(env, tenant, repo, b.config)
     await audit('cc.campaign_updated', { campaign_id: c.id, in_numbers: b.in_numbers })
     return json({ ok: true })
+  }
+  if ((p = match('campaigns/:id/inbound-check', sub)) && m === 'GET') {
+    guard(request, env, auth)
+    if (!perms.has('campaigns.manage') && !perms.has('flows.manage')) fail(403, 'forbidden', 'Tu rol no tiene permiso para revisar la telefonía de la campaña.')
+    const c = await campaignOr404(p.id!)
+    return json(await inboundCheck(new Dialer(env, tenant.id, url.origin), c, { pauses: ccSettings(cc).pauses, showUrls: isAdmin }))
   }
   if ((p = match('campaigns/:id/status', sub)) && m === 'POST') {
     need('campaigns.manage')

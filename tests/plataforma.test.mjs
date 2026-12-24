@@ -95,10 +95,11 @@ async function acceptInvite(br, base, link, password) {
 }
 
 async function widgetChat(key, origin, message, conversation_id) {
-  const s = await fetch(`${BASE}/v1/session`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: BASE }, body: JSON.stringify({ key, origin }) })
+  const ip = vIp() // cada visitante trae su IP: el límite por minuto es por persona
+  const s = await fetch(`${BASE}/v1/session`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: BASE, 'CF-Connecting-IP': ip }, body: JSON.stringify({ key, origin }) })
   const sj = await s.json()
   if (!s.ok) return { status: s.status, error: sj }
-  const r = await fetch(`${BASE}/v1/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: BASE, Authorization: `Bearer ${sj.token}` }, body: JSON.stringify({ message, conversation_id }) })
+  const r = await fetch(`${BASE}/v1/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: BASE, 'CF-Connecting-IP': ip, Authorization: `Bearer ${sj.token}` }, body: JSON.stringify({ message, conversation_id }) })
   const text = await r.text()
   const events = text.split('\n\n').filter((l) => l.startsWith('data:')).map((l) => JSON.parse(l.slice(5)))
   return { status: r.status, token: sj.token, events, text: events.filter((e) => e.type === 'delta').map((e) => e.text).join(''), conv: events.find((e) => e.type === 'meta')?.conversation_id }
@@ -303,9 +304,14 @@ test('BYOK: la API key se guarda cifrada, nunca se devuelve y se cobra solo el f
   assert.ok(!models.text.includes(SECRET_KEY) && !models.text.includes('SUPERSECRETA'), 'la llave nunca aparece en respuestas')
   assert.equal(models.json.keys[0].last4, 'abcd')
   assert.equal((await A.br.post(`${pa()}/v1/keys/${save.json.id}/test`)).status, 404, 'A no puede usar la llave de B')
-  const use = await B.br.put(`${pb()}/v1/agents/${B.agents[0].id}/model`, { model_id: 'openai-compatible' })
+  // La Guía Zentekia (el asistente con el que nace la cuenta) está bloqueada: se usa uno propio del cliente
+  assert.equal((await B.br.put(`${pb()}/v1/agents/${B.agents[0].id}/model`, { model_id: 'openai-compatible' })).json.error.code, 'guide_locked')
+  const made = await B.br.post(`${pb()}/v1/agents`, { name: 'Asistente con llave propia' })
+  assert.equal(made.status, 200, made.text)
+  const mine = (await B.br.get(`${pb()}/v1/overview`)).json.agents.find((a) => a.name === 'Asistente con llave propia')
+  const use = await B.br.put(`${pb()}/v1/agents/${mine.id}/model`, { model_id: 'openai-compatible' })
   assert.equal(use.status, 200, use.text)
-  const c = await widgetChat(B.key, `https://${B.slug}.example`, 'hola')
+  const c = await widgetChat(mine.widget_key, `https://${B.slug}.example`, 'hola')
   assert.equal(c.text, 'Hola desde el proveedor compatible.')
   const usage = await B.br.get(`${pb()}/v1/usage`)
   const row = usage.json.by_model.find((x) => x.model_id === 'openai-compatible')
@@ -316,13 +322,13 @@ test('BYOK: la API key se guarda cifrada, nunca se devuelve y se cobra solo el f
   // una llave mala: el visitante ve un mensaje genérico y el owner recibe alerta
   await B.br.put(`${pb()}/v1/keys/openai-compatible`, { api_key: 'sk-mala-0000000000', base_url: 'http://127.0.0.1:9911/v1', model_name: 'x' })
   const keys = await B.br.get(`${pb()}/v1/models`)
-  await B.br.put(`${pb()}/v1/agents/${B.agents[0].id}/model`, { model_id: 'openai-compatible' })
+  await B.br.put(`${pb()}/v1/agents/${mine.id}/model`, { model_id: 'openai-compatible' })
   mock.removeAllListeners('request')
   mock.on('request', (req, res) => {
     res.writeHead(401, { 'Content-Type': 'application/json' })
     res.end('{"error":{"message":"Incorrect API key provided: sk-mala"}}')
   })
-  const bad = await widgetChat(B.key, `https://${B.slug}.example`, 'hola')
+  const bad = await widgetChat(mine.widget_key, `https://${B.slug}.example`, 'hola')
   assert.ok(bad.events.some((e) => e.type === 'error'))
   assert.doesNotMatch(JSON.stringify(bad.events), /Incorrect API key|sk-mala/)
   const ov = await B.br.get(`${pb()}/v1/overview`)
@@ -390,7 +396,15 @@ test('cierre de periodo, estado de cuenta y auditoría', async () => {
   assert.equal((await A.br.get(`${pa()}/v1/statements/${period}`)).json?.statement?.tenant_id ?? A.id, A.id)
   await admin.post(`/admin/v1/statements/${stB.id}/paid`)
   const csv = await admin.get(`/admin/v1/usage.csv?period=${period}`)
-  assert.match(csv.text, /importe_usd/)
+  // Lo cobrado, el costo y la ganancia van en columnas separadas; el cliente B trae su consumo de llave propia
+  const [head, ...lines] = csv.text.replace(/^\uFEFF/, '').trim().split(/\r?\n/).map((l) => l.split(','))
+  for (const k of ['cobrado_usd', 'costo_real_usd', 'ganancia_usd']) assert.ok(head.includes(k), k)
+  const byok = lines.find((l) => l[head.indexOf('slug')] === B.slug && l[head.indexOf('tipo')] === 'byok')
+  assert.equal(byok[head.indexOf('cobrado_usd')], (220 / 1e6).toFixed(4))
+  // El estado de cuenta que descarga el cliente sí lleva el importe, y su total es el del cierre
+  const mineCsv = (await B.br.get(`${pb()}/v1/statements/${period}?format=csv`)).text
+  assert.match(mineCsv, /importe_usd/)
+  assert.ok(mineCsv.trim().split(/\r?\n/).at(-1).endsWith((stB.total_micro / 1e6).toFixed(2)), mineCsv)
   const audit = await admin.get('/admin/v1/audit?action=statement')
   assert.ok(audit.json.items.some((a) => a.action === 'statement.marked_paid'))
   const all = await admin.get('/admin/v1/audit')
@@ -3109,4 +3123,179 @@ test('recuperar contraseña: administradores por correo, asesores por su adminis
   const adm = await mailTo(ADMIN.email)
   assert.ok(adm.text.includes('/admin/#/recuperar/'))
   assert.equal((await new Browser().get(`/admin/v1/auth/reset?t=${tokenOf(adm)}`, ip())).json.email, ADMIN.email)
+})
+
+/* ================= Con Twilio «conectado» (sin servidor): lo que el modo simulado no puede probar ================= */
+/** D1 en memoria para correr los módulos del Worker con otras variables de entorno */
+async function memoryDb() {
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(':memory:')
+  const stmt = (text, v = []) => ({
+    bind: (...x) => stmt(text, x.map((y) => (y === undefined ? null : typeof y === 'boolean' ? Number(y) : y))),
+    first: async (col) => { const r = db.prepare(text).get(...v); return r ? (col ? r[col] : { ...r }) : null },
+    all: async () => ({ results: db.prepare(text).all(...v).map((r) => ({ ...r })) }),
+    run: async () => ({ meta: { changes: Number(db.prepare(text).run(...v).changes) } }),
+    exec: () => (/^\s*(select|pragma)/i.test(text) ? { results: db.prepare(text).all(...v) } : { meta: { changes: Number(db.prepare(text).run(...v).changes) } }),
+  })
+  return { prepare: (text) => stmt(text), batch: async (list) => list.map((x) => x.exec()), raw: db }
+}
+const TW_ENV = { TWILIO_ACCOUNT_SID: 'AC_vivo', TWILIO_AUTH_TOKEN: 'tw_vivo', TWILIO_API_KEY_SID: 'SK1', TWILIO_API_KEY_SECRET: 's', TWILIO_TWIML_APP_SID: 'AP1' }
+/** Inserta con valores por defecto en las columnas obligatorias que no se indiquen */
+function put(db, table, row) {
+  const full = { ...row }
+  for (const c of db.raw.prepare(`PRAGMA table_info(${table})`).all()) if (c.notnull && c.dflt_value === null && !(c.name in full)) full[c.name] = /INT/i.test(c.type) ? 0 : ''
+  const k = Object.keys(full)
+  db.raw.prepare(`INSERT INTO ${table} (${k.join(',')}) VALUES (${k.map(() => '?').join(',')})`).run(...Object.values(full))
+}
+let liveN = 0
+/** Copia nueva cada vez: ensureSchema recuerda que ya corrió, y cada prueba trae su base */
+const liveModules = () => unit(`export const n = ${++liveN}; ` + "export { ensureSchema } from './worker/src/db/schema.ts'; export { Dialer } from './worker/src/telephony/dialer.ts'; export { AgendaRepo } from './worker/src/db/agenda-repo.ts'; export { campaignConfigSchema } from './worker/src/lib/cc-campaign.ts'; export { sampleIvr } from './worker/src/telephony/ivr.ts'; export { inboundCheck, scheduleGaps, scheduleText } from './worker/src/telephony/inbound-check.ts'")
+
+test('agenda con telefonía real: sin número de salida no sale, sigue pendiente y el contacto no queda abierto', async (t) => {
+  const calls = []
+  const srv = createServer((q, r) => {
+    calls.push(q.url)
+    r.writeHead(201, { 'Content-Type': 'application/json' }).end('{"sid":"CA1"}')
+  })
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok))
+  t.after(() => srv.close())
+  const m = await liveModules()
+  const db = await memoryDb()
+  await m.ensureSchema(db)
+  const env = { ...TW_ENV, DB: db, TWILIO_API_BASE: `http://127.0.0.1:${srv.address().port}` }
+  const cfg = m.campaignConfigSchema.parse({ voice: true, agenda: { action: 'dial' }, dialer: { legal_hours: { enabled: false } } })
+  const now = Date.now()
+  put(db, 'cc_campaigns', { id: 'c1', tenant_id: 't1', cc_id: 'cc1', name: 'Cobranza', status: 'active', config_json: JSON.stringify(cfg) })
+  put(db, 'cc_people', { id: 'p1', tenant_id: 't1', cc_id: 'cc1', phone: '+525511112222', name: 'Ana' })
+  put(db, 'cc_contacts', { id: 'k1', tenant_id: 't1', campaign_id: 'c1', list_id: 'l1', person_id: 'p1', phone: '+525511112222', status: 'scheduled', attempts: 1, created_at: now })
+  put(db, 'agent_presence', { tenant_id: 't1', user_id: 'u1', status: 'online' })
+  const id = await new m.AgendaRepo(db, 't1', 'cc1').create({ campaign_id: 'c1', person_id: 'p1', user_id: 'u1', due_at: now - 1000, tz: 'America/Mexico_City', note: null, created_by: 'u1' })
+  const agenda = () => new m.AgendaRepo(db, 't1', 'cc1').get(id)
+  const contact = () => db.raw.prepare('SELECT status, assigned_user_id, attempts FROM cc_contacts WHERE id = ?').get('k1')
+  const d = new m.Dialer(env, 't1', 'https://dev.example')
+
+  // A mano y sola: nada cambia
+  await assert.rejects(async () => d.callAgenda(await agenda(), 'u1'), (e) => e.code === 'caller_id' && /Canales/.test(e.message))
+  await d.runAgenda('cc1')
+  assert.equal((await agenda()).status, 'pending')
+  assert.deepEqual({ ...contact() }, { status: 'scheduled', assigned_user_id: null, attempts: 1 })
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM cc_calls').get().n, 0, 'no queda una llamada fallida')
+  assert.equal(calls.length, 0)
+
+  // Con número sí sale, y entonces sí le queda al asesor para tipificar
+  const d2 = new m.Dialer({ ...env, TWILIO_CALLER_ID: '+525500000001' }, 't1', 'https://dev.example')
+  await d2.callAgenda(await agenda(), 'u1')
+  assert.equal((await agenda()).status, 'done')
+  assert.deepEqual({ ...contact() }, { status: 'in_progress', assigned_user_id: 'u1', attempts: 2 })
+  assert.match(calls[0], /Calls\.json$/)
+})
+
+test('¿por qué no entra mi llamada? con Twilio: URL del número, IVR en pausa, horarios cruzados y asesores', async (t) => {
+  const m = await liveModules()
+  const T = '11111111-1111-4111-8111-111111111111'
+  const CC = '22222222-2222-4222-8222-222222222222'
+  const HOOK = 'https://dev.example/v1/tel/twilio'
+  const mine = { voice_url: `${HOOK}/inbound/${T}/${CC}`, voice_method: 'POST', status_callback: `${HOOK}/inbound-status` }
+  let reply = mine
+  const srv = createServer((q, r) => {
+    const number = new URL(q.url, 'http://x').searchParams.get('PhoneNumber')
+    if (reply === 'error') return r.writeHead(500).end('{}')
+    assert.equal(q.method, 'GET', 'nunca cambia nada en Twilio')
+    r.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ incoming_phone_numbers: reply ? [{ phone_number: number, ...reply }] : [] }))
+  })
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok))
+  t.after(() => srv.close())
+  const db = await memoryDb()
+  await m.ensureSchema(db)
+  const env = { ...TW_ENV, DB: db, TWILIO_API_BASE: `http://127.0.0.1:${srv.address().port}` }
+  put(db, 'cc_campaigns', { id: 'c1', tenant_id: T, cc_id: CC, name: 'Ventas', status: 'active', config_json: JSON.stringify(m.campaignConfigSchema.parse({ voice: true })) })
+  put(db, 'users', { id: 'u1', tenant_id: T, email: 'ana@x', name: 'Ana', role: 'agent' })
+  const set = (sqlText, ...v) => db.raw.prepare(sqlText).run(...v)
+  const check = async (o = {}) => m.inboundCheck(new m.Dialer(env, T, 'https://dev.example'), { ...db.raw.prepare("SELECT * FROM cc_campaigns WHERE id = 'c1'").get() }, { pauses: [], showUrls: true, ...o })
+  const by = (list, key) => list.find((x) => x.key === key)
+
+  let r = await check()
+  assert.equal(r.state, 'bad')
+  assert.deepEqual([by(r.checks, 'route').state, by(r.checks, 'agents').state, by(r.checks, 'telephony').state], ['bad', 'bad', 'ok'])
+
+  // Número directo y asesor libre: entra
+  put(db, 'cc_numbers', { id: 'n1', tenant_id: T, cc_id: CC, number: '+525570000001', can_in: 1, can_out: 1, source: 'twilio', dest_type: 'campaign', dest_id: 'c1' })
+  put(db, 'agent_presence', { tenant_id: T, user_id: 'u1', status: 'online' })
+  put(db, 'cc_dialer_agents', { tenant_id: T, campaign_id: 'c1', user_id: 'u1', joined_at: 1, seen_at: Date.now(), idle_since: 0 })
+  r = await check()
+  assert.equal(r.state, 'ok', JSON.stringify(r))
+  assert.equal(r.last, null)
+
+  // Conectado, pero en descanso
+  set("UPDATE agent_presence SET status = 'away', aux = 'break'")
+  assert.match(by((await check()).checks, 'agents').detail, /Ana: su estado es «Descanso»/)
+  set("UPDATE agent_presence SET status = 'online', aux = NULL")
+
+  // Lo que diga Twilio del número
+  const tw = async (x, o) => { reply = x; return by((await check(o)).routes[0].checks, 'twilio') }
+  let k = await tw({ ...mine, voice_url: `${HOOK}/inbound/${T}/33333333-3333-4333-8333-333333333333` })
+  assert.deepEqual([k.state, k.copy], ['bad', mine.voice_url])
+  assert.match(k.title, /otro Contact Center/)
+  assert.equal((await tw(reply, { showUrls: false })).copy, undefined, 'la dirección es solo para administradores')
+  assert.match((await tw({ ...mine, voice_url: 'https://demo.twilio.com/welcome/voice/' })).detail, /demo\.twilio\.com/)
+  assert.equal((await tw({ ...mine, voice_url: '' })).state, 'bad')
+  assert.equal((await tw({ ...mine, voice_method: 'GET' })).state, 'bad')
+  assert.equal((await tw({ ...mine, voice_application_sid: 'AP9' })).state, 'bad')
+  assert.equal((await tw({ ...mine, trunk_sid: 'TK9' })).state, 'bad')
+  assert.equal((await tw(null)).state, 'bad', 'no está en la cuenta')
+  assert.equal((await tw('error')).state, 'unknown', 'si Twilio no contesta, no se da por bueno')
+  assert.equal((await check()).state, 'unknown')
+  reply = { ...mine, status_callback: '' }
+  assert.equal((await check()).state, 'warn')
+  reply = mine
+
+  // Con IVR: el número directo se lo salta; en pausa no contesta, pero la campaña sigue entrando por el número
+  const ivr = m.sampleIvr('Prueba', [{ id: 'c1', name: 'Ventas' }])
+  put(db, 'cc_ivrs', { id: 'i1', tenant_id: T, cc_id: CC, name: 'Línea', status: 'paused', config_json: JSON.stringify({ ...ivr, numbers: ['+525570000002'] }) })
+  put(db, 'cc_numbers', { id: 'n2', tenant_id: T, cc_id: CC, number: '+525570000002', can_in: 1, can_out: 0, source: 'external', dest_type: 'ivr', dest_id: 'i1' })
+  r = await check()
+  assert.equal(r.state, 'warn')
+  assert.equal(by(r.routes[0].checks, 'direct').state, 'warn')
+  assert.equal(by(r.routes[1].checks, 'ivr').state, 'bad')
+  assert.equal(by(r.routes[1].checks, 'twilio').state, 'unknown', 'otro proveedor: no se puede ver')
+  set("UPDATE cc_numbers SET dest_type = NULL, dest_id = NULL WHERE id = 'n1'")
+  assert.equal((await check()).state, 'bad', 'su único camino está en pausa')
+
+  // IVR siempre abierto y campaña con horario
+  set("UPDATE cc_ivrs SET status = 'active'")
+  const days = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ d, from: '00:00', to: '23:59' }))
+  const sched = (x, off_hours = 'message') => set("UPDATE cc_campaigns SET config_json = ? WHERE id = 'c1'", JSON.stringify(m.campaignConfigSchema.parse({ voice: true, schedule: { days: x, off_hours } })))
+  sched(days.map((x) => (x.d === 1 ? { ...x, to: '19:00' } : x)))
+  assert.match(by((await check()).routes[0].checks, 'ivr_schedule').detail, /los lunes de 19:00 a 24:00/)
+  const today = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Mexico_City' })).getDay()
+  const shut = days.filter((x) => x.d !== today)
+  sched(shut)
+  assert.equal(by((await check()).checks, 'schedule').state, 'bad')
+  sched(shut, 'queue')
+  assert.equal(by((await check()).checks, 'schedule').state, 'warn', 'fuera de horario, pero pasa a la cola')
+
+  // Horarios (sin depender de la hora en que corre la prueba): jueves 24 dic 2026, 21:30 en CDMX
+  const at = Date.UTC(2026, 11, 25, 3, 30)
+  const office = [1, 2, 3, 4, 5].map((d) => ({ d, from: '09:00', to: '19:00' }))
+  assert.equal(m.scheduleText({ tz: 'America/Mexico_City', days: office }, at), 'Son las 21:30 y hoy atiende de 09:00 a 19:00. Abre mañana a las 09:00.')
+  assert.deepEqual(m.scheduleGaps([{ d: 1, from: '08:00', to: '20:00' }], [{ d: 1, from: '09:00', to: '14:00' }, { d: 1, from: '15:00', to: '20:00' }]), [{ d: 1, from: '08:00', to: '09:00' }, { d: 1, from: '14:00', to: '15:00' }])
+  assert.deepEqual(m.scheduleGaps(office, []), [], 'campaña 24 horas')
+})
+
+test('¿por qué no entra mi llamada? por la API: permisos y telefonía simulada', async () => {
+  const { own, ag1, tenantId, ccId } = await ccTeam('rev', [['ag1', 'agent']])
+  const { id } = await ccCampaign(own, 'Soporte')
+  assert.equal((await ag1.cc('GET', `campaigns/${id}/inbound-check`)).status, 403)
+  const get = async () => (await own.cc('GET', `campaigns/${id}/inbound-check`)).json
+  const st = (r) => Object.fromEntries(r.checks.map((c) => [c.key, c.state]))
+  assert.deepEqual(st(await get()), { campaign: 'ok', telephony: 'bad', schedule: 'ok', agents: 'bad', route: 'bad' })
+  const n = await admin.post(`/admin/v1/tenants/${tenantId}/contact-centers/${ccId}/numbers`, { number: `+525575${String(run).replace(/\D/g, '').slice(-6).padStart(6, '0')}`, can_in: true, can_out: false })
+  assert.equal(n.status, 200, n.text)
+  assert.equal((await own.cc('PUT', `numbers/${n.json.id}/route`, { type: 'campaign', id })).status, 200)
+  await ag1.cc('PUT', 'state', { state: 'available' })
+  await ag1.cc('POST', 'dialer/join', { campaign_id: id })
+  const r = await get()
+  assert.deepEqual(st(r), { campaign: 'ok', telephony: 'bad', schedule: 'ok', agents: 'ok' })
+  assert.deepEqual(r.routes.map((x) => [x.type, x.state]), [['number', 'ok']])
+  assert.equal(r.state, 'bad', 'la telefonía simulada no recibe llamadas reales')
 })
