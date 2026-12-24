@@ -7,8 +7,9 @@ import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
+import { FormBuilder } from './Constructor.jsx'
 import { AddContactDialog, DedupCard, ImportDialog } from './Importar.jsx'
-import { Modal } from './lib.jsx'
+import { Modal, slug } from './lib.jsx'
 
 const STATUS = { draft: 'Borrador', active: 'Activa', paused: 'Pausada', archived: 'Archivada' }
 const DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
@@ -18,9 +19,7 @@ const MODE_INFO = {
   copilot: { t: 'Copiloto', d: 'Atiende una persona; la IA sugiere respuestas, resume y propone tipificación.' },
   ai_only: { t: 'Solo IA', d: 'Sin humanos: fuera de horario, recordatorios, encuestas. Si la IA falla, pasa a la cola.' },
 }
-const FIELD_TYPES = { text: 'Texto', number: 'Número', date: 'Fecha', list: 'Lista', textarea: 'Texto largo', phone: 'Teléfono', email: 'Correo' }
 const OUTCOME = { effective: 'Contacto efectivo', no_contact: 'No contacto', callback: 'Volver a llamar', other: 'Otro' }
-const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'opcion'
 
 export default function Campanas({ api, me, campaignId, tab, readOnly }) {
   if (campaignId) return <Editor api={api} id={campaignId} tab={tab} readOnly={readOnly} me={me} />
@@ -246,7 +245,7 @@ function Editor({ api, id, tab, readOnly, me }) {
       {t.id === 'general' && <TabChannels cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'equipo' && <TabTeam cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'tipificacion' && <TabDispositions cfg={cfg} up={up} ro={ro} />}
-      {t.id === 'formulario' && <TabForm cfg={cfg} up={up} ro={ro} />}
+      {t.id === 'formulario' && <FormBuilder api={api} form={cfg.form} set={(form) => up({ form })} ro={ro} />}
       {t.id === 'metas' && <TabGoals cfg={cfg} up={up} ro={ro} />}
       {t.id === 'modos' && <TabModes cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} />}
@@ -373,29 +372,6 @@ function TabDispositions({ cfg, up, ro }) {
         </div>
       ))}
       {!ro && <button type="button" class="b b-outline b-sm" onClick={() => up({ dispositions: [...list, { code: `resultado_${list.length + 1}`, label: '', outcome: 'other', children: [], _new: true }] })}>Agregar resultado</button>}
-    </div>
-  )
-}
-
-function TabForm({ cfg, up, ro }) {
-  const list = cfg.form
-  const set = (i, patch) => up({ form: list.map((f, k) => (k === i ? { ...f, ...patch } : f)) })
-  return (
-    <div class="card" style="max-width:900px">
-      <div class="card-title">Formulario del agente</div>
-      <p class="small muted" style="margin-top:0">Lo llena el agente al tipificar. Los campos obligatorios se validan en el servidor.</p>
-      {list.length === 0 && <p class="small muted">Sin campos.</p>}
-      {list.map((f, i) => (
-        <div key={i} class="cc-field-row">
-          <input value={f.label} maxLength={80} disabled={ro} placeholder="Etiqueta" aria-label="Etiqueta" onInput={(e) => set(i, { label: e.target.value, key: f._new ? slug(e.target.value) : f.key })} />
-          <select value={f.type} disabled={ro} onChange={(e) => set(i, { type: e.target.value })} aria-label="Tipo">{Object.entries(FIELD_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-          <label class="check small"><input type="checkbox" checked={f.required} disabled={ro} onChange={(e) => set(i, { required: e.target.checked })} /> Obligatorio</label>
-          <span class="mono small muted">{f.key}</span>
-          {!ro && <button type="button" class="icon-x" aria-label="Quitar campo" onClick={() => up({ form: list.filter((_, k) => k !== i) })}>✕</button>}
-          {f.type === 'list' && <input class="cc-field-opts" value={f.options.join(', ')} disabled={ro} placeholder="Opciones separadas por coma" onInput={(e) => set(i, { options: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} />}
-        </div>
-      ))}
-      {!ro && <button type="button" class="b b-outline b-sm" onClick={() => up({ form: [...list, { key: `campo_${list.length + 1}`, label: '', type: 'text', required: false, options: [], _new: true }] })}>Agregar campo</button>}
     </div>
   )
 }

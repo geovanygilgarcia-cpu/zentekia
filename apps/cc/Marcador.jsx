@@ -16,7 +16,10 @@ import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
-import { DispositionPicker, FormFields } from './Workspace.jsx'
+import { DispositionPicker } from './Workspace.jsx'
+import { FormFields } from './FormFields.jsx'
+import { DraftNote, useDraft } from './draft.jsx'
+import { formValues } from '../../worker/src/lib/form-rules.ts'
 import { can, phoneText } from './lib.jsx'
 import { PersonPanel } from './Contactos.jsx'
 import { SoftphoneBar } from './Softphone.jsx'
@@ -77,7 +80,7 @@ function Session({ api, me, camp, mode, dialer, readOnly }) {
       ) : (
         <>
           {s.inbound && <InboundJoin api={api} me={me} s={s} join={join} busy={busy} readOnly={readOnly} reload={load} />}
-          <Manual api={api} s={s} draft={draft} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
+          <Manual api={api} me={me} s={s} draft={draft} camp={camp} mode={mode} readOnly={readOnly} reload={load} />
         </>
       )}
     </>
@@ -206,12 +209,12 @@ function AutoAgent({ api, me, s, join, running, manager, busy, readOnly, reload,
         )}
         {!inOnly && s.joined && !s.running && <div class="alert alert-warn small" style="margin-top:10px">El marcador está en pausa: {s.inbound ? 'solo llegarán entrantes' : 'no llegarán llamadas'} hasta que lo arranquen.</div>}
       </div>
-      {c && <ContactWork api={api} s={s} draft={draft} reload={reload} readOnly={readOnly} />}
+      {c && <ContactWork api={api} me={me} s={s} draft={draft} reload={reload} readOnly={readOnly} />}
     </>
   )
 }
 
-function Manual({ api, s, draft, camp, mode, readOnly, reload }) {
+function Manual({ api, me, s, draft, camp, mode, readOnly, reload }) {
   const [busy, run] = useAction()
   const [autoNext, setAutoNext] = useState(true)
   const next = async () => {
@@ -237,40 +240,53 @@ function Manual({ api, s, draft, camp, mode, readOnly, reload }) {
           <button class="b b-primary" disabled={busy || readOnly} onClick={next}>Siguiente contacto</button>
         </div>
       ) : (
-        <ContactWork api={api} s={s} draft={draft} reload={reload} readOnly={readOnly} onCall={call} callBusy={busy} after={(r) => autoNext && mode !== 'preview' && setTimeout(next, (r.wrap_sec || 0) * 1000 + 300)} />
+        <ContactWork api={api} me={me} s={s} draft={draft} reload={reload} readOnly={readOnly} onCall={call} callBusy={busy} after={(r) => autoNext && mode !== 'preview' && setTimeout(next, (r.wrap_sec || 0) * 1000 + 300)} />
       )}
     </>
   )
 }
 
 /** Contacto en curso: datos, botón de llamar (manual), formulario y tipificación */
-function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after }) {
+function ContactWork(p) {
+  return <Work key={p.s.contact.id} {...p} />
+}
+function Work({ api, me, s, draft, reload, readOnly, onCall, callBusy, after }) {
   const c = s.contact
-  // Lo que lleva escrito se conserva al ir a otra sección y volver
-  const blank = { id: c.id, form: {}, code: '', note: '', cb: '' }
-  const [f, setF] = useState(() => (draft.current?.id === c.id ? draft.current : blank))
+  // Lo que lleva escrito se conserva al ir a otra sección y volver (draft) y al cerrar la pestaña (saver)
+  const [f, setF] = useState(() => (draft.current?.id === c.id ? draft.current : { id: c.id, form: {}, code: '', note: '', cb: '' }))
   const { form, code, note, cb } = f
-  const set = (patch) => setF((x) => (draft.current = { ...x, ...patch }))
-  const setForm = (v) => setF((x) => (draft.current = { ...x, form: typeof v === 'function' ? v(x.form) : v }))
   const [busy, run] = useAction()
+  const saver = useDraft(api, me.user_id, `contact:${c.id}`, !readOnly)
+  const set = (patch) =>
+    setF((x) => {
+      const n = (draft.current = { ...x, ...patch })
+      // Antes de saber qué había guardado no se manda: pisaría el borrador anterior
+      if (n.known) saver.put(n)
+      return n
+    })
   useEffect(() => {
-    if (f.id !== c.id) setF(blank)
     // Ya se había llenado (volvió de otra sección): no se pisa lo que el asesor cambió o borró
-    if (draft.current?.id === c.id && draft.current.known) return
+    if (f.known) return
     let on = true
     api
       .get(`cc/dialer/contacts/${c.id}/form`)
-      // Lo que alcanzó a escribir mientras cargaba manda sobre lo guardado
-      .then((known) => on && setF((x) => (draft.current = { ...(x.id === c.id ? x : blank), known, form: { ...known.form, ...(x.id === c.id ? x.form : {}) } })))
-      .catch(() => null)
+      // Sin red: al menos lo que quedó en este equipo
+      .catch(() => ({ form: {} }))
+      .then((known) => {
+        if (!on) return
+        const d = saver.newest(known.draft)
+        // Lo que alcanzó a escribir mientras cargaba manda sobre lo guardado
+        setF((x) => (draft.current = { id: c.id, known, restored: d?.at, form: { ...known.form, ...d?.form, ...x.form }, code: x.code || d?.code || '', note: x.note || d?.note || '', cb: x.cb || d?.cb || '' }))
+      })
     return () => (on = false)
-  }, [c.id])
+  }, [])
   const outcome = code ? s.campaign.dispositions.find((d) => d.code === code.split('/')[0])?.outcome : null
   const save = async (e) => {
     e.preventDefault()
-    const r = await run(() => api.post(`cc/dialer/contacts/${c.id}/result`, { code, form, note: note || undefined, callback_at: outcome === 'callback' && cb ? new Date(cb).getTime() : undefined }), 'Resultado guardado')
+    const r = await run(() => api.post(`cc/dialer/contacts/${c.id}/result`, { code, form: formValues(s.campaign.form, form), note: note || undefined, callback_at: outcome === 'callback' && cb ? new Date(cb).getTime() : undefined }), 'Resultado guardado')
     if (r) {
       draft.current = null
+      saver.drop()
       reload()
       after?.(r)
     }
@@ -312,7 +328,8 @@ function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after 
         <form class="card" onSubmit={save}>
           <div class="card-title">Formulario y tipificación</div>
           {f.known?.saved_at && <p class="small muted" style="margin:0 0 10px">Datos guardados el {date(f.known.saved_at)} · corrígelos si cambiaron</p>}
-          <FormFields fields={s.campaign.form} values={form} set={setForm} disabled={readOnly} />
+          <DraftNote draft={saver} restored={f.restored} />
+          <FormFields fields={s.campaign.form} values={form} set={(v) => set({ form: v })} disabled={readOnly} />
           <DispositionPicker tree={s.campaign.dispositions} value={code} onChange={(v) => set({ code: v })} disabled={readOnly} />
           {outcome === 'callback' && <Field label="Volver a llamar el"><input type="datetime-local" value={cb} onInput={(e) => set({ cb: e.target.value })} /></Field>}
           <Field label="Nota"><input value={note} maxLength={2000} onInput={(e) => set({ note: e.target.value })} /></Field>

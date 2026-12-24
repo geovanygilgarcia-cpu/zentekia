@@ -18,6 +18,8 @@ import { parseJson, type AgentConfig, type AgentRow, type ContactCenterRow, type
 import { CcOpsRepo, type CampaignRow } from '../db/cc-ops-repo'
 import { ContactCenterRepo } from '../db/cc-repo'
 import { productsOf } from './products'
+import { checkRules, formValues, visibleFields } from './form-rules'
+import { propValue, type PersonRow, type PropDef } from '../db/people-repo'
 
 export const MODES = ['human', 'ai_first', 'copilot', 'ai_only'] as const
 export type Mode = (typeof MODES)[number]
@@ -39,7 +41,20 @@ const formField = z.object({
   label: z.string().trim().min(1).max(80),
   type: z.enum(['text', 'number', 'date', 'list', 'textarea', 'phone', 'email']),
   required: z.boolean().default(false),
-  options: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
+  options: z.array(z.string().trim().min(1).max(80)).max(200).default([]),
+  /** Dato del contacto con el que se llena: phone, name, email o una propiedad personalizada */
+  prop: z.string().max(40).nullable().default(null),
+  /** Al guardar, lo que escriba el asesor actualiza ese dato del contacto (el teléfono nunca cambia) */
+  sync: z.boolean().default(true),
+  /** Campos dependientes: lib/form-rules.ts */
+  show_if: z
+    .object({ field: z.string().max(40), op: z.enum(['is', 'not', 'filled']).default('is'), values: z.array(z.string().trim().min(1).max(80)).max(50).default([]) })
+    .nullable()
+    .default(null),
+  options_by: z
+    .object({ field: z.string().max(40), map: z.record(z.string().max(80), z.array(z.string().trim().min(1).max(80)).max(200)) })
+    .nullable()
+    .default(null),
 })
 
 export const campaignConfigSchema = z.object({
@@ -167,7 +182,7 @@ export function defaultCampaignConfig(): CampaignConfig {
 }
 
 /** Errores de una configuración que no tienen que ver con la forma (canales de otro Contact Center, IA no contratada…) */
-export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactCenterRow, cfg: CampaignConfig, selfId: string | null, agents: AgentRow[]): Promise<string | null> {
+export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactCenterRow, cfg: CampaignConfig, selfId: string | null, agents: AgentRow[], props: PropDef[]): Promise<string | null> {
   const mine = agents.filter((a) => a.cc_id === cc.id)
   for (const id of cfg.channel_ids) if (!mine.some((a) => a.id === id)) return 'Uno de los canales no pertenece a este Contact Center.'
   if (!aiCapable(tenant, cc)) {
@@ -185,7 +200,10 @@ export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactC
     if (keys.has(f.key)) return `El campo «${f.key}» está repetido en el formulario.`
     keys.add(f.key)
     if (f.type === 'list' && !f.options.length) return `El campo «${f.label}» es una lista: agrega sus opciones.`
+    if (f.prop && !STD_PROPS.includes(f.prop) && !props.some((p) => p.key === f.prop)) return `El campo «${f.label}» está ligado a una propiedad del contacto que ya no existe.`
   }
+  const rules = checkRules(cfg.form)
+  if (rules) return rules
   for (const d of cfg.schedule.days) if (d.from >= d.to) return 'En el horario, la hora de inicio debe ser antes de la de fin.'
   for (const [k, v] of Object.entries(cfg.dialer.auto_codes)) if (v && !findDisposition(cfg, v)) return `La tipificación automática «${k}» (${v}) no está en el árbol de tipificaciones.`
   for (const w of [cfg.dialer.legal_hours.weekdays, cfg.dialer.legal_hours.weekend]) if (w.from >= w.to) return 'En el horario permitido para llamar, la hora de inicio debe ser antes de la de fin.'
@@ -285,9 +303,9 @@ export function findDisposition(cfg: CampaignConfig, code: string): { code: stri
   return c ? { code: `${p.code}/${c.code}`, label: `${p.label} · ${c.label}`, outcome: p.outcome } : null
 }
 
-/** Valida los valores del formulario de la campaña. Devuelve el mensaje de error o null. */
+/** Valida los valores del formulario de la campaña (solo los campos que se ven). Devuelve el mensaje de error o null. */
 export function validateForm(cfg: CampaignConfig, values: Record<string, unknown>): string | null {
-  for (const f of cfg.form) {
+  for (const f of visibleFields(cfg.form, values)) {
     const v = values[f.key]
     const empty = v == null || String(v).trim() === ''
     if (f.required && empty) return `Falta «${f.label}».`
@@ -303,17 +321,12 @@ export function validateForm(cfg: CampaignConfig, values: Record<string, unknown
   return null
 }
 
-/** Solo los campos del formulario (no se guarda nada que no esté definido) */
-export function cleanForm(cfg: CampaignConfig, values: Record<string, unknown>): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const f of cfg.form) {
-    const v = values[f.key]
-    if (v != null && String(v).trim() !== '') out[f.key] = String(v).trim().slice(0, 2000)
-  }
-  return out
-}
+/** Solo los campos del formulario que se ven (no se guarda nada que no esté definido) */
+export const cleanForm = (cfg: Pick<CampaignConfig, 'form'>, values: Record<string, unknown>): Record<string, string> => formValues(cfg.form, values)
 
 /* ---------- datos del contacto dentro del formulario ---------- */
+/** Datos que todo contacto tiene, además de sus propiedades personalizadas */
+const STD_PROPS = ['phone', 'name', 'email']
 const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
 const PHONE_LABEL = /^((numero|no|num)( de)? )?(telefono|tel|celular|cel|movil|phone)( (celular|movil|principal|de contacto|del cliente))?$/
 const NAME_LABEL = /^(nombre|nombre completo|nombre y apellidos?|nombre del (cliente|contacto)|cliente|name)$/
@@ -322,27 +335,74 @@ const EMAIL_LABEL = /^(e ?mail|mail|correo( electronico)?)$/
 const SECONDARY = /\b([2-9]|dos|tres|segundo|secundari[oa]|altern[oa]|alternativ[oa]|adicional|referencia|otro|aval|trabajo|oficina)\b/
 
 /**
- * Qué campos del formulario son el teléfono, el nombre y el correo del contacto. Los formularios son libres: manda la
- * etiqueta («Teléfono», aunque su tipo sea texto) y, si ninguna coincide, el primer campo de ese tipo.
+ * Qué campos del formulario son el teléfono, el nombre y el correo del contacto. Manda el vínculo que se puso en el
+ * constructor; en los formularios que no lo tienen, la etiqueta («Teléfono», aunque su tipo sea texto) y, si ninguna
+ * coincide, el primer campo de ese tipo.
  */
 export function contactFields(cfg: Pick<CampaignConfig, 'form'>): { phone: string | null; name: string | null; email: string | null } {
+  const free = cfg.form.filter((f) => !f.prop)
+  const linked = (prop: string) => cfg.form.find((f) => f.prop === prop)?.key
   const find = (label: RegExp, types: string[], type?: string) =>
-    (cfg.form.find((f) => types.includes(f.type) && label.test(plain(f.label))) ?? cfg.form.find((f) => f.type === type && !SECONDARY.test(plain(f.label))))?.key ?? null
+    (free.find((f) => types.includes(f.type) && label.test(plain(f.label))) ?? free.find((f) => f.type === type && !SECONDARY.test(plain(f.label))))?.key ?? null
   return {
-    phone: find(PHONE_LABEL, ['phone', 'text', 'number'], 'phone'),
-    name: find(NAME_LABEL, ['text']),
-    email: find(EMAIL_LABEL, ['email', 'text'], 'email'),
+    phone: linked('phone') ?? find(PHONE_LABEL, ['phone', 'text', 'number'], 'phone'),
+    name: linked('name') ?? find(NAME_LABEL, ['text']),
+    email: linked('email') ?? find(EMAIL_LABEL, ['email', 'text'], 'email'),
   }
 }
 
-/** Formulario con el que se abre un contacto: lo último que se guardó de ese teléfono, sus datos y el número actual */
-export function prefillForm(cfg: CampaignConfig, contact: { phone: string | null; name: string | null; email: string | null }, saved: Record<string, unknown>): Record<string, string> {
-  const out = cleanForm(cfg, saved)
-  // La lista pudo cambiar desde entonces: una opción que ya no existe no se puede mostrar ni guardar
-  for (const f of cfg.form) if (f.type === 'list' && out[f.key] && !f.options.includes(out[f.key]!)) delete out[f.key]
+export interface FormContact {
+  phone: string | null
+  name: string | null
+  email: string | null
+  /** Propiedades personalizadas de su ficha */
+  props?: Record<string, string>
+}
+
+/**
+ * Formulario con el que se abre un contacto: lo último que se guardó de él en la campaña, lo que dice su ficha en los
+ * campos ligados y el número actual.
+ */
+export function prefillForm(cfg: CampaignConfig, contact: FormContact, saved: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const f of cfg.form) {
+    const v = saved[f.key]
+    if (v != null && String(v).trim()) out[f.key] = String(v).trim().slice(0, 2000)
+    const own = f.prop === 'name' ? contact.name : f.prop === 'email' ? contact.email : f.prop && f.prop !== 'phone' ? contact.props?.[f.prop] : null
+    // Si el campo actualiza la ficha, la ficha tiene lo más reciente; si no, solo llena lo vacío
+    if (own && (f.sync || !out[f.key])) out[f.key] = own
+    // La lista pudo cambiar desde entonces: una opción que ya no existe no se puede mostrar ni guardar
+    if (f.type === 'list' && out[f.key] && !f.options.includes(out[f.key]!)) delete out[f.key]
+  }
   const k = contactFields(cfg)
   if (k.name && contact.name && contact.phone) out[k.name] ||= contact.name
   if (k.email && contact.email) out[k.email] ||= contact.email
-  if (k.phone && contact.phone) out[k.phone] = contact.phone.length > 10 && !contact.phone.startsWith('+') && cfg.form.find((f) => f.key === k.phone)?.type !== 'number' ? `+${contact.phone}` : contact.phone
+  if (k.phone && contact.phone) {
+    const d = contact.phone.replace(/^\+/, '')
+    out[k.phone] = cfg.form.find((f) => f.key === k.phone)?.type === 'number' ? d : d.length > 10 ? `+${d}` : contact.phone
+  }
   return out
+}
+
+/** Lo que el formulario guardado cambia en la ficha del contacto: campos ligados con «actualizar» y con valor */
+export function personPatch(cfg: Pick<CampaignConfig, 'form'>, form: Record<string, string>, defs: PropDef[], person: PersonRow): { name?: string; email?: string; props?: Record<string, string> } | null {
+  const now = parseJson<Record<string, string>>(person.props_json, {})
+  const props: Record<string, string> = {}
+  const out: { name?: string; email?: string; props?: Record<string, string> } = {}
+  for (const f of cfg.form) {
+    const v = form[f.key]
+    if (!f.prop || !f.sync || f.prop === 'phone' || !v) continue
+    if (f.prop === 'name') {
+      if (v.slice(0, 120) !== person.name) out.name = v.slice(0, 120)
+    } else if (f.prop === 'email') {
+      const e = v.toLowerCase()
+      if (e !== person.email && e.length <= 200 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) out.email = e
+    } else {
+      const def = defs.find((d) => d.key === f.prop)
+      const val = def ? propValue(def, v) : null
+      if (val && val !== now[f.prop]) props[f.prop] = val
+    }
+  }
+  if (Object.keys(props).length) out.props = props
+  return Object.keys(out).length ? out : null
 }

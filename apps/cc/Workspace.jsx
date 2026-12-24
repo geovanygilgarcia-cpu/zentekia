@@ -9,30 +9,9 @@ import { toast } from '../shared/toast.jsx'
 import { Field, useAction } from '../portal/sections/common.jsx'
 import { Modal, can } from './lib.jsx'
 import { PersonPanel } from './Contactos.jsx'
-
-export function FormFields({ fields, values, set, disabled }) {
-  return fields.map((f) => (
-    <Field key={f.key} label={`${f.label}${f.required ? ' *' : ''}`}>
-      {f.type === 'list' ? (
-        <select value={values[f.key] ?? ''} disabled={disabled} onChange={(e) => set({ ...values, [f.key]: e.target.value })}>
-          <option value="">Elige…</option>
-          {f.options.map((o) => <option key={o}>{o}</option>)}
-        </select>
-      ) : f.type === 'textarea' ? (
-        <textarea rows="3" value={values[f.key] ?? ''} disabled={disabled} maxLength={2000} onInput={(e) => set({ ...values, [f.key]: e.target.value })} />
-      ) : (
-        <input
-          type={f.type === 'date' ? 'date' : f.type === 'email' ? 'email' : f.type === 'phone' ? 'tel' : 'text'}
-          inputMode={f.type === 'number' ? 'decimal' : undefined}
-          value={values[f.key] ?? ''}
-          disabled={disabled}
-          maxLength={2000}
-          onInput={(e) => set({ ...values, [f.key]: e.target.value })}
-        />
-      )}
-    </Field>
-  ))
-}
+import { FormFields } from './FormFields.jsx'
+import { DraftNote, useDraft } from './draft.jsx'
+import { formValues } from '../../worker/src/lib/form-rules.ts'
 
 /** Árbol de tipificación: resultado y, si tiene, su detalle. Devuelve el código «padre/hijo». */
 export function DispositionPicker({ tree, value, onChange, disabled }) {
@@ -62,40 +41,53 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
   const c = d.conversation
   const [w, setW] = useState(null)
   const [err, setErr] = useState(null)
-  const [form, setForm] = useState({})
-  const [code, setCode] = useState('')
-  const [note, setNote] = useState('')
+  const [f, setF] = useState({ form: {}, code: '', note: '' })
+  const { form, code, note } = f
+  const [restored, setRestored] = useState(null)
   const [sug, setSug] = useState(null)
   const [caseOpen, setCaseOpen] = useState(false)
   const [hist, setHist] = useState(false)
   const [whisper, setWhisper] = useState('')
   const [busy, run] = useAction()
-  const load = () => api.get(`cc/conversations/${c.id}/work`).then(setW).catch((e) => setErr(e.message))
+  const mine = c.status === 'human_active' && c.assignee_user_id === me.user_id
+  const canWork = can(me, 'workspace') && !readOnly && (mine || me.lead || c.status === 'closed')
+  const draft = useDraft(api, me.user_id, `conv:${c.id}`, canWork)
+  const set = (patch) =>
+    setF((x) => {
+      const n = { ...x, ...patch }
+      draft.put(n)
+      return n
+    })
+  const load = (first) =>
+    api
+      .get(`cc/conversations/${c.id}/work`)
+      .then((r) => {
+        setW(r)
+        if (!first) return
+        const d = canWork ? draft.newest(r.draft) : null
+        setF({ form: { ...r.form, ...d?.form }, code: d?.code || '', note: d?.note || '' })
+        setRestored(d?.at || null)
+      })
+      .catch((e) => setErr(e.message))
   useEffect(() => {
-    setW(null)
-    setSug(null)
-    setForm({})
-    setCode('')
-    setNote('')
-    load()
-  }, [c.id])
+    load(true)
+  }, [])
   // El copiloto sugiere al abrir si la campaña está en modo copiloto
   useEffect(() => {
     if (w?.copilot_default && c.status === 'human_active' && !sug) assist()
   }, [w?.copilot_default])
   if (err) return <div class="alert alert-warn">{err}</div>
   if (!w) return <div class="loading">Cargando…</div>
-  const mine = c.status === 'human_active' && c.assignee_user_id === me.user_id
-  const canWork = can(me, 'workspace') && !readOnly && (mine || me.lead || c.status === 'closed')
   const camp = w.campaign
 
   const save = async (close) => {
-    const r = await run(() => api.post(`cc/conversations/${c.id}/disposition`, { code, form, note: note || undefined, close }), close ? 'Tipificada y cerrada' : 'Tipificación guardada')
+    const r = await run(() => api.post(`cc/conversations/${c.id}/disposition`, { code, form: formValues(camp.form, form), note: note || undefined, close }), close ? 'Tipificada y cerrada' : 'Tipificación guardada')
     if (r) {
       if (r.wrap_sec) toast(`Postllamada: ${r.wrap_sec} s antes de recibir otra`)
       window.dispatchEvent(new CustomEvent('zk:me'))
-      setCode('')
-      setNote('')
+      draft.drop()
+      setRestored(null)
+      setF((x) => ({ ...x, code: '', note: '' }))
       load()
       reload()
     }
@@ -104,7 +96,7 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
     const r = await run(() => api.post(`cc/conversations/${c.id}/assist`))
     if (r) {
       setSug(r)
-      if (r.disposition && !code) setCode(r.disposition)
+      if (r.disposition && !code) set({ code: r.disposition })
     }
   }
 
@@ -145,10 +137,11 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
       {camp && (
         <div class="ib-box">
           <span class="lead-sec-t">Formulario y tipificación</span>
-          <FormFields fields={camp.form} values={form} set={setForm} disabled={!canWork} />
-          <DispositionPicker tree={camp.dispositions} value={code} onChange={setCode} disabled={!canWork} />
+          <DraftNote draft={draft} restored={restored} />
+          <FormFields fields={camp.form} values={form} set={(v) => set({ form: v })} disabled={!canWork} />
+          <DispositionPicker tree={camp.dispositions} value={code} onChange={(v) => set({ code: v })} disabled={!canWork} />
           <Field label="Nota (opcional)">
-            <input value={note} maxLength={2000} disabled={!canWork} onInput={(e) => setNote(e.target.value)} />
+            <input value={note} maxLength={2000} disabled={!canWork} onInput={(e) => set({ note: e.target.value })} />
           </Field>
           {canWork && (
             <div class="cc-work-actions">

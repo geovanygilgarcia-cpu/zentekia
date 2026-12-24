@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '21'
+const SCHEMA_VERSION = '22'
 
 let ready: Promise<void> | null = null
 
@@ -304,6 +304,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV19(db)
       await migrateV20(db)
       await migrateV21(db)
+      await migrateV22(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -1118,6 +1119,42 @@ async function migrateV21(db: D1Database) {
       'UPDATE cc_dispositions SET person_id = (SELECT k.person_id FROM cc_contacts k WHERE k.tenant_id = cc_dispositions.tenant_id AND k.id = cc_dispositions.contact_id) WHERE person_id IS NULL AND contact_id IS NOT NULL',
       'UPDATE cc_dispositions SET person_id = (SELECT v.person_id FROM conversations v WHERE v.tenant_id = cc_dispositions.tenant_id AND v.id = cc_dispositions.conversation_id) WHERE person_id IS NULL AND conversation_id IS NOT NULL',
       "UPDATE cc_calls SET to_num = '+52' || substr(to_num, 5) WHERE to_num LIKE '+521%' AND length(to_num) = 14",
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/**
+ * v22: formularios con versión y borradores.
+ *  - cc_form_versions: cómo era el formulario en cada versión; una tipificación guarda con cuál se llenó.
+ *  - cc_form_drafts: lo que el asesor lleva escrito y no ha guardado (ref = contact:<id> o conv:<id>).
+ */
+async function migrateV22(db: D1Database) {
+  await addColumns(db, 'cc_campaigns', [['form_version', 'INTEGER NOT NULL DEFAULT 0']])
+  await addColumns(db, 'cc_dispositions', [['form_version', 'INTEGER'], ['call_id', 'TEXT']])
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_form_versions (
+        tenant_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        form_json TEXT NOT NULL,
+        created_by TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, campaign_id, version)
+      )`,
+      `CREATE TABLE IF NOT EXISTS cc_form_drafts (
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, user_id, ref)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_drafts_age ON cc_form_drafts(updated_at)',
+      // Los formularios que ya existen son la versión 1
+      `INSERT OR IGNORE INTO cc_form_versions (tenant_id, campaign_id, version, form_json, created_by, created_at)
+       SELECT tenant_id, id, 1, json_extract(config_json, '$.form'), NULL, updated_at FROM cc_campaigns WHERE form_version = 0 AND json_array_length(config_json, '$.form') > 0`,
+      "UPDATE cc_campaigns SET form_version = 1 WHERE form_version = 0 AND json_array_length(config_json, '$.form') > 0",
     ].map((s) => db.prepare(s)),
   )
 }
