@@ -106,7 +106,7 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
       const st = params.CallStatus ?? ''
       if (st === 'ringing' && call.status === 'queued') await env.DB.prepare("UPDATE cc_calls SET status = 'ringing' WHERE id = ? AND status = 'queued'").bind(call.id).run()
       if (['completed', 'busy', 'no-answer', 'failed', 'canceled'].includes(st)) {
-        await d.onEnded(call, st, cfg)
+        await d.onEnded(call, st, cfg, /^[1-6]\d\d$/.test(params.SipResponseCode ?? '') ? Number(params.SipResponseCode) : null)
         nextTick()
       }
       return json({ ok: true })

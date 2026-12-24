@@ -411,6 +411,19 @@
 .cc-retry { display: grid; gap: 8px; }
 .cc-retry > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 36px; }
 .cc-retry-gap input { width: 84px; padding: 6px 8px; font: inherit; }
+.cc-sip { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.cc-sip-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 14px; }
+.cc-sip-bar input { flex: 1 1 220px; min-width: 0; }
+.cc-sip-g { margin-bottom: 18px; }
+.cc-sip-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.cc-sip-n { font-weight: 600; }
+.cc-sip-act { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
+.cc-sip-act select { width: auto; }
+.cc-sip-ref { margin-top: 16px; }
+@media (max-width: 640px) {
+  .cc-sip-row { grid-template-columns: 44px minmax(0, 1fr); }
+  .cc-sip-act { grid-column: 2; justify-content: flex-start; }
+}
 .cc-dialnum { margin-left: auto; }
 .cc-dialnum input { width: 190px; }
 .cc-pick { display: grid; gap: 8px; }

@@ -2,10 +2,11 @@
   Números del Contact Center.
     - Numeros (sección): a dónde entra cada número (una campaña o un IVR) y con cuáles salen las campañas.
     - CampaignPhone: teléfono de la campaña (pestaña «Canales»): recibe, llama o ambas, y con qué números.
-    - RetryRules y RedialAgenda: tarjetas de la pestaña «Marcador y listas» de la campaña.
+    - RetryRules (con RetryCodes.jsx) y RedialAgenda: tarjetas de la pestaña «Marcador y listas» de la campaña.
   Dar de alta números es de Zentekia (panel de administración).
 */
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
+import { RetryCodes } from './RetryCodes.jsx'
 
 export default function Numeros({ api, readOnly }) {
   const { data, error, reload } = useLoad(() => api.get('cc/numbers'))
@@ -173,6 +174,7 @@ export function RetryRules({ d, set, ro }) {
           )
         })}
       </div>
+      <RetryCodes d={d} set={set} ro={ro} />
     </div>
   )
 }
