@@ -43,7 +43,7 @@ export interface TelCtx {
   audit: (action: string, detail?: unknown) => Promise<unknown>
 }
 
-export const publicContact = (c: ContactRow) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, data: parseJson<Record<string, string>>(c.data_json, {}), attempts: c.attempts, last_code: c.last_code, list_id: c.list_id })
+export const publicContact = (c: ContactRow) => ({ id: c.id, person_id: c.person_id ?? null, name: c.name, phone: c.phone, email: c.email, data: parseJson<Record<string, string>>(c.data_json, {}), attempts: c.attempts, last_code: c.last_code, list_id: c.list_id })
 
 export const publicCall = (c: CallRow) => ({
   id: c.id,

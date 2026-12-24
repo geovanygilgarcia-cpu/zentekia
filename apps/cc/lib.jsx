@@ -107,6 +107,9 @@ export function Funnel({ steps }) {
   )
 }
 
+/** Teléfono para mostrar: los contactos lo guardan sin «+» */
+export const phoneText = (p) => (!p ? '' : p.startsWith('+') || p.length <= 10 ? p : `+${p}`)
+
 export function Modal({ title, onClose, children, wide }) {
   useEffect(() => {
     const k = (e) => e.key === 'Escape' && onClose()

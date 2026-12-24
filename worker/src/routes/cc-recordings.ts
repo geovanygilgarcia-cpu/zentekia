@@ -44,6 +44,13 @@ export interface RecCtx extends TelCtx {
 
 type LogRow = CallRow & { contact_name: string | null; campaign_name: string | null; agent_name: string | null; result: string | null }
 
+/** Grabaciones de varias llamadas */
+export async function recordingsOf(env: TelCtx['env'], tenantId: string, callIds: string[]): Promise<RecordingRow[]> {
+  if (!callIds.length) return []
+  return (await env.DB.prepare(`SELECT * FROM cc_recordings WHERE tenant_id = ? AND call_id IN (${callIds.map(() => '?').join(',')}) ORDER BY created_at`).bind(tenantId, ...callIds).all<RecordingRow>()).results
+}
+export const publicRecording = (y: RecordingRow, canListen: boolean) => ({ id: y.id, duration_sec: y.duration_sec, created_at: y.created_at, deleted: y.status === 'deleted' || y.status === 'deleting', expired: y.deleted_at != null && !y.deleted_by, can_listen: canListen })
+
 export async function ccRecordingRoutes(x: RecCtx, sub: string): Promise<Response | null> {
   if (!/^(call-log|recordings)(\/|$)/.test(sub)) return null
   const { env, request, url, tenant, me, cc } = x
@@ -80,9 +87,7 @@ export async function ccRecordingRoutes(x: RecCtx, sub: string): Promise<Respons
     LEFT JOIN cc_campaigns cp ON cp.tenant_id = k.tenant_id AND cp.id = k.campaign_id
     LEFT JOIN users u ON u.tenant_id = k.tenant_id AND u.id = COALESCE(k.agent_user_id, k.reserved_user_id)`
   const present = async (rows: LogRow[]) => {
-    const recs = rows.length
-      ? (await db.prepare(`SELECT * FROM cc_recordings WHERE tenant_id = ? AND call_id IN (${rows.map(() => '?').join(',')}) ORDER BY created_at`).bind(tenant.id, ...rows.map((r) => r.id)).all<RecordingRow>()).results
-      : []
+    const recs = await recordingsOf(env, tenant.id, rows.map((r) => r.id))
     return rows.map((r) => ({
       ...publicCall(r),
       contact_name: r.contact_name,
@@ -92,7 +97,7 @@ export async function ccRecordingRoutes(x: RecCtx, sub: string): Promise<Respons
       talk_ms: r.bridged_at ? (r.ended_at ?? Date.now()) - r.bridged_at : null,
       recordings: recs
         .filter((y) => y.call_id === r.id)
-        .map((y) => ({ id: y.id, duration_sec: y.duration_sec, created_at: y.created_at, deleted: y.status === 'deleted' || y.status === 'deleting', expired: y.deleted_at != null && !y.deleted_by, can_listen: all || mine(r) })),
+        .map((y) => publicRecording(y, all || mine(r))),
     }))
   }
   let p: Record<string, string> | null

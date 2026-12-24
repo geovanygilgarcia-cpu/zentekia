@@ -8,6 +8,7 @@ import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, useAction } from '../portal/sections/common.jsx'
 import { Modal, can } from './lib.jsx'
+import { PersonPanel } from './Contactos.jsx'
 
 export function FormFields({ fields, values, set, disabled }) {
   return fields.map((f) => (
@@ -66,6 +67,7 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
   const [note, setNote] = useState('')
   const [sug, setSug] = useState(null)
   const [caseOpen, setCaseOpen] = useState(false)
+  const [hist, setHist] = useState(false)
   const [whisper, setWhisper] = useState('')
   const [busy, run] = useAction()
   const load = () => api.get(`cc/conversations/${c.id}/work`).then(setW).catch((e) => setErr(e.message))
@@ -117,6 +119,7 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
       ) : (
         <p class="small muted" style="margin:0">Este canal no está en ninguna campaña activa: no hay formulario ni tipificación.</p>
       )}
+      {w.person_id && <button type="button" class="b b-outline b-sm" onClick={() => setHist(true)}>Historial del contacto</button>}
       {w.case && <div class="alert alert-ok small">Caso de backoffice #{w.case.number} · {w.case.status === 'resolved' ? 'resuelto' : `vence ${date(w.case.due_at)}`}</div>}
 
       {w.copilot && canWork && c.status !== 'closed' && (
@@ -195,6 +198,7 @@ export function WorkPanel({ api, me, d, reload, readOnly }) {
           </ul>
         </div>
       )}
+      {hist && <Modal title={c.contact_name || 'Contacto'} onClose={() => setHist(false)} wide><PersonPanel api={api} personId={w.person_id} readOnly={readOnly} /></Modal>}
       {caseOpen && <CaseDialog api={api} conv={c} onClose={() => setCaseOpen(false)} done={() => { setCaseOpen(false); load(); reload() }} />}
     </div>
   )

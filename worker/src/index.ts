@@ -25,6 +25,7 @@ import { handleWaWebhook } from './channels/process'
 import { ccRoutes } from './routes/cc'
 import { sendScheduledReports } from './routes/cc-ops'
 import { telephonyWebhook } from './routes/telephony'
+import { contactsApi } from './routes/cc-people'
 import { tickAllRunning } from './telephony/dialer'
 import { sweepRecordings } from './telephony/recordings'
 import { holdMusic } from './telephony/hold-music'
@@ -77,6 +78,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
 
   // Webhooks de telefonía (Twilio): POST /v1/tel/twilio/...; la firma se valida con TWILIO_AUTH_TOKEN
   if ((area.kind === 'combined' || area.kind === 'chat') && path.startsWith('/v1/tel/twilio/')) return telephonyWebhook(env, request, url, ctx, path)
+
+  // API de contactos del Contact Center (otros sistemas, con llave)
+  if ((area.kind === 'combined' || area.kind === 'chat') && path.startsWith('/v1/cc-api/')) return contactsApi(env, request, path)
 
   // Widget y API pública
   if (area.kind === 'combined' || area.kind === 'chat') {

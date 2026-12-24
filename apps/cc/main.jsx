@@ -5,6 +5,7 @@
     #/bandeja                espacio del agente: bandeja + gestión (formulario, tipificación, copiloto, casos)
     #/marcador               listas de las campañas, contacto por contacto
     #/llamadas               historial de llamadas y grabaciones (el asesor, las suyas)
+    #/contactos[/<id>]       directorio, ficha e historial de cada persona
     #/supervision            supervisión en vivo, colas y respuestas rápidas
     #/campanas[/<id>/<tab>]  proyectos y campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
     #/flujos[/<id>]          editor de flujos
@@ -40,6 +41,7 @@ import Supervision from './Supervision.jsx'
 import Campanas from './Campanas.jsx'
 import Marcador from './Marcador.jsx'
 import Llamadas from './Llamadas.jsx'
+import Contactos from './Contactos.jsx'
 import Flujos from './Flujos.jsx'
 import Ivr from './Ivr.jsx'
 import Plantillas from './Plantillas.jsx'
@@ -63,6 +65,7 @@ const SECTIONS = [
   { id: 'bandeja', label: 'Bandeja', icon: 'inbox', perm: 'workspace', group: 'Atención' },
   { id: 'marcador', label: 'Marcador', icon: 'phone', perm: 'workspace', group: 'Atención', needsCampaign: true },
   { id: 'llamadas', label: 'Llamadas', own: 'Mis llamadas', icon: 'clock', anyPerm: ['recordings.listen', 'workspace'], group: 'Atención' },
+  { id: 'contactos', label: 'Contactos', icon: 'user', perm: 'workspace', group: 'Atención' },
   { id: 'backoffice', label: 'Backoffice', icon: 'list', perm: 'backoffice.cases', group: 'Atención' },
   { id: 'supervision', label: 'Supervisión', icon: 'users', perm: 'supervision.view', group: 'Gestión' },
   { id: 'reportes', label: 'Reportes', icon: 'chart', perm: 'reports.view', group: 'Gestión' },
@@ -187,6 +190,7 @@ function ContactCenter({ me, logout, reloadMe }) {
     view = <Inbox api={api} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} hub={hub} renderWork={(d, reload) => <WorkPanel key={d.conversation.id} api={api} me={cme} d={d} reload={reload} readOnly={readOnly} />} />
   else if (s.id === 'marcador') view = <Marcador api={api} me={cme} dialer={dialer} readOnly={readOnly} />
   else if (s.id === 'llamadas') view = <Llamadas api={api} me={cme} readOnly={readOnly} />
+  else if (s.id === 'contactos') view = <Contactos key={r.a || 'list'} api={api} me={cme} personId={r.a} readOnly={readOnly} />
   else if (s.id === 'supervision') view = <Supervision api={api} me={cme} sp={softphone} boot={boot} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
   else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />

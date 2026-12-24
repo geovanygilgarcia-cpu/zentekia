@@ -7,7 +7,8 @@ import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
-import { Modal, parseCsv } from './lib.jsx'
+import { AddContactDialog, DedupCard, ImportDialog } from './Importar.jsx'
+import { Modal } from './lib.jsx'
 
 const STATUS = { draft: 'Borrador', active: 'Activa', paused: 'Pausada', archived: 'Archivada' }
 const DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
@@ -248,7 +249,7 @@ function Editor({ api, id, tab, readOnly, me }) {
       {t.id === 'formulario' && <TabForm cfg={cfg} up={up} ro={ro} />}
       {t.id === 'metas' && <TabGoals cfg={cfg} up={up} ro={ro} />}
       {t.id === 'modos' && <TabModes cfg={cfg} up={up} meta={meta} ro={ro} />}
-      {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} reload={load} />}
+      {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} />}
     </>
   )
 }
@@ -453,7 +454,7 @@ function TabModes({ cfg, up, meta, ro }) {
   )
 }
 
-function TabDialer({ api, c, cfg, up, ro, me, reload }) {
+function TabDialer({ api, c, cfg, up, ro, me }) {
   const d = cfg.dialer
   const set = (patch) => up({ dialer: { ...d, ...patch } })
   const { data: lists, reload: reloadLists } = useLoad(() => api.get(`cc/campaigns/${c.id}/lists`), [c.id])
@@ -461,6 +462,7 @@ function TabDialer({ api, c, cfg, up, ro, me, reload }) {
   const { data: tel } = useLoad(() => api.get('cc/tel/status'), [])
   const [imp, setImp] = useState(false)
   const [excl, setExcl] = useState(false)
+  const [add, setAdd] = useState(false)
   const [busy, run] = useAction()
   const approved = (tpls?.channels ?? []).flatMap((ch) => ch.items.filter((t) => t.status === 'APPROVED' && t.supported).map((t) => ({ ...t, channel_id: ch.channel_id, phone: ch.phone })))
   const tpl = d.template
@@ -483,13 +485,13 @@ function TabDialer({ api, c, cfg, up, ro, me, reload }) {
         <div class="card">
           <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
             Listas de contactos
-            {!ro && me.perms.includes('dialer.manage') && <span><button class="b b-outline b-sm" onClick={() => setExcl(true)}>Lista de exclusión</button> <button class="b b-primary b-sm" onClick={() => setImp(true)}>Importar lista</button></span>}
+            {!ro && me.perms.includes('dialer.manage') && <span><button class="b b-outline b-sm" onClick={() => setExcl(true)}>Lista de exclusión</button> <button class="b b-outline b-sm" onClick={() => setAdd(true)}>Agregar contacto</button> <button class="b b-primary b-sm" onClick={() => setImp(true)}>Importar lista</button></span>}
           </div>
           {lists && (
             <>
               <p class="small muted" style="margin-top:0">{lists.stats.total} contactos · {lists.stats.pending} pendientes · {lists.stats.done} terminados · {lists.stats.failed} sin éxito · {lists.stats.excluded} excluidos</p>
               {lists.items.length === 0 ? (
-                <p class="small muted">Sin listas. Importa un CSV con columnas nombre, telefono, correo y las que quieras (contrato, monto…).</p>
+                <p class="small muted">Sin listas. Importa un CSV con el teléfono y los datos que quieras, y dinos qué es cada columna.</p>
               ) : (
                 <table class="tbl">
                   <thead><tr><th>Lista</th><th>Contactos</th><th>Pendientes</th><th>Terminados</th><th>Excluidos</th><th></th></tr></thead>
@@ -510,6 +512,7 @@ function TabDialer({ api, c, cfg, up, ro, me, reload }) {
             </>
           )}
         </div>
+        <DedupCard cfg={cfg} up={up} ro={ro} />
         <div class="card">
           <div class="card-title">Envío de plantilla de WhatsApp a la lista</div>
           <p class="small muted" style="margin-top:0">Manda una plantilla aprobada a los contactos pendientes. Las respuestas entran a esta campaña (con o sin IA, según su modo).</p>
@@ -595,45 +598,10 @@ function TabDialer({ api, c, cfg, up, ro, me, reload }) {
           <p class="small muted" style="margin-bottom:0">La lista de exclusión (incluye los números del REPEP que cargues) se revisa al importar y otra vez justo antes de marcar. Sin credenciales de Twilio, el marcador funciona en modo simulado.</p>
         </div>
       </div>
-      {imp && <ImportDialog api={api} c={c} onClose={() => setImp(false)} done={() => { setImp(false); reloadLists(); reload() }} />}
+      {imp && <ImportDialog api={api} c={c} onClose={() => setImp(false)} done={() => { setImp(false); reloadLists() }} />}
+      {add && <AddContactDialog api={api} c={c} onClose={() => setAdd(false)} done={() => { setAdd(false); reloadLists() }} />}
       {excl && <ExclusionsDialog api={api} onClose={() => setExcl(false)} />}
     </div>
-  )
-}
-
-function ImportDialog({ api, c, onClose, done }) {
-  const [name, setName] = useState('')
-  const [rows, setRows] = useState([])
-  const [busy, run] = useAction()
-  const read = async (f) => {
-    if (!f) return
-    setName(f.name)
-    setRows(parseCsv(await f.text()))
-  }
-  const map = (r) => ({ ...r, name: r.nombre ?? r.name ?? null, phone: r.telefono ?? r['teléfono'] ?? r.phone ?? r.celular ?? null, email: r.correo ?? r.email ?? null })
-  const go = async (e) => {
-    e.preventDefault()
-    const clean = rows.map(map).map(({ nombre, telefono, correo, ...rest }) => (void nombre, void telefono, void correo, rest))
-    const r = await run(() => api.post(`cc/campaigns/${c.id}/lists`, { name, rows: clean }))
-    if (r) {
-      toast(`${r.total} contactos importados · ${r.excluded} excluidos${r.skipped ? ` · ${r.skipped} sin teléfono ni correo` : ''}`)
-      done()
-    }
-  }
-  return (
-    <Modal title="Importar lista de contactos" onClose={onClose}>
-      <form onSubmit={go}>
-        <Field label="Archivo CSV" hint="Columnas: nombre, telefono, correo y cualquier otra (se guarda como dato del contacto). Separado por coma, punto y coma o tabulador.">
-          <input type="file" accept=".csv,.txt,.tsv" onChange={(e) => read(e.target.files[0])} />
-        </Field>
-        <Field label="Nombre de la lista"><input value={name} required maxLength={120} onInput={(e) => setName(e.target.value)} /></Field>
-        {rows.length > 0 && <p class="small">{rows.length} renglones · columnas: <span class="mono">{Object.keys(rows[0]).join(', ')}</span></p>}
-        <div class="cc-modal-foot">
-          <button type="button" class="b" onClick={onClose}>Cancelar</button>
-          <button class="b b-primary" disabled={busy || !rows.length || !name}>Importar</button>
-        </div>
-      </form>
-    </Modal>
   )
 }
 

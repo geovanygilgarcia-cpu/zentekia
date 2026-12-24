@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '20'
+const SCHEMA_VERSION = '21'
 
 let ready: Promise<void> | null = null
 
@@ -303,6 +303,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await addColumns(db, 'users', [['recovery_email', 'TEXT']])
       await migrateV19(db)
       await migrateV20(db)
+      await migrateV21(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -1022,6 +1023,101 @@ async function migrateV20(db: D1Database) {
       `INSERT OR IGNORE INTO cc_recordings (id, tenant_id, cc_id, call_id, provider_sid, status, created_at)
        SELECT lower(hex(randomblob(16))), tenant_id, cc_id, id, substr(recording_url, instr(recording_url, '/Recordings/RE') + 12, 34), 'remote', COALESCE(ended_at, created_at)
        FROM cc_calls WHERE instr(recording_url, '/Recordings/RE') > 0`,
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/** Teléfono guardado (cualquier formato) → E.164 en SQL; NULL si no se entiende. Misma regla que lib/phone.ts */
+function sqlE164(col: string) {
+  const d = ['+', ' ', '-', '(', ')', '.'].reduce((x, c) => `replace(${x}, '${c}', '')`, col)
+  return `CASE WHEN ${d} = '' OR ${d} GLOB '*[^0-9]*' THEN NULL
+    WHEN length(${d}) = 10 THEN '+52' || ${d}
+    WHEN length(${d}) = 13 AND substr(${d}, 1, 3) IN ('521', '044', '045') THEN '+52' || substr(${d}, 4)
+    WHEN length(${d}) = 12 AND substr(${d}, 1, 2) = '01' THEN '+52' || substr(${d}, 3)
+    WHEN substr(${d}, 1, 1) = '0' THEN NULL
+    WHEN substr(${d}, 1, 2) = '52' THEN CASE WHEN length(${d}) = 12 THEN '+' || ${d} END
+    WHEN length(${d}) BETWEEN 11 AND 15 THEN '+' || ${d} END`
+}
+
+/**
+ * v21: contactos por teléfono (people-repo.ts), propiedades personalizadas, notas y llaves de la API de contactos.
+ * (La v20 es de las grabaciones.) Lo que ya existía se liga a su persona por teléfono.
+ */
+async function migrateV21(db: D1Database) {
+  await addColumns(db, 'cc_contacts', [['person_id', 'TEXT']])
+  await addColumns(db, 'conversations', [['person_id', 'TEXT']])
+  await addColumns(db, 'cc_dispositions', [['person_id', 'TEXT']])
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_people (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        name TEXT,
+        email TEXT,
+        props_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS ux_people_phone ON cc_people(tenant_id, cc_id, phone)',
+      'CREATE INDEX IF NOT EXISTS ix_people_recent ON cc_people(tenant_id, cc_id, updated_at DESC)',
+      `CREATE TABLE IF NOT EXISTS cc_props (
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'text',
+        options_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, cc_id, key)
+      )`,
+      `CREATE TABLE IF NOT EXISTS cc_person_notes (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_pnotes ON cc_person_notes(tenant_id, person_id, created_at)',
+      `CREATE TABLE IF NOT EXISTS cc_api_keys (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        hash TEXT NOT NULL UNIQUE,
+        last4 TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_contacts_person ON cc_contacts(tenant_id, person_id, campaign_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_conv_person ON conversations(tenant_id, person_id, started_at)',
+      'CREATE INDEX IF NOT EXISTS ix_disp_person ON cc_dispositions(tenant_id, person_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_calls_phone ON cc_calls(tenant_id, cc_id, to_num, created_at)',
+    ].map((s) => db.prepare(s)),
+  )
+  const t = Date.now()
+  const people = (from: string) => `INSERT INTO cc_people (id, tenant_id, cc_id, phone, name, email, props_json, created_at, updated_at)
+    SELECT lower(hex(randomblob(16))), x.tenant_id, x.cc_id, x.e164, MAX(x.name), MAX(x.email), '{}', MIN(x.at), ${t} FROM (${from}) x
+    WHERE x.e164 IS NOT NULL AND x.cc_id IS NOT NULL GROUP BY x.tenant_id, x.cc_id, x.e164
+    ON CONFLICT(tenant_id, cc_id, phone) DO UPDATE SET name = COALESCE(name, excluded.name), email = COALESCE(email, excluded.email)`
+  await db.batch(
+    [
+      people(`SELECT k.tenant_id, c.cc_id, ${sqlE164('k.phone')} AS e164, NULLIF(k.name, '') AS name, NULLIF(k.email, '') AS email, k.created_at AS at
+        FROM cc_contacts k JOIN cc_campaigns c ON c.tenant_id = k.tenant_id AND c.id = k.campaign_id WHERE k.person_id IS NULL AND k.phone IS NOT NULL`),
+      people(`SELECT v.tenant_id, a.cc_id, ${sqlE164('v.contact_phone')} AS e164, NULLIF(v.contact_name, '') AS name, NULLIF(v.contact_email, '') AS email, v.started_at AS at
+        FROM conversations v JOIN agents a ON a.tenant_id = v.tenant_id AND a.id = v.agent_id WHERE v.person_id IS NULL AND v.contact_phone IS NOT NULL`),
+      `UPDATE cc_contacts SET person_id = p.id, phone = CASE WHEN length(p.phone) > 11 THEN substr(p.phone, 2) ELSE p.phone END FROM cc_people p, cc_campaigns c
+        WHERE cc_contacts.person_id IS NULL AND c.tenant_id = cc_contacts.tenant_id AND c.id = cc_contacts.campaign_id
+          AND p.tenant_id = cc_contacts.tenant_id AND p.cc_id = c.cc_id AND p.phone = ${sqlE164('cc_contacts.phone')}`,
+      `UPDATE conversations SET person_id = p.id FROM cc_people p, agents a
+        WHERE conversations.person_id IS NULL AND a.tenant_id = conversations.tenant_id AND a.id = conversations.agent_id
+          AND p.tenant_id = conversations.tenant_id AND p.cc_id = a.cc_id AND p.phone = ${sqlE164('conversations.contact_phone')}`,
+      'UPDATE cc_dispositions SET person_id = (SELECT k.person_id FROM cc_contacts k WHERE k.tenant_id = cc_dispositions.tenant_id AND k.id = cc_dispositions.contact_id) WHERE person_id IS NULL AND contact_id IS NOT NULL',
+      'UPDATE cc_dispositions SET person_id = (SELECT v.person_id FROM conversations v WHERE v.tenant_id = cc_dispositions.tenant_id AND v.id = cc_dispositions.conversation_id) WHERE person_id IS NULL AND conversation_id IS NOT NULL',
+      "UPDATE cc_calls SET to_num = '+52' || substr(to_num, 5) WHERE to_num LIKE '+521%' AND length(to_num) = 14",
     ].map((s) => db.prepare(s)),
   )
 }
