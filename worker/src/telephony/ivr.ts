@@ -101,11 +101,48 @@ export function sampleIvr(ccName: string, campaigns: Array<{ id: string; name: s
         id: 'principal',
         name: 'Menú principal',
         prompt: { text: picks.length ? picks.map((c, i) => `Para ${c.name}, marque ${i + 1}.`).join(' ') : 'Marque 1 para continuar.' },
-        options: picks.length ? picks.map((c, i) => ({ digit: String(i + 1), label: c.name, action: { type: 'campaign', campaign_id: c.id } })) : [{ digit: '1', label: 'Continuar', action: first }],
+        options: picks.length ? picks.map((c, i) => ({ digit: String(i + 1), label: c.name.slice(0, 60), action: { type: 'campaign', campaign_id: c.id } })) : [{ digit: '1', label: 'Continuar', action: first }],
       },
     ],
     on_fail: first,
   })
+}
+
+/** Menú de ejemplo que nadie ha tocado (nació sin campañas): su única tecla no lleva a ningún lado */
+const isStarter = (cfg: IvrConfig) => {
+  const [m] = cfg.menus
+  const o = m!.options[0]
+  return cfg.menus.length === 1 && m!.options.length === 1 && o!.label === 'Continuar' && o!.action.type === 'message' && m!.prompt.text === 'Marque 1 para continuar.'
+}
+
+/** Tecla que le toca a la próxima campaña del menú principal (null = ya no hay libres) */
+export function nextKey(cfg: IvrConfig): string | null {
+  if (isStarter(cfg)) return '1'
+  return [...'1234567890'].find((k) => !cfg.menus[0]!.options.some((o) => o.digit === k)) ?? null
+}
+
+/** Agrega la campaña al menú principal, con su tecla y su frase. null = no hay teclas libres */
+export function addCampaign(cfg: IvrConfig, c: { id: string; name: string }): { config: IvrConfig; digit: string } | null {
+  const digit = nextKey(cfg)
+  if (!digit) return null
+  const [main, ...rest] = cfg.menus
+  const starter = isStarter(cfg)
+  const go: IvrAction = { type: 'campaign', campaign_id: c.id }
+  const text = `${starter ? '' : main!.prompt.text} Para ${c.name}, marque ${digit}.`.trim()
+  const menu: IvrMenu = { ...main!, prompt: { ...main!.prompt, text }, options: [...(starter ? [] : main!.options), { digit, label: c.name.slice(0, 60), action: go }] }
+  // En el de ejemplo, quien no marca nada también oía solo una despedida
+  return { digit, config: { ...cfg, menus: [menu, ...rest], on_fail: starter && cfg.on_fail.type === 'message' && cfg.on_fail.text === 'Gracias por llamar.' ? go : cfg.on_fail } }
+}
+
+/** Campañas a las que manda el IVR y cómo se llega a cada una */
+export function ivrCampaigns(cfg: IvrConfig): Array<{ id: string; via: string[] }> {
+  const out = new Map<string, string[]>()
+  const add = (a: IvrAction, via: string) => {
+    if (a.type === 'campaign') out.set(a.campaign_id, [...(out.get(a.campaign_id) ?? []), via])
+  }
+  cfg.menus.forEach((m, i) => m.options.forEach((o) => add(o.action, i ? `${m.name}, tecla ${o.digit}` : `tecla ${o.digit}`)))
+  add(cfg.on_fail, 'si no marca nada')
+  return [...out].map(([id, via]) => ({ id, via }))
 }
 
 /** Problema de la configuración que no es de forma (null = se puede activar) */

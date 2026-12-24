@@ -29,17 +29,12 @@ export default function Campanas({ api, me, campaignId, tab, readOnly }) {
 
 function List({ api, readOnly }) {
   const { data, error, reload } = useLoad(() => Promise.all([api.get('cc/campaigns'), api.get('cc/projects')]).then(([c, pr]) => ({ ...c, projectList: pr.items })))
-  const [name, setName] = useState('')
-  const [proj, setProj] = useState('')
   const [filter, setFilter] = useState('')
+  const [find, setFind] = useState('')
   const [editProj, setEditProj] = useState(null)
+  const [newCamp, setNewCamp] = useState(null) // proyecto elegido de inicio ('' = ninguno)
   const [busy, run] = useAction()
   if (!data) return <Loading error={error} />
-  const create = async (e) => {
-    e.preventDefault()
-    const r = await run(() => api.post('cc/campaigns', { name, project_id: proj || null }), 'Campaña creada')
-    if (r) location.hash = `#/campanas/${r.id}`
-  }
   const archive = async (pr) => {
     if (!confirm(`¿Archivar el proyecto «${pr.name}»? Sus campañas archivadas o en borrador quedan sin proyecto visible.`)) return
     if (await run(() => api.put(`cc/projects/${pr.id}`, { status: 'archived' }), 'Proyecto archivado')) reload()
@@ -49,42 +44,43 @@ function List({ api, readOnly }) {
     ...data.projectList.map((pr) => ({ ...pr, items: data.items.filter((c) => c.project_id === pr.id) })),
     { id: '', name: 'Sin proyecto', description: 'Campañas que todavía no están en un proyecto.', items: data.items.filter((c) => !c.project_id) },
   ].filter((g) => (filter ? g.id === (filter === '_none' ? '' : filter) : g.id || g.items.length))
+  // El buscador encuentra campañas, o un proyecto completo por su nombre
+  const q = norm(find)
+  const shown = !q ? groups : groups.map((g) => (g.id && norm(g.name).includes(q) ? g : { ...g, items: g.items.filter((c) => norm(`${c.name} ${c.description}`).includes(q)), partial: true })).filter((g) => !g.partial || g.items.length)
+  const empty = data.items.length === 0 && data.projectList.length === 0
+  const openNew = (projectId) => setNewCamp({ projectId })
   return (
     <>
-      <PageHead title="Proyectos y campañas" sub="Cada proyecto agrupa campañas (por cliente final o línea de negocio). Cada campaña reúne canales, equipo, horario, tipificaciones, formulario, metas y el modo de atención con o sin IA." />
-      {!readOnly && (
-        <div class="card">
-          <div class="row">
-            <form class="cc-row-form" style="flex:1 1 320px;max-width:760px" onSubmit={create}>
-              <input value={name} maxLength={80} required placeholder="Campaña nueva (p. ej. Cobranza Q1)" onInput={(e) => setName(e.target.value)} />
-              <select value={proj} onChange={(e) => setProj(e.target.value)} aria-label="Proyecto de la campaña nueva">
-                <option value="">Sin proyecto</option>
-                {data.projectList.map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
-              </select>
-              <button class="b b-primary" disabled={busy || !name.trim()}><Icon name="plus" size={14} /> Crear campaña</button>
-            </form>
-            <div class="right">
-              <button type="button" class="b b-outline" onClick={() => setEditProj({})}><Icon name="plus" size={14} /> Nuevo proyecto</button>
-            </div>
+      <PageHead title="Proyectos y campañas" sub="Cada proyecto agrupa campañas, por cliente o línea de negocio. Cada campaña tiene sus canales, equipo, horario y metas.">
+        {!readOnly && (
+          <div class="cc-page-acts">
+            <button type="button" class="b b-outline" onClick={() => setEditProj({})}><Icon name="plus" size={14} /> Nuevo proyecto</button>
+            <button type="button" class="b b-primary" onClick={() => openNew(filter === '_none' ? '' : filter)}><Icon name="plus" size={14} /> Nueva campaña</button>
           </div>
-        </div>
-      )}
-      {data.projectList.length > 0 && (
-        <div class="cc-toolbar" style="margin-bottom:12px">
-          <label class="cc-inline">
-            Proyecto
-            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="">Todos</option>
+        )}
+      </PageHead>
+      {!empty && (
+        <div class="cc-find">
+          <input type="search" value={find} placeholder="Buscar campaña o proyecto…" aria-label="Buscar campaña o proyecto" onInput={(e) => setFind(e.target.value)} />
+          {data.projectList.length > 0 && (
+            <select value={filter} aria-label="Filtrar por proyecto" onChange={(e) => setFilter(e.target.value)}>
+              <option value="">Todos los proyectos</option>
               {data.projectList.map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
               <option value="_none">Sin proyecto</option>
             </select>
-          </label>
+          )}
         </div>
       )}
-      {data.items.length === 0 && data.projectList.length === 0 ? (
-        <div class="card"><p class="muted">Todavía no hay proyectos ni campañas. Crea un proyecto para agrupar tus campañas, o crea la primera campaña directamente: nace con un horario de oficina y tipificaciones de ejemplo que puedes cambiar.</p></div>
+      {empty ? (
+        <div class="card cc-dial-empty">
+          <b>Crea tu primera campaña</b>
+          <span class="small">Nace en borrador, con tipificaciones de ejemplo que puedes cambiar. Si atiendes a varios clientes, agrúpalas en proyectos.</span>
+          {!readOnly && <button type="button" class="b b-primary" onClick={() => openNew('')}><Icon name="plus" size={14} /> Nueva campaña</button>}
+        </div>
+      ) : shown.length === 0 ? (
+        <div class="card empty">Nada coincide con tu búsqueda. <button type="button" class="link" onClick={() => { setFind(''); setFilter('') }}>Ver todo</button></div>
       ) : (
-        groups.map((g) => (
+        shown.map((g) => (
           <div key={g.id || 'none'} class="card cc-project">
             <div class="cc-project-head">
               <div>
@@ -99,7 +95,7 @@ function List({ api, readOnly }) {
               )}
             </div>
             {g.items.length === 0 ? (
-              <p class="small muted" style="margin:0">Sin campañas. Crea una arriba eligiendo este proyecto, o mueve una existente desde su configuración.</p>
+              <p class="small muted" style="margin:0">Sin campañas todavía.{g.id && !readOnly && <> <button type="button" class="link" onClick={() => openNew(g.id)}>Crear una aquí</button></>}</p>
             ) : (
               <div class="tbl-wrap">
                 <table class="tbl">
@@ -107,7 +103,7 @@ function List({ api, readOnly }) {
                   <tbody>
                     {g.items.map((c) => (
                       <tr key={c.id} class="cc-click" onClick={() => (location.hash = `#/campanas/${c.id}`)}>
-                        <td><a href={`#/campanas/${c.id}`}><b>{c.name}</b></a><div class="small muted">{date(c.updated_at)}</div></td>
+                        <td><a href={`#/campanas/${c.id}`}><b>{c.name}</b></a>{c.description && <div class="small cc-ellipsis" title={c.description}>{c.description}</div>}<div class="small muted">{date(c.updated_at)}</div></td>
                         <td><span class={'cc-pill ' + (c.status === 'active' ? 'st-ok' : c.status === 'paused' ? 'st-warn' : 'st-off')}>{STATUS[c.status]}</span></td>
                         <td>{c.channels}</td>
                         <td class="small">{data.modes[c.modes.web]}</td>
@@ -123,9 +119,9 @@ function List({ api, readOnly }) {
           </div>
         ))
       )}
-      <div class="card">
-        <div class="card-title">Modos de atención · con IA o sin IA</div>
-        <p class="small muted" style="margin-top:0">La IA es opcional y se activa por campaña y por canal. Todo funciona igual sin ella.{!data.ai_capable && ' Tu Contact Center no tiene el módulo de IA: solo está disponible «Sin IA».'}</p>
+      <details class="card cc-help">
+        <summary>¿Con IA o sin IA? Modos de atención</summary>
+        <p class="small muted">La IA es opcional y se activa por campaña y por canal. Todo funciona igual sin ella.{!data.ai_capable && ' Tu Contact Center no tiene el módulo de IA: solo está disponible «Sin IA».'}</p>
         <div class="cc-modes">
           {Object.entries(MODE_INFO).map(([k, v]) => (
             <div key={k} class={'cc-mode' + (k !== 'human' && !data.ai_capable ? ' off' : '')}>
@@ -135,9 +131,71 @@ function List({ api, readOnly }) {
           ))}
         </div>
         <p class="small" style="margin-bottom:0"><b>Regla de seguridad:</b> si la IA falla o no está configurada, la interacción sigue por la cola humana.</p>
-      </div>
+      </details>
+      {newCamp && <CampaignDialog api={api} projects={data.projectList} projectId={newCamp.projectId} onClose={() => setNewCamp(null)} />}
       {editProj && <ProjectDialog api={api} pr={editProj} onClose={() => setEditProj(null)} onSaved={() => { setEditProj(null); reload() }} />}
     </>
+  )
+}
+
+const norm = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+const ZONES = [
+  ['America/Mexico_City', 'Ciudad de México, Guadalajara, Monterrey'], ['America/Cancun', 'Cancún'], ['America/Chihuahua', 'Chihuahua'], ['America/Mazatlan', 'Mazatlán, La Paz'],
+  ['America/Hermosillo', 'Hermosillo'], ['America/Tijuana', 'Tijuana'], ['America/Guatemala', 'Guatemala, San Salvador, Tegucigalpa'], ['America/Costa_Rica', 'San José (Costa Rica)'],
+  ['America/Panama', 'Panamá'], ['America/Bogota', 'Bogotá'], ['America/Lima', 'Lima'], ['America/Guayaquil', 'Quito, Guayaquil'], ['America/Caracas', 'Caracas'], ['America/Santo_Domingo', 'Santo Domingo'],
+  ['America/Santiago', 'Santiago'], ['America/Argentina/Buenos_Aires', 'Buenos Aires'], ['America/New_York', 'Nueva York, Miami'], ['America/Chicago', 'Chicago, Houston'], ['America/Los_Angeles', 'Los Ángeles'], ['Europe/Madrid', 'Madrid'],
+]
+
+function CampaignDialog({ api, projects, projectId, onClose }) {
+  const [f, setF] = useState({ name: '', project_id: projectId || '', description: '', tz: ZONES[0][0] })
+  const [always, setAlways] = useState(false)
+  const [days, setDays] = useState([1, 2, 3, 4, 5])
+  const [from, setFrom] = useState('09:00')
+  const [to, setTo] = useState('19:00')
+  const [busy, run] = useAction()
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const wrong = always ? null : !days.length ? 'Elige al menos un día.' : from >= to ? 'La hora de inicio debe ser antes de la de fin.' : null
+  const save = async (e) => {
+    e.preventDefault()
+    const body = { name: f.name, project_id: f.project_id || null, description: f.description, schedule: { tz: f.tz, days: always ? [] : days.map((d) => ({ d, from, to })) } }
+    const r = await run(() => api.post('cc/campaigns', body), 'Campaña creada en borrador')
+    if (r) location.hash = `#/campanas/${r.id}`
+  }
+  return (
+    <Modal title="Nueva campaña" onClose={onClose}>
+      <form onSubmit={save}>
+        <Field label="Nombre"><input value={f.name} maxLength={80} required autoFocus onInput={set('name')} placeholder="p. ej. Cobranza Q1" /></Field>
+        <Field label="Proyecto">
+          <select value={f.project_id} onChange={set('project_id')}>
+            <option value="">Sin proyecto</option>
+            {projects.map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
+          </select>
+        </Field>
+        <Field label="Descripción (opcional)"><textarea rows="2" maxLength={300} value={f.description} onInput={set('description')} placeholder="Para quién es o qué se atiende" /></Field>
+        <Field label="Zona horaria"><select value={f.tz} onChange={set('tz')}>{ZONES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></Field>
+        <div class="l" role="group" aria-label="Horario de atención">
+          Horario de atención
+          <label class="check"><input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} /> Siempre abierta, las 24 horas</label>
+          {!always && (
+            <div class="cc-hours">
+              <div class="cc-days">
+                {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+                  <button key={d} type="button" class={days.includes(d) ? 'on' : ''} aria-pressed={days.includes(d)} onClick={() => setDays(days.includes(d) ? days.filter((x) => x !== d) : [...days, d].sort())}>{DAYS[d]}</button>
+                ))}
+              </div>
+              <div class="cc-hours-t">
+                <input type="time" required value={from} aria-label="Desde" onInput={(e) => setFrom(e.target.value)} /> a <input type="time" required value={to} aria-label="Hasta" onInput={(e) => setTo(e.target.value)} />
+              </div>
+            </div>
+          )}
+          <span class="hint">{wrong ? <span class="cc-bad">{wrong}</span> : always ? 'Puedes ponerle horario después.' : 'Si un día tiene otras horas, lo cambias después en «Equipo y horario».'}</span>
+        </div>
+        <div class="cc-modal-foot">
+          <button type="button" class="b b-outline" onClick={onClose}>Cancelar</button>
+          <button class="b b-primary" disabled={busy || !f.name.trim() || Boolean(wrong)}>Crear campaña</button>
+        </div>
+      </form>
+    </Modal>
   )
 }
 
@@ -157,7 +215,7 @@ function ProjectDialog({ api, pr, onClose, onSaved }) {
         <Field label="Nombre"><input value={name} maxLength={80} required autoFocus onInput={(e) => setName(e.target.value)} placeholder="p. ej. Banco Norte · Cobranza" /></Field>
         <Field label="Descripción" hint="Opcional. Para quién es o qué incluye."><textarea rows="2" maxLength={300} value={desc} onInput={(e) => setDesc(e.target.value)} /></Field>
         <div class="cc-modal-foot">
-          <button type="button" class="b" onClick={onClose}>Cancelar</button>
+          <button type="button" class="b b-outline" onClick={onClose}>Cancelar</button>
           <button class="b b-primary" disabled={busy || !name.trim()}>{pr.id ? 'Guardar' : 'Crear proyecto'}</button>
         </div>
       </form>
@@ -239,6 +297,7 @@ function Editor({ api, id, tab, readOnly, me }) {
           </div>
         )}
       </div>
+      <input class="cc-desc-input" value={cfg.description} maxLength={300} disabled={ro} placeholder={ro ? '' : 'Agrega una descripción'} aria-label="Descripción de la campaña" onInput={(e) => up({ description: e.target.value })} />
       {dirty && <div class="alert alert-warn small" style="margin-bottom:12px">Tienes cambios sin guardar.</div>}
       <div class="tabs" role="tablist">
         {TABS.map((x) => <a key={x.id} role="tab" class={'cc-tab' + (t.id === x.id ? ' on' : '')} href={`#/campanas/${id}/${x.id}`}>{x.label}</a>)}

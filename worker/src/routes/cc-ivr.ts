@@ -2,7 +2,8 @@
   API del IVR de entrada (v16) · /v1/cc/...   (la llama routes/cc-ops.ts; permiso «Editar flujos»)
 
     GET    ivrs                        lista, campañas para los destinos y URL de la troncal
-    POST   ivrs                        { name }  nace en pausa con un menú de ejemplo
+    POST   ivrs                        { name, campaign_id? }  nace en pausa; sin campaña, con un menú de ejemplo
+    POST   ivrs/:id/campaigns          { campaign_id }  la agrega al menú principal en la primera tecla libre
     GET    ivrs/:id · PUT · DELETE     { name, status, config }  activo = atiende llamadas en cuanto se guarda
     GET    ivr-calls                   bitácora de entrantes (menú elegido, espera, asesor)
   Prueba sin teléfono (mismo motor que las llamadas reales; ver telephony/ivr.ts)
@@ -19,7 +20,7 @@ import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import { Dialer, type CallRow } from '../telephony/dialer'
 import { NumbersRepo } from '../db/numbers-repo'
-import { checkIvr, IvrEngine, ivrConfig, ivrConfigSchema, partyNumber, sampleIvr, type IvrResult, type IvrRow } from '../telephony/ivr'
+import { addCampaign, checkIvr, ivrCampaigns, IvrEngine, ivrConfig, ivrConfigSchema, nextKey, partyNumber, sampleIvr, type IvrResult, type IvrRow } from '../telephony/ivr'
 import { publicCall, type TelCtx } from './cc-tel'
 
 const MAX_IVRS = 20
@@ -38,24 +39,44 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
   if (sub === 'ivrs' && m === 'GET') {
     x.need('flows.manage')
     const [rows, camps] = await Promise.all([list(), campaigns()])
+    const names = new Map(camps.map((c) => [c.id, c]))
     return json({
       items: rows.map((r) => {
         const c = ivrConfig(r)
-        return { id: r.id, name: r.name, status: r.status, numbers: c?.numbers ?? [], menus: c?.menus.length ?? 0, updated_at: r.updated_at }
+        const to = (c ? ivrCampaigns(c) : []).map((k) => ({ ...k, name: names.get(k.id)?.name ?? null, status: names.get(k.id)?.status ?? null }))
+        return { id: r.id, name: r.name, status: r.status, numbers: c?.numbers ?? [], menus: c?.menus.length ?? 0, campaigns: to, next_key: c && nextKey(c), audio: Boolean(c?.menus[0]!.prompt.audio_url), updated_at: r.updated_at }
       }),
       campaigns: camps.map((c) => ({ id: c.id, name: c.name, status: c.status })),
     })
   }
   if (sub === 'ivrs' && m === 'POST') {
     x.need('flows.manage')
-    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80) }))
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80), campaign_id: z.string().max(64).nullish() }))
+    const camps = await campaigns()
+    const pick = b.campaign_id ? (camps.find((c) => c.id === b.campaign_id) ?? fail(404, 'not_found', 'Campaña no encontrada.')) : null
     if ((await list()).length >= MAX_IVRS) fail(400, 'limit', `Máximo ${MAX_IVRS} IVR por Contact Center.`)
     const id = crypto.randomUUID()
     const t = Date.now()
-    const cfg = sampleIvr(tenant.name, (await campaigns()).filter((c) => c.status === 'active'))
+    const cfg = sampleIvr(tenant.name, pick ? [pick] : camps.filter((c) => c.status === 'active'))
     await q("INSERT INTO cc_ivrs (id, tenant_id, cc_id, name, status, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'paused', ?, ?, ?)", id, tenant.id, cc.id, b.name, JSON.stringify(cfg), t, t).run()
     await x.audit('cc.ivr_created', { ivr_id: id })
     return json({ id })
+  }
+  if ((p = match('ivrs/:id/campaigns', sub)) && m === 'POST') {
+    x.need('flows.manage')
+    const r = await ivrOr404(p.id!)
+    const b = await readJson(request, z.object({ campaign_id: z.string().max(64) }))
+    const camp = (await campaigns()).find((c) => c.id === b.campaign_id) ?? fail(404, 'not_found', 'Campaña no encontrada.')
+    const cfg = ivrConfig(r) ?? fail(400, 'config', 'La configuración de este IVR no es válida. Ábrelo y guárdalo de nuevo.')
+    if (cfg.menus[0]!.options.some((o) => o.action.type === 'campaign' && o.action.campaign_id === camp.id)) fail(409, 'exists', `«${camp.name}» ya está en el menú principal de este IVR.`)
+    const n = addCampaign(cfg, camp) ?? fail(400, 'full', 'El menú principal ya no tiene teclas libres. Abre el IVR y agrega un submenú.')
+    const ok = ivrConfigSchema.safeParse(n.config)
+    if (!ok.success) fail(400, 'config', 'El texto del menú principal quedaría demasiado largo. Abre el IVR y acórtalo.')
+    // Solo si nadie lo guardó mientras tanto: si no, se perderían sus cambios
+    const u = await q('UPDATE cc_ivrs SET config_json = ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND config_json = ?', JSON.stringify(n.config), Date.now(), tenant.id, r.id, r.config_json).run()
+    if (!u.meta.changes) fail(409, 'changed', 'Alguien acaba de cambiar este IVR. Inténtalo de nuevo.')
+    await x.audit('cc.ivr_campaign_added', { ivr_id: r.id, campaign_id: camp.id, digit: n.digit })
+    return json({ digit: n.digit })
   }
   if ((p = match('ivrs/:id', sub))) {
     x.need('flows.manage')
@@ -120,7 +141,7 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
       c.campaign_id ? d.ops.campaign(cc.id, c.campaign_id) : null,
       c.agent_user_id ? q('SELECT COALESCE(name, email) AS n FROM users WHERE tenant_id = ? AND id = ?', tenant.id, c.agent_user_id).first<{ n: string }>() : null,
     ])
-    return json({ call: publicCall(c), steps: r.steps, campaign: camp?.name ?? null, agent: agent?.n ?? null, position: c.status === 'waiting' ? await engine.position(c) : null, dry: d.tel.live })
+    return json({ call: publicCall(c), steps: r.steps, menu: c.ivr_menu, campaign: camp?.name ?? null, agent: agent?.n ?? null, position: c.status === 'waiting' ? await engine.position(c) : null, dry: d.tel.live })
   }
   if ((p = match('ivrs/:id/test', sub)) && m === 'POST') {
     x.need('flows.manage')

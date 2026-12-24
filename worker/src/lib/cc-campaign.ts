@@ -61,6 +61,8 @@ const formField = z.object({
 const retryRule = (retry: boolean) => z.object({ retry: z.boolean().default(retry), gap_min: z.number().int().min(0).max(43_200).nullable().default(null) }).prefault({})
 
 export const campaignConfigSchema = z.object({
+  /** Para quién es o qué se atiende; solo la ve el equipo */
+  description: z.string().trim().max(300).default(''),
   channel_ids: z.array(z.string().max(64)).max(20).default([]),
   voice: z.boolean().default(false),
   email: z.boolean().default(false),
@@ -190,6 +192,17 @@ export function campaignConfig(row: Pick<CampaignRow, 'config_json'> | null | un
 }
 
 /** Plantilla de campaña nueva: horario de oficina y un árbol de tipificaciones de ejemplo */
+/** Problema del horario (null = está bien) */
+export function scheduleProblem(schedule: Pick<CampaignConfig['schedule'], 'tz' | 'days'>): string | null {
+  for (const d of schedule.days) if (d.from >= d.to) return 'En el horario, la hora de inicio debe ser antes de la de fin.'
+  try {
+    new Intl.DateTimeFormat('es-MX', { timeZone: schedule.tz }).format(0)
+  } catch {
+    return 'La zona horaria no es válida.'
+  }
+  return null
+}
+
 export function defaultCampaignConfig(): CampaignConfig {
   return campaignConfigSchema.parse({
     schedule: { tz: 'America/Mexico_City', days: [1, 2, 3, 4, 5].map((d) => ({ d, from: '09:00', to: '19:00' })).concat([{ d: 6, from: '09:00', to: '14:00' }]) },
@@ -231,14 +244,10 @@ export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactC
   const rd = cfg.dialer.redial
   if (rd.enabled && !rd.number) return 'Para activar el remarcado elige el número con el que se marca.'
   if (rd.enabled && !canOut(rd.number)) return `El número de remarcado ${rd.number} no está habilitado para llamadas de salida.`
-  for (const d of cfg.schedule.days) if (d.from >= d.to) return 'En el horario, la hora de inicio debe ser antes de la de fin.'
+  const sch = scheduleProblem(cfg.schedule)
+  if (sch) return sch
   for (const [k, v] of Object.entries(cfg.dialer.auto_codes)) if (v && !findDisposition(cfg, v)) return `La tipificación automática «${k}» (${v}) no está en el árbol de tipificaciones.`
   for (const w of [cfg.dialer.legal_hours.weekdays, cfg.dialer.legal_hours.weekend]) if (w.from >= w.to) return 'En el horario permitido para llamar, la hora de inicio debe ser antes de la de fin.'
-  try {
-    new Intl.DateTimeFormat('es-MX', { timeZone: cfg.schedule.tz }).format(0)
-  } catch {
-    return 'La zona horaria no es válida.'
-  }
   // Un canal solo en una campaña activa
   const active = await new CcOpsRepo(env.DB, tenant.id).activeCampaigns()
   for (const c of active) {

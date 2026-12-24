@@ -114,6 +114,8 @@ Llamada → IVR del número → horario → menú / submenús → campaña → c
 ```
 
 - **Varios IVR** por Contact Center: cada uno con sus números (ver «Números»). El que no tiene números atiende todos los que no tengan otro destino.
+- **Asociar campañas** sin abrir el editor: se elige al crear el IVR, y en la lista «Asociar campaña» la pone en la primera tecla libre del menú principal y agrega su frase.
+- **Mapa** (*IVR → abrir uno → Mapa*): cada menú es una caja y cada tecla una línea a su destino; se arrastra el punto de la tecla para cambiarlo. En rojo, lo que falta. La prueba ilumina el recorrido. Mapa y lista editan la misma configuración.
 - Cada tecla lleva a una **campaña**, a otro **menú** o a un **mensaje** y colgar. Se respeta el horario del IVR y el de la campaña (si la campaña dice «cola» fuera de horario, entra a la cola).
 - **Cola**: mensaje, lugar en la fila, música (la incluida o una URL) y espera máxima. Se reparte en orden de llegada.
 - El asesor se conecta a la campaña en *Marcador* con estado «Disponible». Sigue conectado aunque cambie de sección (una barra le muestra la llamada, la espera o lo que falta tipificar) y sale con «Salir del marcador», al cerrar sesión o la pestaña. Para campañas que no marcan está el modo **Solo entrantes** (*Campañas → Marcador*). Al colgar, tipifica: quien llamó queda como contacto en la lista «Llamadas entrantes».
@@ -128,7 +130,7 @@ Llamada → IVR del número → horario → menú / submenús → campaña → c
 | Traducción a TwiML | `worker/src/telephony/twiml.ts` → `renderSteps`, `holdLoop` |
 | Webhooks | `worker/src/routes/telephony.ts` → `inbound`, `ivr`, `hold`, `conf`, `inbound-status` |
 | API y prueba | `worker/src/routes/cc-ivr.ts` |
-| Pantalla | `apps/cc/Ivr.jsx` |
+| Pantalla | `apps/cc/Ivr.jsx`; mapa: `IvrMapa.jsx` e `ivr-graph.js` |
 
 ### Conectar un número de Twilio
 
