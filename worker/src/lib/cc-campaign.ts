@@ -20,7 +20,7 @@ import { CcOpsRepo, type CampaignRow } from '../db/cc-ops-repo'
 import { ContactCenterRepo } from '../db/cc-repo'
 import { productsOf } from './products'
 import { localToUtc } from './tz'
-import { checkRules, formValues, visibleFields } from './form-rules'
+import { checkRules, formValues, isMark, visibleFields } from './form-rules'
 import type { NumberRow } from '../db/numbers-repo'
 import { propValue, type PersonRow, type PropDef } from '../db/people-repo'
 
@@ -42,9 +42,12 @@ const disposition = z.object({
 const formField = z.object({
   key: z.string().trim().min(1).max(40).regex(/^[a-z0-9_]+$/, 'usa minúsculas, números y guion bajo'),
   label: z.string().trim().min(1).max(80),
-  type: z.enum(['text', 'number', 'date', 'list', 'textarea', 'phone', 'email']),
+  /** tab y section acomodan los campos que siguen: no se llenan */
+  type: z.enum(['text', 'number', 'date', 'list', 'textarea', 'phone', 'email', 'tab', 'section']),
+  /** Ancho en pantallas grandes (null = el de siempre para su tipo) */
+  width: z.enum(['full', 'half', 'third']).nullable().default(null),
   required: z.boolean().default(false),
-  options: z.array(z.string().trim().min(1).max(80)).max(200).default([]),
+  options: z.array(z.string().trim().min(1).max(80)).max(5000).default([]),
   /** Dato del contacto con el que se llena: phone, name, email o una propiedad personalizada */
   prop: z.string().max(40).nullable().default(null),
   /** Al guardar, lo que escriba el asesor actualiza ese dato del contacto (el teléfono nunca cambia) */
@@ -55,7 +58,7 @@ const formField = z.object({
     .nullable()
     .default(null),
   options_by: z
-    .object({ field: z.string().max(40), map: z.record(z.string().max(80), z.array(z.string().trim().min(1).max(80)).max(200)) })
+    .object({ field: z.string().max(40), map: z.record(z.string().max(500), z.array(z.string().trim().min(1).max(80)).max(1000)), strict: z.boolean().default(false) })
     .nullable()
     .default(null),
 })
@@ -89,7 +92,8 @@ export const campaignConfigSchema = z.object({
     .prefault({}),
   dispositions: z.array(disposition).max(40).default([]),
   require_disposition: z.boolean().default(true),
-  form: z.array(formField).max(40).default([]),
+  /** Copia del formulario elegido en form_id: se cambia en Formularios (routes/cc-forms.ts), no aquí */
+  form: z.array(formField).max(80).default([]),
   wrap_sec: z.number().int().min(0).max(1800).default(0),
   /** Mismo teléfono dentro de la ventana = duplicado (0 = siempre), al cargar listas, crear a mano o por API */
   dedup: z
@@ -210,6 +214,12 @@ export function campaignConfig(row: Pick<CampaignRow, 'config_json'> | null | un
   return r.success ? r.data : campaignConfigSchema.parse({})
 }
 
+/** Campos de un formulario compartido, con valores por defecto (también los guardados con versiones anteriores) */
+export function formFields(row: { form_json: string }): CampaignConfig['form'] {
+  const r = campaignConfigSchema.shape.form.safeParse(parseJson<unknown>(row.form_json, []))
+  return r.success ? r.data : []
+}
+
 /** Plantilla de campaña nueva: horario de oficina y un árbol de tipificaciones de ejemplo */
 /** Problema del horario (null = está bien) */
 export function scheduleProblem(schedule: Pick<CampaignConfig['schedule'], 'tz' | 'days'>): string | null {
@@ -233,6 +243,22 @@ export function defaultCampaignConfig(): CampaignConfig {
   })
 }
 
+/** La campaña lleva una copia de su formulario y se lee en cada llamada: un catálogo enorme la haría lenta */
+const MAX_FORM_CHARS = 200_000
+
+/** Problema de un formulario: campos repetidos, listas vacías, vínculos y reglas rotas (null = está bien) */
+export function formProblem(form: CampaignConfig['form'], props: PropDef[]): string | null {
+  if (JSON.stringify(form).length > MAX_FORM_CHARS) return 'El formulario pesa demasiado. Acorta las listas en cascada o divídelas en dos formularios.'
+  const keys = new Set<string>()
+  for (const f of form) {
+    if (keys.has(f.key)) return `El campo «${f.key}» está repetido en el formulario.`
+    keys.add(f.key)
+    if (f.type === 'list' && !f.options.length) return `El campo «${f.label}» es una lista: agrega sus opciones.`
+    if (f.prop && !STD_PROPS.includes(f.prop) && !props.some((p) => p.key === f.prop)) return `El campo «${f.label}» está ligado a una propiedad del contacto que ya no existe.`
+  }
+  return checkRules(form)
+}
+
 /** Errores de una configuración que no tienen que ver con la forma (canales de otro Contact Center, IA no contratada…) */
 export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactCenterRow, cfg: CampaignConfig, selfId: string | null, own: { agents: AgentRow[]; props: PropDef[]; numbers: NumberRow[] }): Promise<string | null> {
   const { agents, props, numbers } = own
@@ -248,15 +274,8 @@ export async function validateCampaign(env: Env, tenant: TenantRow, cc: ContactC
       codes.add(c)
     }
   }
-  const keys = new Set<string>()
-  for (const f of cfg.form) {
-    if (keys.has(f.key)) return `El campo «${f.key}» está repetido en el formulario.`
-    keys.add(f.key)
-    if (f.type === 'list' && !f.options.length) return `El campo «${f.label}» es una lista: agrega sus opciones.`
-    if (f.prop && !STD_PROPS.includes(f.prop) && !props.some((p) => p.key === f.prop)) return `El campo «${f.label}» está ligado a una propiedad del contacto que ya no existe.`
-  }
-  const rules = checkRules(cfg.form)
-  if (rules) return rules
+  const form = formProblem(cfg.form, props)
+  if (form) return form
   const canOut = (n: string) => numbers.some((x) => x.number === n && x.can_out)
   const badOut = [...cfg.dialer.out_numbers, cfg.dialer.caller_id].find((n) => n && !canOut(n))
   if (badOut) return `El número ${badOut} no está habilitado para llamadas de salida en este Contact Center.`
@@ -383,6 +402,7 @@ export function findDisposition(cfg: CampaignConfig, code: string): { code: stri
 /** Valida los valores del formulario de la campaña (solo los campos que se ven). Devuelve el mensaje de error o null. */
 export function validateForm(cfg: CampaignConfig, values: Record<string, unknown>): string | null {
   for (const f of visibleFields(cfg.form, values)) {
+    if (isMark(f)) continue
     const v = values[f.key]
     const empty = v == null || String(v).trim() === ''
     if (f.required && empty) return `Falta «${f.label}».`

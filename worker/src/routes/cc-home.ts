@@ -6,7 +6,7 @@
     PUT home    { guide_hidden }  oculta o vuelve a mostrar la guía
     PUT brand   { name?, logo? }  nombre y logo que se ven en el menú (propietario y administradores)
                 logo = data URL de PNG, JPG o WEBP; null lo quita
-    GET logo    ?cc=&v=  la imagen; v cambia con cada logo nuevo, así que se guarda en caché
+    GET logo    ?cc=&v=&of=  la imagen (of = el de una campaña o un proyecto: lib/cc-logos.ts); v cambia con cada logo nuevo, así que se guarda en caché
 */
 import { z } from 'zod'
 import type { CampaignRow } from '../db/cc-ops-repo'
@@ -16,6 +16,7 @@ import { NumbersRepo, type NumberRow } from '../db/numbers-repo'
 import { AgendaRepo, OVERDUE_MS } from '../db/agenda-repo'
 import { parseJson } from '../db/types'
 import { campaignConfig, inSchedule } from '../lib/cc-campaign'
+import { checkLogo, decodeLogo, LOGO_REQUEST, logoBody } from '../lib/cc-logos'
 import { ccSettings } from '../lib/cc-perms'
 import { buildLive } from '../lib/cc-reports'
 import { fail, json, readJson } from '../lib/http'
@@ -24,7 +25,6 @@ import { ivrCampaigns, ivrConfig, type IvrRow } from '../telephony/ivr'
 import type { TelCtx } from './cc-tel'
 
 const HOME_TZ = 'America/Mexico_City'
-const MAX_LOGO = 200_000
 /** Una llamada recién formada no es alerta: se le da tiempo a que la tome alguien */
 const WAIT_ALERT_MS = 20_000
 /** Se formó para hablar con un asesor y terminó sin hacerlo */
@@ -84,20 +84,21 @@ export async function ccHomeRoutes(x: TelCtx & { team: () => Promise<Array<{ id:
 
   if (sub === 'logo' && m === 'GET') {
     x.check()
-    const r = await q('SELECT data_url FROM cc_logos WHERE tenant_id = ? AND cc_id = ?', tenant.id, cc.id).first<{ data_url: string }>()
+    const of = x.url.searchParams.get('of')
+    const r = of
+      ? await q('SELECT data_url FROM cc_owner_logos WHERE tenant_id = ? AND cc_id = ? AND owner_id = ?', tenant.id, cc.id, of).first<{ data_url: string }>()
+      : await q('SELECT data_url FROM cc_logos WHERE tenant_id = ? AND cc_id = ?', tenant.id, cc.id).first<{ data_url: string }>()
     const img = decodeLogo(r?.data_url ?? '')
-    if (!img) return fail(404, 'not_found', 'Este Contact Center no tiene logo.')
+    if (!img) return fail(404, 'not_found', 'No hay logo.')
     return new Response(img.bytes, { headers: { 'Content-Type': img.type, 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" } })
   }
 
   if (sub === 'brand' && m === 'PUT') {
     x.check()
     if (!x.isAdmin) fail(403, 'forbidden', 'Solo un administrador puede cambiar el nombre y el logo.')
-    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(60).optional(), logo: z.string().max(Math.ceil(MAX_LOGO * 1.4)).nullable().optional() }), 300_000)
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(60).optional(), logo: logoBody.nullable().optional() }), LOGO_REQUEST)
     if (b.logo) {
-      const img = decodeLogo(b.logo)
-      if (!img) return fail(400, 'logo_type', 'El logo debe ser una imagen PNG, JPG o WEBP.')
-      if (img.bytes.length > MAX_LOGO) fail(400, 'logo_size', 'El logo pesa demasiado. Usa una imagen más chica.')
+      checkLogo(b.logo)
       const t = Date.now()
       await q('INSERT OR REPLACE INTO cc_logos (cc_id, tenant_id, data_url, updated_at) VALUES (?, ?, ?, ?)', cc.id, tenant.id, b.logo, t).run()
       await saveSettings({ logo_v: t })
@@ -207,18 +208,4 @@ export async function ccHomeRoutes(x: TelCtx & { team: () => Promise<Array<{ id:
     }
   }
   return null
-}
-
-/** Data URL → bytes. Solo imágenes de mapa de bits, y que de verdad lo sean */
-function decodeLogo(dataUrl: string): { type: string; bytes: Uint8Array } | null {
-  const mm = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/)
-  if (!mm) return null
-  let bin: string
-  try {
-    bin = atob(mm[2]!)
-  } catch {
-    return null
-  }
-  const ok = mm[1] === 'image/png' ? bin.startsWith('\x89PNG') : mm[1] === 'image/jpeg' ? bin.startsWith('\xff\xd8\xff') : bin.startsWith('RIFF') && bin.slice(8, 12) === 'WEBP'
-  return ok ? { type: mm[1]!, bytes: Uint8Array.from(bin, (c) => c.charCodeAt(0)) } : null
 }

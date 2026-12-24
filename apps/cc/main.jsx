@@ -11,6 +11,7 @@
     #/supervision            supervisión en vivo, colas y respuestas rápidas
     #/supervision/tv[/<id>]  modo TV para la pantalla del piso (id = una campaña)
     #/campanas[/<id>/<tab>]  proyectos y campañas: canales, equipo, horario, tipificaciones, formulario, metas, modos, marcador
+    #/formularios[/<id>]     formularios que llenan los asesores; cada uno sirve para varias campañas
     #/flujos[/<id>]          editor de flujos
     #/numeros                a dónde entra cada número y con cuáles se marca
     #/ivr[/<id>]             IVR de entrada: menú por teclas, consultas a la API del cliente, cola de espera, horario y troncal
@@ -55,6 +56,7 @@ import Agenda, { AgendaDock, useAgenda } from './Agenda.jsx'
 import Numeros from './Numeros.jsx'
 import { clearDrafts } from './draft.jsx'
 import Contactos from './Contactos.jsx'
+import Formularios from './Formularios.jsx'
 import Flujos from './Flujos.jsx'
 import Ivr from './Ivr.jsx'
 import Plantillas from './Plantillas.jsx'
@@ -102,6 +104,7 @@ const SECTIONS = [
   { id: 'acceso', label: 'Roles y acceso', perm: 'access.manage', hub: 'people' },
   { id: 'seguridad', label: 'Seguridad', roles: ['owner'], hub: 'people' },
   { id: 'marca', label: 'Marca', roles: ADMIN, hub: 'people' },
+  { id: 'formularios', label: 'Formularios', icon: 'report', perm: 'campaigns.manage', group: 'Configuración' },
   // No va en la lista: se abre desde el menú de la persona, abajo
   { id: 'cuenta', label: 'Mi cuenta', menu: false, roles: ['owner', 'editor', 'supervisor', 'agent', 'backoffice'], group: null },
 ]
@@ -297,6 +300,7 @@ function ContactCenter({ me, logout, reloadMe }) {
   else if (s.id === 'contactos') view = <Contactos key={r.a || 'list'} api={api} me={cme} personId={r.a} readOnly={readOnly} agenda={agenda} callNow={callNow} />
   else if (s.id === 'supervision') view = <Supervision api={api} me={cme} sp={softphone} boot={boot} chat={inboxOn} reloadBoot={loadBoot} readOnly={readOnly} />
   else if (s.id === 'campanas') view = <Campanas key={r.a || 'list'} api={api} me={cme} campaignId={r.a} tab={r.b} readOnly={readOnly} />
+  else if (s.id === 'formularios') view = <Formularios key={`${boot.cc.id}${r.a || 'list'}`} api={api} id={r.a} campaignId={r.b} readOnly={readOnly} />
   else if (s.id === 'flujos') view = <Flujos key={r.a || 'list'} api={api} flowId={r.a} readOnly={readOnly} />
   else if (s.id === 'ivr') view = <Ivr key={r.a || 'list'} api={api} ivrId={r.a} readOnly={readOnly} />
   else if (s.id === 'plantillas') view = <Plantillas api={api} readOnly={readOnly} />

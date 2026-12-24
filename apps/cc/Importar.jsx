@@ -6,7 +6,7 @@ import { useState } from 'preact/hooks'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, useAction, useLoad } from '../portal/sections/common.jsx'
 import { PROP_TYPES, PersonFields } from './Contactos.jsx'
-import { Modal, download, parseCsv } from './lib.jsx'
+import { Modal, csvCell, download, parseCsv } from './lib.jsx'
 
 const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40)
 const FIXED = [['phone', 'Teléfono'], ['name', 'Nombre'], ['email', 'Correo']]
@@ -19,12 +19,6 @@ export const DUP_TEXT = { skip: 'se omiten', update: 'se actualizan sus datos', 
 const DUP_DONE = { skip: 'omitidos', update: 'actualizados', retry: 'actualizados y de vuelta en la lista' }
 const UNIT = { minutes: ['minuto', 'minutos'], hours: ['hora', 'horas'], days: ['día', 'días'] }
 export const dedupText = (d) => `Un teléfono que ya está en la campaña${d.window ? ` desde hace menos de ${d.window} ${UNIT[d.unit][d.window === 1 ? 0 : 1]}` : ''} es duplicado: ${d.window ? '' : 'siempre '}${DUP_TEXT[d.action]}.`
-
-const cell = (v) => {
-  const s = v == null ? '' : String(v)
-  const safe = /^[=+\-@\t\r]/.test(s) && !/^\+\d+$/.test(s) ? `'${s}` : s
-  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
-}
 
 /** A qué dato va cada columna, por su nombre */
 function guess(cols, props) {
@@ -87,7 +81,7 @@ export function ImportDialog({ api, c, onClose, done }) {
   const report = () => {
     const issues = [...res.errors.map((x) => ({ ...x, r: 'No se importó' })), ...res.warnings.map((x) => ({ ...x, r: 'Se importó sin ese dato' }))].sort((a, b) => a.row - b.row)
     // El renglón se cuenta como en Excel: el 1 es el encabezado
-    download(`${name}-errores.csv`, [['renglon', 'campo', 'valor', 'motivo', 'resultado', ...cols], ...issues.map((x) => [x.row + 1, x.field, x.value, x.reason, x.r, ...cols.map((k) => rows[x.row - 1]?.[k])])].map((l) => l.map(cell).join(',')).join('\r\n'))
+    download(`${name}-errores.csv`, [['renglon', 'campo', 'valor', 'motivo', 'resultado', ...cols], ...issues.map((x) => [x.row + 1, x.field, x.value, x.reason, x.r, ...cols.map((k) => rows[x.row - 1]?.[k])])].map((l) => l.map(csvCell).join(',')).join('\r\n'))
   }
   if (res)
     return (

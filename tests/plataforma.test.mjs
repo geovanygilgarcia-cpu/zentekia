@@ -1388,13 +1388,15 @@ test('contact center v13: campañas, tipificación, postllamada, supervisión, r
   assert.ok(base.config.dispositions.length >= 3, 'la campaña nace con tipificaciones de ejemplo')
   const cfg = { ...base.config, channel_ids: [ch.id], schedule: { ...base.config.schedule, days: [] }, wrap_sec: 2, dialer: { ...base.config.dialer, legal_hours: { ...base.config.dialer.legal_hours, enabled: false } }, form: [{ key: 'monto', label: 'Monto prometido', type: 'number', required: true, options: [] }, { key: 'medio', label: 'Medio de pago', type: 'list', required: false, options: ['Tarjeta', 'Transferencia'] }] }
   assert.equal((await ag1.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: cfg })).status, 403, 'un agente no configura campañas')
-  const bad = await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: { ...cfg, form: [{ key: 'medio', label: 'Medio', type: 'list', required: false, options: [] }] } })
-  assert.equal(bad.json.error.code, 'config')
-  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: cfg })).status, 200)
+  const bad = await own.post(`${pd}/v1/cc/forms`, { name: 'Malo', form: [{ key: 'medio', label: 'Medio', type: 'list', required: false, options: [] }] })
+  assert.equal(bad.json.error.code, 'form')
+  const lib = await own.post(`${pd}/v1/cc/forms`, { name: 'Cobranza', form: cfg.form })
+  assert.equal(lib.status, 200, lib.text)
+  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: cfg, form_id: lib.json.id })).status, 200)
   assert.equal((await own.post(`${pd}/v1/cc/campaigns/${camp.json.id}/status`, { status: 'active' })).status, 200)
   // un canal no puede estar en dos campañas activas
   const c2 = (await own.post(`${pd}/v1/cc/campaigns`, { name: 'Otra' })).json.id
-  await own.put(`${pd}/v1/cc/campaigns/${c2}`, { config: { ...cfg } })
+  assert.equal((await own.put(`${pd}/v1/cc/campaigns/${c2}`, { config: cfg, form_id: lib.json.id })).status, 200)
   assert.equal((await own.post(`${pd}/v1/cc/campaigns/${c2}/status`, { status: 'active' })).json.error.code, 'config')
 
   // ---------- agente: estado, atención, tipificación obligatoria y postllamada ----------
@@ -1552,7 +1554,7 @@ test('contact center v13: campañas, tipificación, postllamada, supervisión, r
 
   // ---------- calidad ----------
   const form = await sup.post(`${pd}/v1/cc/qa/forms`, { name: 'Cobranza', criteria: [{ key: 'saludo', label: 'Saludo', weight: 20 }, { key: 'solucion', label: 'Resolvió', weight: 80, critical: true }] })
-  assert.equal(form.status, 200, form.text)
+  assert.equal(lib.status, 200, lib.text)
   const sample = (await sup.get(`${pd}/v1/cc/qa/sample?days=1&n=5`)).json.items
   assert.ok(sample.some((s) => s.id === v1.conv), 'el muestreo no trae la conversación cerrada')
   const ev = await sup.post(`${pd}/v1/cc/qa/evals`, { form_id: form.json.id, conversation_id: v1.conv, scores: { saludo: 1, solucion: 0.5 }, comment: 'Bien' })
@@ -2126,8 +2128,9 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
   // ---- El formulario ya conoce a quien llama ----
   const field = (key, label, type = 'text', options = []) => ({ key, label, type, required: false, options })
   const setFormOf = async (id, form) => {
-    const c = (await own.get(`${pd}/v1/cc/campaigns/${id}`)).json.config
-    assert.equal((await own.put(`${pd}/v1/cc/campaigns/${id}`, { config: { ...c, form } })).status, 200)
+    const lib = await own.post(`${pd}/v1/cc/forms`, { name: `Formulario ${form.length}-${form.at(-1).options.length}`, form })
+    assert.equal(lib.status, 200, lib.text)
+    assert.equal((await own.put(`${pd}/v1/cc/campaigns/${id}`, { form_id: lib.json.id })).status, 200)
   }
   // Como los arma la gente: «Teléfono» de tipo texto y antes otro campo de tipo teléfono
   const fields = [field('nombre', 'Nombre'), field('emial', 'Emial'), field('contacto_2', 'Contacto 2', 'phone'), field('telefono', 'Teléfono'), field('plan', 'Plan', 'list', ['Básico', 'Pro'])]
@@ -2151,7 +2154,9 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
     } }
   }
   const k1 = await attend(ag1, 'CAk1', '+525533339999', '1', ventas)
-  assert.deepEqual(k1.known, { form: { telefono: '+525533339999' }, name: null, saved_at: null, draft: null }, 'primera vez: solo el número')
+  const { fields: asked, logo, ...known } = k1.known
+  assert.deepEqual([asked.map((f) => f.key), logo], [fields.map((f) => f.key), null])
+  assert.deepEqual(known, { form: { telefono: '+525533339999' }, name: null, saved_at: null, draft: null }, 'primera vez: solo el número')
   assert.equal((await ag2.get(`${pd}/v1/cc/dialer/contacts/${k1.contact.id}/form`)).status, 404, 'solo quien lo atiende')
   await k1.done({ nombre: 'Rosa Díaz', emial: 'rosa@correo.mx', telefono: '5511112222', plan: 'Pro' })
   // Vuelve a llamar y la atiende otra persona
@@ -2445,15 +2450,22 @@ async function ccTeam(prefix, users) {
   for (const c of bulk.json.created) out[c.login.split('@')[0]] = await login(c.login.split('@')[0], c.password)
   return out
 }
+/** Formulario compartido */
+async function ccForm(own, name, form) {
+  const r = await own.cc('POST', 'forms', { name, form })
+  assert.equal(r.status, 200, r.text)
+  return r.json.id
+}
 /** Campaña activa, sin horario, con el marcador que se pida */
 async function ccCampaign(own, name, patch = {}, dialer = {}) {
   const id = (await own.cc('POST', 'campaigns', { name })).json.id
   const base = (await own.cc('GET', `campaigns/${id}`)).json.config
   const config = { ...base, voice: true, wrap_sec: 0, schedule: { ...base.schedule, days: [] }, ...patch, dialer: { ...base.dialer, mode: 'preview', legal_hours: { ...base.dialer.legal_hours, enabled: false }, ...dialer } }
-  const r = await own.cc('PUT', `campaigns/${id}`, { config })
+  const form_id = patch.form ? await ccForm(own, name, patch.form) : undefined
+  const r = await own.cc('PUT', `campaigns/${id}`, { config, form_id })
   assert.equal(r.status, 200, r.text)
   assert.equal((await own.cc('POST', `campaigns/${id}/status`, { status: 'active' })).status, 200)
-  return { id, config }
+  return { id, config, form_id }
 }
 
 test('contactos v21: normalizar teléfonos y valores de propiedades (unidad)', async () => {
@@ -2641,11 +2653,11 @@ test('contact center v22: formulario ligado al contacto, versiones, borrador y c
     field('motivo', 'text', { label: 'Motivo', required: true, show_if: { field: 'interes', op: 'is', values: ['No'] } }),
   ]
   const channel = (await own.cc('GET', 'channels')).json.items[0]
-  const { id: camp, config } = await ccCampaign(own, 'Créditos', { form, channel_ids: [channel.id] })
-  const put = (c) => own.cc('PUT', `campaigns/${camp}`, { config: c })
+  const { id: camp, config, form_id } = await ccCampaign(own, 'Créditos', { form, channel_ids: [channel.id] })
+  const put = async (form) => own.cc('PUT', `forms/${form_id}`, { name: 'Créditos', form, version: (await own.cc('GET', `forms/${form_id}`)).json.version })
   // El servidor no acepta reglas rotas ni vínculos con propiedades que no existen
-  assert.equal((await put({ ...config, form: [form[2], form[1]] })).status, 400)
-  assert.match((await put({ ...config, form: [{ ...form[0], prop: 'no_existe' }] })).text, /ya no existe/)
+  assert.equal((await put([form[2], form[1]])).status, 400)
+  assert.match((await put([{ ...form[0], prop: 'no_existe' }])).text, /ya no existe/)
 
   const add = await own.cc('POST', `campaigns/${camp}/contacts`, { phone: '5511110005', name: 'Ana', props: { edad: 30 } })
   const person = add.json.person.id
@@ -2673,8 +2685,8 @@ test('contact center v22: formulario ligado al contacto, versiones, borrador y c
 
   // Cambia el formulario: la interacción vieja se sigue leyendo con las etiquetas de su versión
   const v2 = [{ ...form[0], label: 'Años cumplidos', sync: false }, form[1]]
-  assert.equal((await put({ ...config, form: v2 })).status, 200)
-  assert.equal((await put({ ...config, form: v2, wrap_sec: 5 })).status, 200, 'otro cambio no crea versión')
+  assert.equal((await put(v2)).status, 200)
+  assert.equal((await own.cc('PUT', `campaigns/${camp}`, { config: { ...config, wrap_sec: 5 }, form_id })).status, 200, 'otro cambio no crea versión')
   const wk = (await widgetChat(channel.widget_key, new URL(BASE).origin, 'Hola')).conv
   assert.equal((await own.put(`/p/form-${run}/v1/conversations/${wk}/lead`, { contact_phone: '5511110005' })).status, 200)
   const w = (await own.cc('GET', `conversations/${wk}/work`)).json
@@ -2686,6 +2698,123 @@ test('contact center v22: formulario ligado al contacto, versiones, borrador y c
   assert.equal((await own.cc('GET', `people/${person}`)).json.props.edad, '32', 'sin «actualizar» la ficha no cambia')
   const h = (await own.cc('GET', `people/${person}/history`)).json.items.filter((x) => x.type === 'disposition')
   assert.deepEqual(h.map((x) => x.form), [[{ label: 'Años cumplidos', value: '50' }, { label: '¿Le interesa?', value: 'Sí' }], [{ label: 'Edad', value: '32' }, { label: '¿Le interesa?', value: 'Sí' }]])
+})
+
+test('formularios v26: listas en cascada, pestañas y secciones (unidad)', async () => {
+  const m = await unit("export * from './worker/src/lib/form-rules.ts'; export * from './worker/src/lib/form-catalog.ts'; export { campaignConfigSchema, validateForm, formProblem } from './worker/src/lib/cc-campaign.ts'")
+  // «Sedán» existe en las dos marcas, con años distintos
+  const rows = [['Honda', 'Sedán', '2019-2021'], ['Nissan', 'Sedán', '2015 | 2016'], ['honda', 'CR-V', '2020'], ['Tesla'], ['Honda', 'Sedán', '2019']]
+  const { levels, error } = m.buildCatalog(rows, 3)
+  assert.equal(error, null)
+  assert.deepEqual(levels[0].options, ['Honda', 'Nissan', 'Tesla'], 'sin repetir por mayúsculas')
+  assert.deepEqual(levels[1].map, { Honda: ['Sedán', 'CR-V'], Nissan: ['Sedán'] })
+  assert.deepEqual(levels[2].map, { 'Honda › Sedán': ['2019', '2020', '2021'], 'Nissan › Sedán': ['2015', '2016'], 'Honda › CR-V': ['2020'] })
+  assert.match(m.buildCatalog([['Honda', '', '2020']], 3).error, /Renglón 1/)
+  const f = (key, type, x = {}) => ({ key, label: key, type, required: false, options: [], ...x })
+  const list = (key, i, from) => f(key, 'list', { required: true, options: levels[i].options, options_by: from ? { field: from, map: levels[i].map, strict: true } : null })
+  const cfg = m.campaignConfigSchema.parse({
+    form: [
+      f('nombre', 'text'),
+      f('auto', 'tab'), list('marca', 0), list('modelo', 1, 'marca'), list('anio', 2, 'modelo'),
+      f('credito', 'tab', { show_if: { field: 'marca', op: 'is', values: ['Honda'] } }), f('ingresos', 'number', { required: true }),
+      f('aval', 'section'), f('nombre_aval', 'text'),
+      f('cierre', 'tab'), f('notas', 'textarea'),
+    ],
+  })
+  assert.equal(m.formProblem(cfg.form, []), null)
+  const see = (v) => m.visibleFields(cfg.form, v)
+  const opts = (v, k) => see(v).find((x) => x.key === k)?.options
+  assert.deepEqual(opts({}, 'modelo'), [], 'sin marca no hay modelos')
+  assert.deepEqual(opts({ marca: 'Nissan', modelo: 'Sedán' }, 'anio'), ['2015', '2016'])
+  assert.deepEqual(opts({ marca: 'Honda', modelo: 'Sedán' }, 'anio'), ['2019', '2020', '2021'])
+  assert.equal(opts({ marca: 'Tesla' }, 'modelo'), undefined, 'una marca sin modelos no los pide')
+  assert.deepEqual(m.formValues(cfg.form, { marca: 'Nissan', modelo: 'Sedán', anio: '2019' }), { marca: 'Nissan', modelo: 'Sedán' }, 'un año de otra marca no se guarda')
+  // Una pestaña que no toca se lleva todo lo suyo; las siguientes siguen
+  assert.deepEqual(see({ marca: 'Tesla' }).map((x) => x.key), ['nombre', 'auto', 'marca', 'cierre', 'notas'])
+  assert.deepEqual(see({ marca: 'Honda' }).map((x) => x.key).slice(-6), ['credito', 'ingresos', 'aval', 'nombre_aval', 'cierre', 'notas'])
+  assert.equal(m.validateForm(cfg, { marca: 'Tesla' }), null)
+  assert.match(m.validateForm(cfg, { marca: 'Honda', modelo: 'CR-V', anio: '2020' }), /ingresos/)
+  assert.deepEqual(m.formValues(cfg.form, { auto: 'x', aval: 'x', nombre: 'Ana' }), { nombre: 'Ana' }, 'una pestaña no guarda valor')
+  // De regreso a renglones da el mismo catálogo
+  const chain = m.catalogChain(cfg.form, 'modelo')
+  assert.deepEqual(chain.map((x) => x.key), ['marca', 'modelo', 'anio'])
+  assert.deepEqual(m.catalogRows(chain).slice(0, 2), [['Honda', 'Sedán', '2019-2021'], ['Honda', 'CR-V', '2020']])
+  assert.deepEqual(m.buildCatalog(m.catalogRows(chain), 3).levels.map((l) => l.map), levels.map((l) => l.map))
+  // Quitar una marca que otra lista usa se avisa
+  assert.match(m.checkRules(cfg.form.map((x) => (x.key === 'marca' ? { ...x, options: ['Honda'] } : x))), /ya no es una opción/)
+})
+
+test('contact center v26: un formulario para varias campañas, su logo y lo que ya se sabe de quien llama', async () => {
+  const { own, ag1, pd, ccId } = await ccTeam('comp', [['ag1', 'agent']])
+  const field = (key, type, x = {}) => ({ key, label: key, type, required: false, options: [], ...x })
+  const v1 = [field('pedido', 'text'), field('direccion', 'textarea')]
+  assert.equal((await ag1.cc('GET', 'forms')).status, 403)
+  const { id: a, form_id } = await ccCampaign(own, 'Norte', { form: v1 })
+  const b = (await own.cc('POST', 'campaigns', { name: 'Sur', form_id })).json.id
+  const camp = async (id) => (await own.cc('GET', `campaigns/${id}`)).json
+  const keys = async (id) => (await camp(id)).config.form.map((f) => f.key)
+  assert.deepEqual([await keys(a), await keys(b)], [['pedido', 'direccion'], ['pedido', 'direccion']])
+  assert.deepEqual((await own.cc('GET', 'forms')).json.items.map((f) => [f.name, f.fields, f.campaigns.map((c) => c.name)]), [['Norte', 2, ['Norte', 'Sur']]])
+
+  // Se cambia una vez y llega a las dos
+  const put = (form, version) => own.cc('PUT', `forms/${form_id}`, { name: 'Pedidos', form, version })
+  const next = [...v1, field('correo', 'email')]
+  assert.equal((await put(next, 1)).status, 200)
+  assert.deepEqual([(await keys(a)).at(-1), (await keys(b)).at(-1)], ['correo', 'correo'])
+  assert.equal((await put(v1, 1)).status, 409, 'alguien más lo cambió')
+  assert.equal((await own.cc('POST', 'forms', { name: 'pedidos', form: [] })).status, 409, 'nombre repetido')
+  // Una pestaña vieja que todavía manda los campos dentro de la campaña
+  const old = await own.cc('PUT', `campaigns/${a}`, { config: { ...(await camp(a)).config, form: v1 } })
+  assert.deepEqual([old.status, old.json.error.code], [409, 'form_moved'])
+  assert.equal((await own.cc('PUT', `campaigns/${a}`, { config: (await camp(a)).config })).status, 200)
+  assert.equal((await keys(a)).length, 3)
+
+  // En uso no se borra; al soltarlo, sí. Otro cliente no lo ve
+  assert.match((await own.cc('DELETE', `forms/${form_id}`)).text, /«Norte», «Sur»/)
+  const other = await ccTeam('compb', [['ag1', 'agent']])
+  assert.equal((await other.own.cc('GET', `forms/${form_id}`)).status, 404)
+  assert.equal((await other.own.cc('POST', 'campaigns', { name: 'X', form_id })).status, 404)
+  assert.equal((await own.cc('PUT', `campaigns/${b}`, { form_id: null })).status, 200)
+  assert.deepEqual(await keys(b), [])
+
+  // Logo: el de la campaña, si no el del proyecto
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  const project = (await own.cc('POST', 'projects', { name: 'Cliente' })).json.id
+  assert.equal((await ag1.cc('PUT', `campaigns/${a}/logo`, { logo: png })).status, 403)
+  assert.equal((await own.cc('PUT', `projects/${project}/logo`, { logo: 'data:image/svg+xml;base64,AAAA' })).status, 400)
+  assert.equal((await own.cc('PUT', `projects/${project}/logo`, { logo: png })).status, 200)
+  assert.equal((await camp(a)).logo, null)
+  await own.cc('PUT', `campaigns/${a}`, { project_id: project })
+  assert.match((await camp(a)).logo, new RegExp(`of=${project}`))
+  assert.equal((await own.cc('PUT', `campaigns/${a}/logo`, { logo: png })).status, 200)
+  const logo = (await camp(a)).logo
+  assert.match(logo, new RegExp(`cc=${ccId}&of=${a}`))
+  const img = await ag1.get(`${pd}/v1/${logo}`)
+  assert.deepEqual([img.status, img.headers.get('content-type')], [200, 'image/png'])
+  assert.equal((await other.own.get(`${other.pd}/v1/cc/logo?of=${a}`)).status, 404)
+
+  // El asesor: vacío la primera vez; la segunda, lo que se capturó, y puede completar lo que faltó
+  await own.cc('POST', `campaigns/${a}/contacts`, { phone: '5511110077', name: 'Ana' })
+  const turn = async (form) => {
+    const k = (await ag1.cc('POST', 'dialer/next', { campaign_id: a })).json.contact
+    const open = (await ag1.cc('GET', `dialer/contacts/${k.id}/form`)).json
+    assert.equal((await ag1.cc('POST', `dialer/contacts/${k.id}/result`, { code: 'volver_a_llamar', form: { ...open.form, ...form } })).status, 200)
+    return open
+  }
+  const first = await turn({ pedido: 'Dos kilos' })
+  assert.deepEqual([first.form, first.logo, first.fields.map((f) => f.key)], [{}, logo, ['pedido', 'direccion', 'correo']])
+  sql(`UPDATE cc_contacts SET next_at = 0 WHERE campaign_id = '${a}'`)
+  assert.deepEqual((await turn({ direccion: 'Calle 5' })).form, { pedido: 'Dos kilos' })
+  sql(`UPDATE cc_contacts SET next_at = 0 WHERE campaign_id = '${a}'`)
+  const third = await turn({})
+  assert.deepEqual(third.form, { pedido: 'Dos kilos', direccion: 'Calle 5' })
+  // La sesión se pide cada pocos segundos: sin los campos, salvo para pestañas de la versión anterior
+  assert.equal((await ag1.cc('GET', `dialer/session?slim=1&campaign=${a}`)).json.campaign.form, undefined)
+  assert.equal((await ag1.cc('GET', `dialer/session?campaign=${a}`)).json.campaign.form.length, 3)
+
+  assert.equal((await own.cc('POST', `campaigns/${a}/status`, { status: 'archived' })).status, 200)
+  assert.equal((await own.cc('DELETE', `forms/${form_id}`)).status, 200)
+  assert.equal((await keys(a)).length, 3, 'la campaña archivada conserva su copia para leer su historial')
 })
 
 test('números, reintentos y agendas v23: zona horaria, prioridad y reglas por resultado (unidad)', async () => {
@@ -3160,6 +3289,24 @@ function put(db, table, row) {
 let liveN = 0
 /** Copia nueva cada vez: ensureSchema recuerda que ya corrió, y cada prueba trae su base */
 const liveModules = () => unit(`export const n = ${++liveN}; ` + "export { ensureSchema } from './worker/src/db/schema.ts'; export { Dialer } from './worker/src/telephony/dialer.ts'; export { AgendaRepo } from './worker/src/db/agenda-repo.ts'; export { campaignConfigSchema } from './worker/src/lib/cc-campaign.ts'; export { sampleIvr } from './worker/src/telephony/ivr.ts'; export { inboundCheck, scheduleGaps, scheduleText } from './worker/src/telephony/inbound-check.ts'")
+
+test('formularios v26: los que ya vivían dentro de cada campaña pasan al apartado sin perder nada', async () => {
+  const db = await memoryDb()
+  await (await liveModules()).ensureSchema(db)
+  const form = JSON.stringify([{ key: 'pedido', label: 'Pedido', type: 'text', required: true, options: [] }])
+  const camp = (id, status, form) => put(db, 'cc_campaigns', { id, tenant_id: 't', cc_id: 'cc', name: `Campaña ${id}`, status, config_json: `{"form":${form}}`, created_at: 1, updated_at: 1 })
+  camp('a', 'active', form)
+  camp('b', 'draft', '[]')
+  camp('c', 'archived', form)
+  // La base queda como estaba en la v25; se actualiza dos veces, como si la segunda viniera de una versión posterior
+  for (let i = 0; i < 2; i++) {
+    db.raw.prepare("UPDATE meta SET v = '25' WHERE k = 'schema'").run()
+    await (await liveModules()).ensureSchema(db)
+    const all = (q) => db.raw.prepare(q).all().map((r) => Object.values(r))
+    assert.deepEqual(all('SELECT id, form_id, config_json FROM cc_campaigns ORDER BY id'), [['a', 'f-a', `{"form":${form}}`], ['b', null, '{"form":[]}'], ['c', null, `{"form":${form}}`]])
+    assert.deepEqual(all('SELECT id, tenant_id, cc_id, name, form_json, version FROM cc_forms'), [['f-a', 't', 'cc', 'Campaña a', form, 1]])
+  }
+})
 
 test('agenda con telefonía real: sin número de salida no sale, sigue pendiente y el contacto no queda abierto', async (t) => {
   const calls = []

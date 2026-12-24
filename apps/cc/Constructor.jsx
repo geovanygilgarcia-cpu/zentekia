@@ -1,11 +1,15 @@
 /*
-  Constructor del formulario de una campaña: campos, vínculo con los datos del contacto y campos dependientes.
-  Las reglas las aplica lib/form-rules.ts, el mismo código que usa el servidor; «Vista previa» es el formulario real.
+  Constructor de un formulario (sección «Formularios»): campos, pestañas, secciones y anchos, vínculo con los datos del
+  contacto, campos dependientes y listas en cascada. Las reglas las aplica lib/form-rules.ts, el mismo código que usa el
+  servidor; «Vista previa» es el formulario real.
 */
-import { useState } from 'preact/hooks'
-import { visibleFields } from '../../worker/src/lib/form-rules.ts'
+import { useRef, useState } from 'preact/hooks'
+import { isMark, visibleFields } from '../../worker/src/lib/form-rules.ts'
 import { Field, useLoad } from '../portal/sections/common.jsx'
-import { FormFields } from './FormFields.jsx'
+import { Icon } from '../portal/sections/icons.jsx'
+import { CatalogDialog } from './Catalogo.jsx'
+import { FormFields, widthOf } from './FormFields.jsx'
+import { BrandMark } from './Marca.jsx'
 import { slug } from './lib.jsx'
 
 const TYPES = { text: 'Texto', number: 'Número', date: 'Fecha', list: 'Lista', textarea: 'Texto largo', phone: 'Teléfono', email: 'Correo' }
@@ -16,6 +20,17 @@ const STD = [
 ]
 const OPS = { is: 'es', not: 'no es', filled: 'tiene cualquier valor' }
 const split = (t) => [...new Set(t.split(',').map((x) => x.trim()).filter(Boolean))]
+const WIDTHS = { full: 'Ancho completo', half: 'Media línea', third: 'Un tercio' }
+const MARKS = { tab: 'Pestaña', section: 'Sección' }
+/** Con más valores que estos, las opciones dependientes se editan como lista en cascada y no una por una */
+const MAP_INPUTS = 12
+/** Clave libre a partir de una etiqueta */
+const freeKey = (list, label) => {
+  const base = slug(label)
+  let k = base
+  for (let i = 2; list.some((f) => f.key === k); i++) k = `${base.slice(0, 36)}_${i}`
+  return k
+}
 const EMPTY = { required: false, options: [], prop: null, sync: true, show_if: null, options_by: null, _new: true }
 
 /** Lista separada por comas: conserva lo que se escribe (también la coma recién puesta) */
@@ -28,6 +43,10 @@ function Options({ value, onChange, ...p }) {
 export function FormBuilder({ api, form, set, ro }) {
   const { data } = useLoad(() => api.get('cc/props'), [])
   const [open, setOpen] = useState(null)
+  const [catalog, setCatalog] = useState(null) // { field } = listas en cascada abiertas
+  const [drag, setDrag] = useState(null)
+  const [over, setOver] = useState(null)
+  const list = useRef(null)
   const facts = [...STD, ...(data?.items || [])]
   const put = (i, patch) => {
     const old = form[i].key
@@ -37,74 +56,104 @@ export function FormBuilder({ api, form, set, ro }) {
       next = next.map((f) => ({ ...f, show_if: f.show_if?.field === old ? { ...f.show_if, field: patch.key } : f.show_if, options_by: f.options_by?.field === old ? { ...f.options_by, field: patch.key } : f.options_by }))
     set(next)
   }
+  const rename = (i, label) => put(i, { label, ...(form[i]._new ? { key: freeKey(form.filter((_, k) => k !== i), label || 'campo') } : {}) })
   const add = (f) => {
-    set([...form, { ...EMPTY, key: `campo_${form.length + 1}`, label: '', type: 'text', ...f }])
+    set([...form, { ...EMPTY, key: freeKey(form, f.label || 'campo'), label: '', type: 'text', ...f }])
+    setOpen(null)
+    // Listo para escribir su nombre
+    setTimeout(() => list.current?.querySelector('.cc-fb:last-child input')?.focus())
+  }
+  const move = (from, to) => {
+    if (from === to || to < 0 || to >= form.length) return
+    const l = [...form]
+    l.splice(to, 0, ...l.splice(from, 1))
+    set(l)
     setOpen(null)
   }
-  const move = (i, d) => {
-    const l = [...form]
-    ;[l[i], l[i + d]] = [l[i + d], l[i]]
-    set(l)
-    setOpen(open === i ? i + d : open === i + d ? i : open)
+  const drop = () => {
+    if (drag != null && over != null) move(drag, over)
+    setDrag(null)
+    setOver(null)
   }
   const free = facts.filter((p) => !form.some((f) => f.prop === p.key))
   return (
-    <div class="cols">
-      <div class="col-main">
-        <div class="card">
-          <div class="card-title">Formulario del agente</div>
-          <p class="small muted" style="margin-top:0">Lo llena el agente al guardar el resultado. Un campo puede llenarse solo con un dato del contacto y aparecer según lo que se conteste antes.</p>
-          {form.length === 0 && <p class="small muted">Sin campos.</p>}
-          {form.map((f, i) => (
-            <div key={i} class="cc-fb">
-              <div class="cc-field-row">
-                <input value={f.label} maxLength={80} disabled={ro} placeholder="Etiqueta" aria-label="Etiqueta" onInput={(e) => put(i, { label: e.target.value, ...(f._new ? { key: slug(e.target.value) } : {}) })} />
-                <select value={f.type} disabled={ro} onChange={(e) => put(i, { type: e.target.value, ...(e.target.value !== 'list' ? { options_by: null } : {}) })} aria-label="Tipo">{Object.entries(TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-                <label class="check small"><input type="checkbox" checked={f.required} disabled={ro} onChange={(e) => put(i, { required: e.target.checked })} /> Obligatorio</label>
-                <span class="cc-fb-acts">
-                  <button type="button" class="b b-outline b-sm" aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)}>Reglas</button>
-                  {!ro && (
+    <>
+      <div class="card">
+        <p class="small muted" style="margin-top:0">Arrastra para ordenar. Una pestaña o una sección abarca los campos que van debajo, hasta la siguiente. En «Reglas» eliges cuándo aparece un campo y con qué dato del contacto se llena.</p>
+        {form.length === 0 && <p class="small muted">Sin campos todavía.</p>}
+        <div ref={list}>
+          {form.map((f, i) => {
+            const mark = MARKS[f.type]
+            return (
+              <div
+                key={i}
+                class={'cc-fb' + (mark ? ` cc-fb-${f.type}` : '') + (drag === i ? ' dragging' : '') + (over === i && drag !== i ? (drag < i ? ' over-down' : ' over-up') : '')}
+                onDragOver={(e) => { if (drag == null) return; e.preventDefault(); if (over !== i) setOver(i) }}
+                onDrop={(e) => { e.preventDefault(); drop() }}
+              >
+                <div class="cc-fb-row">
+                  {!ro && <span class="cc-fb-grip" draggable aria-hidden="true" title="Arrastra para mover" onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', f.key); setDrag(i) }} onDragEnd={() => { setDrag(null); setOver(null) }}>⠿</span>}
+                  <input class="cc-fb-label" value={f.label} maxLength={80} disabled={ro} placeholder={mark ? `Nombre de la ${mark.toLowerCase()}` : 'Nombre del campo'} aria-label={mark || 'Nombre del campo'} onInput={(e) => rename(i, e.target.value)} />
+                  {mark ? <span class="cc-tag">{mark}</span> : (
                     <>
-                      <button type="button" class="icon-x" aria-label={`Subir ${f.label}`} disabled={!i} onClick={() => move(i, -1)}>↑</button>
-                      <button type="button" class="icon-x" aria-label={`Bajar ${f.label}`} disabled={i === form.length - 1} onClick={() => move(i, 1)}>↓</button>
-                      <button type="button" class="icon-x" aria-label={`Quitar ${f.label}`} onClick={() => { set(form.filter((_, k) => k !== i)); setOpen(null) }}>✕</button>
+                      <select value={f.type} disabled={ro} onChange={(e) => put(i, { type: e.target.value, ...(e.target.value !== 'list' ? { options_by: null } : {}) })} aria-label="Tipo">{Object.entries(TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                      <select value={widthOf(f)} disabled={ro} onChange={(e) => put(i, { width: e.target.value })} aria-label="Ancho">{Object.entries(WIDTHS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                      <label class="check small"><input type="checkbox" checked={f.required} disabled={ro} onChange={(e) => put(i, { required: e.target.checked })} /> Obligatorio</label>
                     </>
                   )}
-                </span>
-                {f.type === 'list' && !f.options_by && <Options class="cc-field-opts" value={f.options} disabled={ro} placeholder="Opciones separadas por coma" aria-label="Opciones" onChange={(options) => put(i, { options })} />}
+                  <span class="cc-fb-acts">
+                    <button type="button" class="b b-outline b-sm" aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)}>Reglas</button>
+                    {!ro && (
+                      <>
+                        <button type="button" class="icon-x" aria-label={`Subir ${f.label}`} disabled={!i} onClick={() => move(i, i - 1)}>↑</button>
+                        <button type="button" class="icon-x" aria-label={`Bajar ${f.label}`} disabled={i === form.length - 1} onClick={() => move(i, i + 1)}>↓</button>
+                        <button type="button" class="icon-x" aria-label={`Quitar ${f.label}`} onClick={() => { set(form.filter((_, k) => k !== i)); setOpen(null) }}>✕</button>
+                      </>
+                    )}
+                  </span>
+                </div>
+                {f.type === 'list' && !f.options_by && !form.some((x) => x.options_by?.strict && x.options_by.field === f.key) && <Options class="cc-field-opts" value={f.options} disabled={ro} placeholder="Opciones separadas por coma" aria-label="Opciones" onChange={(options) => put(i, { options })} />}
+                {open !== i && <Summary f={f} form={form} data={facts} ro={ro} onCatalog={() => setCatalog({ field: f.key })} />}
+                {open === i && <Rules f={f} before={form.slice(0, i).filter((x) => !isMark(x))} put={(patch) => put(i, patch)} data={facts} ro={ro} onCatalog={() => setCatalog({ field: f.key })} />}
               </div>
-              {open !== i && <Summary f={f} form={form} data={facts} />}
-              {open === i && <Rules f={f} before={form.slice(0, i)} put={(patch) => put(i, patch)} data={facts} ro={ro} />}
-            </div>
-          ))}
-          {!ro && (
-            <div class="cc-toolbar" style="margin:12px 0 0">
-              <button type="button" class="b b-outline b-sm" onClick={() => add({})}>Agregar campo</button>
-              {free.length > 0 && (
-                <select class="cc-fb-add" value="" aria-label="Agregar un dato del contacto" onChange={(e) => { const p = facts.find((x) => x.key === e.target.value); if (p) add({ key: slug(p.label), label: p.label, type: p.type, options: p.options, prop: p.key }) }}>
-                  <option value="">Agregar un dato del contacto…</option>
-                  {free.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
-                </select>
-              )}
-            </div>
-          )}
+            )
+          })}
         </div>
+        {!ro && (
+          <div class="cc-fb-new">
+            <button type="button" class="b b-primary b-sm" onClick={() => add({})}><Icon name="plus" size={14} /> Campo</button>
+            <button type="button" class="b b-outline b-sm" onClick={() => setCatalog({ field: null })}>Listas en cascada</button>
+            <button type="button" class="b b-outline b-sm" onClick={() => add({ type: 'section' })}>Sección</button>
+            <button type="button" class="b b-outline b-sm" onClick={() => add({ type: 'tab' })}>Pestaña</button>
+            {free.length > 0 && (
+              <select class="cc-fb-add" value="" aria-label="Agregar un dato del contacto" onChange={(e) => { const p = facts.find((x) => x.key === e.target.value); if (p) add({ label: p.label, type: p.type, options: p.options, prop: p.key }) }}>
+                <option value="">Agregar un dato del contacto…</option>
+                {free.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+              </select>
+            )}
+          </div>
+        )}
       </div>
-      <div class="col-side"><Preview form={form} /></div>
-    </div>
+      {/* Fuera de la tarjeta: su desenfoque atraparía la ventana */}
+      {catalog && <CatalogDialog form={form} field={catalog.field} blank={EMPTY} freeKey={freeKey} onClose={() => setCatalog(null)} onSave={(f) => { set(f); setCatalog(null) }} />}
+    </>
   )
 }
 
-function Summary({ f, form, data }) {
+function Summary({ f, form, data, ro, onCatalog }) {
   const by = (k) => form.find((x) => x.key === k)?.label || k
   const out = []
   if (f.prop) out.push(`Dato del contacto: ${data.find((p) => p.key === f.prop)?.label || f.prop}${f.prop !== 'phone' && f.sync ? ' (se actualiza al guardar)' : ''}`)
   if (f.show_if) out.push(`Aparece si «${by(f.show_if.field)}» ${OPS[f.show_if.op]}${f.show_if.op === 'filled' ? '' : ` ${f.show_if.values.join(' o ') || '…'}`}`)
-  if (f.options_by) out.push(`Opciones según «${by(f.options_by.field)}»`)
-  return out.length ? <p class="small muted cc-fb-sum">{out.join(' · ')}</p> : null
+  if (f.options_by) out.push(`${f.options.length} opciones según «${by(f.options_by.field)}»`)
+  const first = !f.options_by && form.some((x) => x.options_by?.strict && x.options_by.field === f.key)
+  if (first) out.push(`${f.options.length} opciones`)
+  if (!out.length) return null
+  return <p class="small muted cc-fb-sum">{out.join(' · ')}{(first || f.options_by?.strict) && !ro && <> · <button type="button" class="link" onClick={onCatalog}>Editar opciones</button></>}</p>
 }
 
-function Rules({ f, before, put, data, ro }) {
+function Rules({ f, before, put, data, ro, onCatalog }) {
+  const mark = isMark(f)
   const s = f.show_if
   const o = f.options_by
   const ctl = s && before.find((x) => x.key === s.field)
@@ -114,17 +163,21 @@ function Rules({ f, before, put, data, ro }) {
   const setMap = (map) => put({ options_by: { ...o, map }, options: [...new Set(Object.values(map).flat())] })
   return (
     <div class="cc-fb-rules">
-      <Field label="Dato del contacto" hint={f.prop ? 'El campo se abre con lo que dice la ficha del contacto.' : undefined}>
-        <select value={f.prop || ''} disabled={ro} onChange={(e) => {
-          const p = data.find((x) => x.key === e.target.value)
-          put({ prop: p?.key || null, ...(p && { type: p.type, ...(p.type === 'list' && !f.options.length ? { options: p.options } : {}) }) })
-        }}>
-          <option value="">Ninguno: solo se guarda en la interacción</option>
-          {data.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
-        </select>
-      </Field>
-      {f.prop && f.prop !== 'phone' && <label class="check small"><input type="checkbox" checked={f.sync} disabled={ro} onChange={(e) => put({ sync: e.target.checked })} /> Al guardar, actualizar la ficha del contacto</label>}
-      <Field label="Cuándo aparece">
+      {!mark && (
+        <>
+          <Field label="Dato del contacto" hint={f.prop ? 'El campo se abre con lo que dice la ficha del contacto.' : undefined}>
+            <select value={f.prop || ''} disabled={ro} onChange={(e) => {
+              const p = data.find((x) => x.key === e.target.value)
+              put({ prop: p?.key || null, ...(p && { type: p.type, ...(p.type === 'list' && !f.options.length ? { options: p.options } : {}) }) })
+            }}>
+              <option value="">Ninguno: solo se guarda en la interacción</option>
+              {data.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+            </select>
+          </Field>
+          {f.prop && f.prop !== 'phone' && <label class="check small"><input type="checkbox" checked={f.sync} disabled={ro} onChange={(e) => put({ sync: e.target.checked })} /> Al guardar, actualizar la ficha del contacto</label>}
+        </>
+      )}
+      <Field label="Cuándo aparece" hint={mark ? 'Si no aparece, tampoco salen los campos que abarca.' : undefined}>
         <select value={s?.field || ''} disabled={ro || (!before.length && !s)} onChange={(e) => put({ show_if: e.target.value ? { field: e.target.value, op: 'is', values: [] } : null })}>
           <option value="">Siempre</option>
           {before.map((x) => <option key={x.key} value={x.key}>Según «{x.label || x.key}»</option>)}
@@ -156,7 +209,8 @@ function Rules({ f, before, put, data, ro }) {
           </select>
         </Field>
       )}
-      {byField && (
+      {byField && (o.strict || byField.options_by || byField.options.length > MAP_INPUTS) && <div><button type="button" class="b b-outline b-sm" disabled={ro} onClick={onCatalog}>Editar opciones de la cascada</button></div>}
+      {byField && !o.strict && !byField.options_by && byField.options.length <= MAP_INPUTS && (
         <div class="cc-fb-map">
           {byField.options.map((v) => (
             <label key={v} class="small"><span>{v}</span><Options value={o.map[v] || []} disabled={ro} placeholder="Opciones separadas por coma" onChange={(l) => setMap({ ...Object.fromEntries(Object.entries(o.map).filter(([k]) => byField.options.includes(k))), [v]: l })} /></label>
@@ -167,13 +221,17 @@ function Rules({ f, before, put, data, ro }) {
   )
 }
 
-function Preview({ form }) {
+/** El formulario como lo ve el asesor. Lo que se escribe aquí no se guarda */
+export function FormPreview({ form, name, logo }) {
   const [v, setV] = useState({})
   const named = form.filter((f) => f.label)
-  const hidden = named.length - visibleFields(named, v).length
+  const hidden = named.filter((f) => !isMark(f)).length - visibleFields(named, v).filter((f) => !isMark(f)).length
   return (
-    <div class="card cc-fb-prev">
-      <div class="card-title">Vista previa</div>
+    <div class="card">
+      <div class="cc-form-head">
+        <BrandMark src={logo} name={name || 'F'} size={52} wide />
+        <div><div class="cc-dial-name">Nombre del cliente</div><div class="small muted">{name} · así lo ve el asesor; lo que escribas aquí no se guarda</div></div>
+      </div>
       {!named.length && <p class="small muted">Agrega campos para verlos aquí.</p>}
       <FormFields fields={named} values={v} set={setV} />
       {hidden > 0 && <p class="small muted">{hidden === 1 ? '1 campo oculto' : `${hidden} campos ocultos`} con estas respuestas.</p>}

@@ -175,8 +175,8 @@ export function BarChart({ rows, series }) {
   )
 }
 
-/** CSV/TSV pegado o leído de archivo → objetos (primera fila = encabezados) */
-export function parseCsv(text) {
+/** CSV/TSV pegado o leído de archivo → renglones de celdas, sin los vacíos */
+export function csvRows(text) {
   const t = text.replace(/^﻿/, '').trim()
   if (!t) return []
   const sep = (t.split('\n')[0].match(/\t/g) || []).length > (t.split('\n')[0].match(/,/g) || []).length ? '\t' : t.split('\n')[0].includes(';') && !t.split('\n')[0].includes(',') ? ';' : ','
@@ -206,8 +206,22 @@ export function parseCsv(text) {
   }
   row.push(cell)
   rows.push(row)
+  return rows.filter((r) => r.some((x) => x.trim()))
+}
+
+/** Lo mismo → objetos (primera fila = encabezados) */
+export function parseCsv(text) {
+  const rows = csvRows(text)
+  if (!rows.length) return []
   const head = rows.shift().map((h) => h.trim().toLowerCase())
-  return rows.filter((r) => r.some((x) => x.trim())).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])))
+  return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])))
+}
+
+/** Celda para un CSV que abre Excel: que un dato no se ejecute como fórmula */
+export const csvCell = (v) => {
+  const s = v == null ? '' : String(v)
+  const safe = /^[=+\-@\t\r]/.test(s) && !/^\+\d+$/.test(s) ? `'${s}` : s
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 export const download = (name, text, type = 'text/csv;charset=utf-8') => {

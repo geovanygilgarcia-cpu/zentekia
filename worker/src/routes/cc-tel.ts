@@ -137,6 +137,9 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
       .bind(tenant.id, c.id, me.id, me.id, ...LIVE_STATUSES, ...(contact ? [contact.id] : []))
       .first<CallRow>()
     const fresh = await x.campaignOr404(c.id)
+    // El formulario llega con el contacto (dialer/contacts/:id/form): esto se pide cada pocos segundos y puede traer catálogos
+    // largos. Sin `slim` se manda para las pestañas que siguen abiertas con la versión anterior
+    const form = url.searchParams.has('slim') ? undefined : cfg.form
     const stats = await d.windowStats(c.id)
     // ¿Algún IVR activo o número manda llamadas a esta campaña? (el asesor puede conectarse aunque el marcador sea manual)
     const ivr = await env.DB.prepare("SELECT 1 FROM cc_ivrs WHERE tenant_id = ?1 AND cc_id = ?2 AND status = 'active' AND instr(config_json, ?3) > 0 UNION SELECT 1 FROM cc_numbers WHERE tenant_id = ?1 AND cc_id = ?2 AND dest_type = 'campaign' AND dest_id = ?3 LIMIT 1").bind(tenant.id, cc.id, c.id).first()
@@ -149,7 +152,7 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
       telephony: { provider: d.tel.name, live: d.tel.live },
       call: call ? publicCall(call) : null,
       contact: contact ? publicContact(contact) : null,
-      campaign: { id: c.id, name: c.name, status: c.status, tz: cfg.schedule.tz, dispositions: cfg.dispositions, form: cfg.form, dialer: cfg.dialer, wrap_sec: cfg.wrap_sec },
+      campaign: { id: c.id, name: c.name, status: c.status, tz: cfg.schedule.tz, dispositions: cfg.dispositions, form, dialer: cfg.dialer, wrap_sec: cfg.wrap_sec },
       pacing: pace ?? (await d.pace(c.id, cfg)),
       window: { ...stats, warmup: WARMUP },
       inbound: ivr || cfg.dialer.mode === 'inbound' ? { ivr: Boolean(ivr), ...(await d.inboundStats(c.id, dayStartIn(cfg.schedule.tz))) } : null,

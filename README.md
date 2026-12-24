@@ -118,7 +118,7 @@ Todo vive en `/cc/` y en la API `/v1/cc/…` (`worker/src/routes/cc-ops.ts`). Mi
 - **Campañas** (`lib/cc-campaign.ts`, tabla `cc_campaigns`): canales, equipo (si se elige, solo ellos reciben), cola,
   skills, horario con zona horaria y qué hacer fuera de horario (mensaje y buzón · solo cola · mensaje y cerrar),
   metas (nivel de servicio 80/20, contactabilidad, TMO), **árbol de tipificación** de dos niveles con tipo de resultado,
-  **formulario** del agente (texto, número, fecha, lista, teléfono, correo; obligatorios validados en el servidor),
+  **formulario** del agente (se arma en la sección Formularios y la campaña elige cuál usa) con el logo de la campaña,
   postllamada, marcador y **modo de atención por canal**: `Sin IA` · `IA primero` · `Copiloto` · `Solo IA`.
   Un canal solo puede estar en una campaña activa. Las conversaciones toman la campaña de su canal al entrar a la bandeja.
   - **Regla de seguridad**: si la IA falla (o el Contact Center no tiene IA), la conversación pasa a la cola humana
@@ -157,6 +157,11 @@ Todo vive en `/cc/` y en la API `/v1/cc/…` (`worker/src/routes/cc-ops.ts`). Mi
   columnas y API con llave: `POST /v1/cc-api/campaigns/<campaña>/contacts`.
 - **Formularios** (v22): campos ligados a la ficha, reglas para mostrar campos y opciones dependientes, versiones (lo ya
   guardado se lee con las etiquetas de entonces) y borrador automático.
+  Desde la v26 tienen su propia sección (`routes/cc-forms.ts`, tabla `cc_forms`): uno sirve para varias campañas y al
+  guardarlo cambia en todas. Cada campaña guarda una copia en `config_json.form`, que mantiene `CcOpsRepo.syncForm`; no se
+  edita a mano. Pestañas, secciones, columnas y **listas en cascada** (Marca → Modelo → Año, escritas, pegadas de Excel o
+  por CSV: `lib/form-catalog.ts`). Uno en uso no se puede eliminar. Las respuestas son de cada campaña. Arriba sale el logo
+  de la campaña, si no el del proyecto y si no el del Contact Center (`lib/cc-logos.ts`).
 - **Números, remarcado y agendas** (v23): ver `TELEFONIA.md`.
 
 Pendiente (necesita decisiones de infraestructura): **telefonía** (troncal SIP, softphone WebRTC, grabación,

@@ -7,8 +7,9 @@ import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
-import { FormBuilder } from './Constructor.jsx'
+import { FormTab } from './Formularios.jsx'
 import { AddContactDialog, DedupCard, ImportDialog } from './Importar.jsx'
+import { LogoPicker } from './Marca.jsx'
 import { CampaignPhone, DIR_LABEL, phoneUse, RedialAgenda, RetryRules } from './Numeros.jsx'
 import { InboundCheck } from './Revision.jsx'
 import { Modal, slug } from './lib.jsx'
@@ -136,7 +137,7 @@ function List({ api, me, readOnly }) {
         </div>
         <p class="small" style="margin-bottom:0"><b>Regla de seguridad:</b> si la IA falla o no está configurada, la interacción sigue por la cola humana.</p>
       </details>
-      {newCamp && <CampaignDialog api={api} projects={data.projectList} projectId={newCamp.projectId} onClose={() => setNewCamp(null)} />}
+      {newCamp && <CampaignDialog api={api} forms={data.forms} projects={data.projectList} projectId={newCamp.projectId} onClose={() => setNewCamp(null)} />}
       {bp && <BlueprintDialog api={api} onClose={() => setBp(false)} />}
       {editProj && <ProjectDialog api={api} pr={editProj} onClose={() => setEditProj(null)} onSaved={() => { setEditProj(null); reload() }} />}
     </>
@@ -167,8 +168,8 @@ const ZONES = [
   ['America/Santiago', 'Santiago'], ['America/Argentina/Buenos_Aires', 'Buenos Aires'], ['America/New_York', 'Nueva York, Miami'], ['America/Chicago', 'Chicago, Houston'], ['America/Los_Angeles', 'Los Ángeles'], ['Europe/Madrid', 'Madrid'],
 ]
 
-function CampaignDialog({ api, projects, projectId, onClose }) {
-  const [f, setF] = useState({ name: '', project_id: projectId || '', description: '', tz: ZONES[0][0] })
+function CampaignDialog({ api, forms, projects, projectId, onClose }) {
+  const [f, setF] = useState({ name: '', project_id: projectId || '', form_id: '', description: '', tz: ZONES[0][0] })
   const [always, setAlways] = useState(false)
   const [days, setDays] = useState([1, 2, 3, 4, 5])
   const [from, setFrom] = useState('09:00')
@@ -178,7 +179,7 @@ function CampaignDialog({ api, projects, projectId, onClose }) {
   const wrong = always ? null : !days.length ? 'Elige al menos un día.' : from >= to ? 'La hora de inicio debe ser antes de la de fin.' : null
   const save = async (e) => {
     e.preventDefault()
-    const body = { name: f.name, project_id: f.project_id || null, description: f.description, schedule: { tz: f.tz, days: always ? [] : days.map((d) => ({ d, from, to })) } }
+    const body = { name: f.name, project_id: f.project_id || null, form_id: f.form_id || null, description: f.description, schedule: { tz: f.tz, days: always ? [] : days.map((d) => ({ d, from, to })) } }
     const r = await run(() => api.post('cc/campaigns', body), 'Campaña creada en borrador')
     if (r) location.hash = `#/campanas/${r.id}`
   }
@@ -192,6 +193,14 @@ function CampaignDialog({ api, projects, projectId, onClose }) {
             {projects.map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
           </select>
         </Field>
+        {forms.length > 0 && (
+          <Field label="Formulario">
+            <select value={f.form_id} onChange={set('form_id')}>
+              <option value="">Elegir después</option>
+              {forms.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          </Field>
+        )}
         <Field label="Descripción (opcional)"><textarea rows="2" maxLength={300} value={f.description} onInput={set('description')} placeholder="Para quién es o qué se atiende" /></Field>
         <Field label="Zona horaria"><select value={f.tz} onChange={set('tz')}>{ZONES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></Field>
         <div class="l" role="group" aria-label="Horario de atención">
@@ -265,11 +274,17 @@ function BlueprintDialog({ api, onClose }) {
 function ProjectDialog({ api, pr, onClose, onSaved }) {
   const [name, setName] = useState(pr.name || '')
   const [desc, setDesc] = useState(pr.description || '')
+  const [logo, setLogo] = useState(undefined) // undefined = sin cambios · null = quitar
+  const src = logo === undefined ? (pr.logo ? `${api.base}/${pr.logo}` : null) : logo
   const [busy, run] = useAction()
   const save = async (e) => {
     e.preventDefault()
     const body = { name, description: desc.trim() || null }
-    const r = await run(() => (pr.id ? api.put(`cc/projects/${pr.id}`, body) : api.post('cc/projects', body)), pr.id ? 'Proyecto guardado' : 'Proyecto creado')
+    const r = await run(async () => {
+      const saved = await (pr.id ? api.put(`cc/projects/${pr.id}`, body) : api.post('cc/projects', body))
+      if (logo !== undefined) await api.put(`cc/projects/${pr.id || saved.id}/logo`, { logo })
+      return saved
+    }, pr.id ? 'Proyecto guardado' : 'Proyecto creado')
     if (r) onSaved()
   }
   return (
@@ -277,6 +292,10 @@ function ProjectDialog({ api, pr, onClose, onSaved }) {
       <form onSubmit={save}>
         <Field label="Nombre"><input value={name} maxLength={80} required autoFocus onInput={(e) => setName(e.target.value)} placeholder="p. ej. Banco Norte · Cobranza" /></Field>
         <Field label="Descripción" hint="Opcional. Para quién es o qué incluye."><textarea rows="2" maxLength={300} value={desc} onInput={(e) => setDesc(e.target.value)} /></Field>
+        <div class="l" role="group" aria-label="Logo del proyecto">
+          Logo (opcional)
+          <LogoPicker wide src={src} name={name || 'P'} disabled={busy} onPick={(v) => setLogo(v || (pr.logo ? null : undefined))} hint="Sale en el formulario de sus campañas que no tengan logo propio." />
+        </div>
         <div class="cc-modal-foot">
           <button type="button" class="b b-outline" onClick={onClose}>Cancelar</button>
           <button class="b b-primary" disabled={busy || !name.trim()}>{pr.id ? 'Guardar' : 'Crear proyecto'}</button>
@@ -302,6 +321,7 @@ function Editor({ api, id, tab, readOnly, me }) {
   const [cfg, setCfg] = useState(null)
   const [name, setName] = useState('')
   const [projectId, setProjectId] = useState('')
+  const [formId, setFormId] = useState(null)
   const [dirty, setDirty] = useState(false)
   const [err, setErr] = useState(null)
   const [busy, run] = useAction()
@@ -323,6 +343,7 @@ function Editor({ api, id, tab, readOnly, me }) {
         setCfg(x.config)
         setName(x.name)
         setProjectId(x.project_id || '')
+        setFormId(x.form_id)
         setMeta(m)
         setDirty(false)
       })
@@ -374,8 +395,10 @@ function Editor({ api, id, tab, readOnly, me }) {
   // Solo se mandan si cambiaron: así no se sueltan los que alguien más asignó mientras tanto
   const savedIn = (numbers?.items ?? []).filter((n) => n.dest?.type === 'campaign' && n.dest.id === id).map((n) => n.id)
   const inChanged = savedIn.length !== inIds.length || savedIn.some((x) => !inIds.includes(x))
+  // Solo el logo: lo demás puede tener cambios sin guardar
+  const reloadLogo = () => api.get(`cc/campaigns/${id}`).then((x) => setC({ ...c, logo: x.logo, own_logo: x.own_logo })).catch(() => {})
   const save = async () => {
-    const r = await run(() => api.put(`cc/campaigns/${id}`, { name, config: cfg, project_id: projectId || null, in_numbers: inChanged ? inIds : undefined }), 'Campaña guardada')
+    const r = await run(() => api.put(`cc/campaigns/${id}`, { name, config: { ...cfg, form: [] }, form_id: formId, project_id: projectId || null, in_numbers: inChanged ? inIds : undefined }), 'Campaña guardada')
     if (r) load()
     return r
   }
@@ -419,7 +442,7 @@ function Editor({ api, id, tab, readOnly, me }) {
       {t.id === 'general' && <TabChannels api={api} me={me} cfg={cfg} up={up} meta={meta} ro={ro} phone={phone} setPhone={setPhone} />}
       {t.id === 'equipo' && <TabTeam cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'tipificacion' && <TabDispositions cfg={cfg} up={up} ro={ro} />}
-      {t.id === 'formulario' && <FormBuilder api={api} form={cfg.form} set={(form) => up({ form })} ro={ro} />}
+      {t.id === 'formulario' && <FormTab api={api} c={c} formId={formId} setFormId={(v) => { setFormId(v); setDirty(true) }} forms={meta.forms} dirty={dirty} reload={reloadLogo} ro={ro} />}
       {t.id === 'metas' && <TabGoals cfg={cfg} up={up} ro={ro} />}
       {t.id === 'modos' && <TabModes cfg={cfg} up={up} meta={meta} ro={ro} />}
       {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} phone={phone} setMode={setMode} />}

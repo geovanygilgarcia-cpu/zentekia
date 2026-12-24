@@ -20,7 +20,9 @@
   Configuración
     GET|PUT home · PUT brand · GET logo   inicio, guía de primeros pasos, nombre y logo: ver routes/cc-home.ts
     GET|POST projects · PUT projects/:id  proyectos: agrupan campañas (Contact Center → Proyectos → Campañas)
-    GET|POST campaigns · GET|PUT campaigns/:id · POST campaigns/:id/status   (project_id en POST y PUT)
+    GET|POST campaigns · GET|PUT campaigns/:id · POST campaigns/:id/status   (project_id y form_id en POST y PUT)
+    Formularios que comparten las campañas: ver routes/cc-forms.ts
+    PUT campaigns/:id/logo · PUT projects/:id/logo   { logo }  data URL; null lo quita
     GET campaigns/:id/inbound-check       «¿Por qué no entra mi llamada?»: ver telephony/inbound-check.ts
     Contactos (directorio, ficha, historial, propiedades y carga de listas): ver routes/cc-people.ts
     GET campaigns/:id/lists · DELETE campaigns/:id/lists/:lid · GET campaigns/:id/contacts
@@ -50,6 +52,7 @@ import { CcOpsRepo, phoneKey, type CampaignRow, type ContactRow } from '../db/cc
 import { NumbersRepo } from '../db/numbers-repo'
 import { AgendaRepo, OVERDUE_MS } from '../db/agenda-repo'
 import { ccNumberRoutes } from './cc-numbers'
+import { ccFormRoutes } from './cc-forms'
 import { agendaTime, agendaWhen, ccAgendaRoutes, publicAgenda } from './cc-agenda'
 import { withinLegalHours } from '../telephony/pacing'
 import { PeopleRepo } from '../db/people-repo'
@@ -72,6 +75,7 @@ import {
   defaultCampaignConfig,
   scheduleProblem,
   findDisposition,
+  formFields,
   inSchedule,
   personPatch,
   prefillForm,
@@ -96,6 +100,7 @@ import { channelCreds } from '../channels/outbound'
 import { connectorFor, digits, WaError } from '../channels/whatsapp'
 import { portalUrl } from '../lib/hosts'
 import { sendCampaignTemplate } from '../lib/cc-missed'
+import { LOGO_REQUEST, logoBody, logosOf, saveOwnerLogo } from '../lib/cc-logos'
 import { ccAiPrompt } from '../lib/provision'
 
 const DAY = 86_400_000
@@ -137,6 +142,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (!pr) fail(404, 'not_found', 'Proyecto no encontrado.')
     return pr!
   }
+  const formOr404 = async (id: string) => (await ops.form(cc.id, id)) ?? fail(404, 'not_found', 'Ese formulario ya no existe.')
   /** Estado válido para este Contact Center: uno de siempre o uno de sus motivos de pausa */
   const stateBody = z.object({ state: z.string().max(40) })
   const draftBody = z.object({
@@ -253,7 +259,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const [disps, kase] = await Promise.all([ops.dispositionsOf(conv.id), ops.caseOfConversation(conv.id)])
     const personId = (conv as { person_id?: string | null }).person_id ?? null
     return json({
-      campaign: campRow && cfg ? { id: campRow.id, name: campRow.name, dispositions: cfg.dispositions, form: cfg.form, require_disposition: cfg.require_disposition && cfg.dispositions.length > 0, wrap_sec: cfg.wrap_sec, mode: route?.mode ?? null } : null,
+      campaign: campRow && cfg ? { id: campRow.id, name: campRow.name, logo: (await logosOf(env.DB, cc)).campaign(campRow), dispositions: cfg.dispositions, form: cfg.form, require_disposition: cfg.require_disposition && cfg.dispositions.length > 0, wrap_sec: cfg.wrap_sec, mode: route?.mode ?? null } : null,
       dispositions: disps.map((d) => ({ id: d.id, code: d.code, label: d.label, outcome: d.outcome, form: parseJson(d.form_json, {}), note: d.note, user: d.user_name || d.user_email, created_at: d.created_at })),
       case: kase ? { id: kase.id, number: kase.number, status: kase.status, due_at: kase.due_at } : null,
       // Copiloto: modo copiloto de la campaña, o cualquier Contact Center con IA si lo pide la persona
@@ -411,11 +417,11 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   const projectBody = z.object({ name: z.string().trim().min(1).max(80), description: z.string().trim().max(300).nullable().optional() })
   if (sub === 'projects' && m === 'GET') {
     guard(request, env, auth)
-    const [list, camps] = await Promise.all([ops.projects(cc.id, url.searchParams.get('archived') === '1'), ops.campaigns(cc.id)])
+    const [list, camps, logos] = await Promise.all([ops.projects(cc.id, url.searchParams.get('archived') === '1'), ops.campaigns(cc.id), logosOf(env.DB, cc)])
     return json({
       items: list.map((x) => {
         const mine = camps.filter((c) => c.project_id === x.id)
-        return { id: x.id, name: x.name, description: x.description, status: x.status, campaigns: mine.length, active: mine.filter((c) => c.status === 'active').length, updated_at: x.updated_at }
+        return { id: x.id, name: x.name, description: x.description, status: x.status, logo: logos.own(x.id), campaigns: mine.length, active: mine.filter((c) => c.status === 'active').length, updated_at: x.updated_at }
       }),
       unassigned: camps.filter((c) => !c.project_id || !list.some((x) => x.id === c.project_id)).length,
     })
@@ -441,10 +447,19 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return json({ ok: true })
   }
 
+  if ((p = match('projects/:id/logo', sub) ?? match('campaigns/:id/logo', sub)) && m === 'PUT') {
+    need('campaigns.manage')
+    const owner = sub.startsWith('projects/') ? await projectOr404(p.id!) : await campaignOr404(p.id!)
+    const b = await readJson(request, z.object({ logo: logoBody.nullable() }), LOGO_REQUEST)
+    await saveOwnerLogo(env.DB, cc, owner.id, b.logo)
+    await audit('cc.logo_updated', { of: owner.name, logo: Boolean(b.logo) })
+    return json({ ok: true })
+  }
+
   /* ======================= campañas ======================= */
   if (sub === 'campaigns' && m === 'GET') {
     guard(request, env, auth)
-    const [list, agents, queues, projects, today] = await Promise.all([ops.campaigns(cc.id), repo.listAgents(), inbox.queues(), ops.projects(cc.id), campaignsToday(env.DB, tenant.id, cc.id)])
+    const [list, agents, queues, projects, today, forms] = await Promise.all([ops.campaigns(cc.id), repo.listAgents(), inbox.queues(), ops.projects(cc.id), campaignsToday(env.DB, tenant.id, cc.id), ops.formNames(cc.id)])
     const t = await team()
     const wa = await new ChannelRepo(env.DB, tenant.id).list()
     return json({
@@ -453,6 +468,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
         return { id: c.id, name: c.name, description: cfg.description, status: c.status, project_id: c.project_id && projects.some((x) => x.id === c.project_id) ? c.project_id : null, updated_at: c.updated_at, channels: cfg.channel_ids.length, modes: cfg.modes, open: inSchedule(cfg), dialer: cfg.dialer.mode, users: cfg.user_ids.length, voice: cfg.voice, ...today.of(c.id) }
       }),
       projects: projects.map((x) => ({ id: x.id, name: x.name })),
+      forms: forms.map((x) => ({ id: x.id, name: x.name })),
       channels: agents.filter((a) => a.cc_id === cc.id).map((a) => ({ id: a.id, name: a.name, whatsapp: wa.some((w) => w.agent_id === a.id), ai_ready: Boolean(a.system_prompt?.trim()) })),
       queues: queues.map((q) => ({ id: q.id, name: q.name })),
       team: t.filter((u) => u.role !== 'owner').map((u) => ({ id: u.id, name: u.name || u.email, role: u.role })),
@@ -462,7 +478,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   }
   if (sub === 'campaigns' && m === 'POST') {
     need('campaigns.manage')
-    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80), project_id: z.string().max(64).nullable().optional(), description: campaignConfigSchema.shape.description, schedule: campaignConfigSchema.shape.schedule.optional() }))
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80), project_id: z.string().max(64).nullable().optional(), form_id: z.string().max(64).nullable().optional(), description: campaignConfigSchema.shape.description, schedule: campaignConfigSchema.shape.schedule.optional() }))
     const cfg = defaultCampaignConfig()
     cfg.description = b.description
     if (b.schedule) cfg.schedule = b.schedule
@@ -470,21 +486,31 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (problem) fail(400, 'config', problem)
     if ((await ops.campaigns(cc.id)).length >= 50) fail(400, 'limit', 'Máximo 50 campañas por Contact Center.')
     if (b.project_id) await projectOr404(b.project_id)
+    if (b.form_id) await formOr404(b.form_id)
     const id = await ops.createCampaign(cc.id, b.name, JSON.stringify(cfg), b.project_id || null)
+    if (b.form_id) {
+      await ops.updateCampaign(cc.id, id, { form_id: b.form_id })
+      await ops.applyForm(id, me.id)
+    }
     await audit('cc.campaign_created', { campaign_id: id, name: b.name, project_id: b.project_id || null })
     return json({ id })
   }
   if ((p = match('campaigns/:id', sub)) && m === 'GET') {
     guard(request, env, auth)
     const c = await campaignOr404(p.id!)
-    return json({ id: c.id, name: c.name, status: c.status, project_id: c.project_id ?? null, config: campaignConfig(c), stats: await ops.contactStats(c.id), updated_at: c.updated_at })
+    const logos = await logosOf(env.DB, cc)
+    return json({ id: c.id, name: c.name, status: c.status, project_id: c.project_id ?? null, form_id: c.form_id ?? null, own_logo: logos.own(c.id), logo: logos.campaign(c), config: campaignConfig(c), stats: await ops.contactStats(c.id), updated_at: c.updated_at })
   }
   if ((p = match('campaigns/:id', sub)) && m === 'PUT') {
     need('campaigns.manage')
     const c = await campaignOr404(p.id!)
-    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80).optional(), config: campaignConfigSchema.optional(), project_id: z.string().max(64).nullable().optional(), in_numbers: z.array(z.string().max(64)).max(100).optional() }))
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80).optional(), config: campaignConfigSchema.optional(), project_id: z.string().max(64).nullable().optional(), form_id: z.string().max(64).nullable().optional(), in_numbers: z.array(z.string().max(64)).max(100).optional() }))
     if (b.project_id) await projectOr404(b.project_id)
+    const newForm = b.form_id ? formFields(await formOr404(b.form_id)) : b.form_id === null ? [] : undefined
     if (b.config) {
+      // Una pestaña abierta desde antes todavía manda los campos dentro de la campaña: que no se pierdan en silencio
+      if (!newForm && JSON.stringify(b.config.form) !== JSON.stringify(campaignConfig(c).form)) fail(409, 'form_moved', 'Los formularios ahora se editan en la sección «Formularios». Recarga la página con Ctrl+F5.')
+      b.config.form = newForm ?? b.config.form
       const err = await validateCampaign(env, tenant, cc, b.config, c.id, await ownConfig())
       // En borrador se guarda aunque un canal esté en otra campaña activa: se valida al activar
       if (err && (c.status === 'active' || !err.includes('ya está en la campaña activa'))) fail(400, 'config', err)
@@ -498,10 +524,12 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       const problem = await new NumbersRepo(env.DB, tenant.id, cc.id).setCampaignInbound(c.id, b.in_numbers)
       if (problem) fail(409, 'number', problem)
     }
-    await ops.updateCampaign(cc.id, c.id, { name: b.name, config_json: b.config ? JSON.stringify(b.config) : undefined, project_id: b.project_id === undefined ? undefined : b.project_id || null })
-    if (b.config && JSON.stringify(b.config.form) !== JSON.stringify(campaignConfig(c).form)) await ops.newFormVersion(c.id, b.config.form, me.id)
+    // La copia del formulario se queda como estaba: applyForm la pone al día y guarda la versión si cambió
+    const config_json = b.config && JSON.stringify({ ...b.config, form: parseJson<{ form?: unknown[] }>(c.config_json, {}).form ?? [] })
+    await ops.updateCampaign(cc.id, c.id, { name: b.name, config_json, project_id: b.project_id === undefined ? undefined : b.project_id || null, form_id: b.form_id === undefined ? undefined : b.form_id || null })
+    if (newForm || c.form_id) await ops.applyForm(c.id, me.id)
     if (b.config && c.status === 'active') await applyCampaign(env, tenant, repo, b.config)
-    await audit('cc.campaign_updated', { campaign_id: c.id, in_numbers: b.in_numbers })
+    await audit('cc.campaign_updated', { campaign_id: c.id, in_numbers: b.in_numbers, form_id: b.form_id })
     return json({ ok: true })
   }
   if ((p = match('campaigns/:id/inbound-check', sub)) && m === 'GET') {
@@ -529,7 +557,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
 
   /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) · llamadas y grabaciones (cc-recordings.ts) · contactos (cc-people.ts) ---------- */
   const telCtx = { env, request, url, tenant, me, cc, perms, need, isAdmin, check: () => void guard(request, env, auth), campaignOr404, audit }
-  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccApiRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub)) ?? (await ccHomeRoutes({ ...telCtx, team }, sub))
+  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccApiRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccFormRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub)) ?? (await ccHomeRoutes({ ...telCtx, team }, sub))
   if (tel) return tel
 
   /* ---------- marcador: listas, contactos, exclusiones ---------- */
@@ -588,10 +616,11 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     need('workspace')
     const contact = await ops.contact(p.id!)
     if (!contact || contact.assigned_user_id !== me.id || contact.status !== 'in_progress') fail(404, 'not_found', 'Ese contacto no lo tienes en curso.')
-    const cfg = campaignConfig(await campaignOr404(contact!.campaign_id))
+    const c = await campaignOr404(contact!.campaign_id)
+    const cfg = campaignConfig(c)
     const r = await openForm(cfg, contact!.campaign_id, contact!.person_id ?? null, contact!, `contact:${contact!.id}`)
     const key = contactFields(cfg).name
-    return json({ ...r, name: contact!.name || (key && r.form[key]) || null })
+    return json({ ...r, fields: cfg.form, logo: (await logosOf(env.DB, cc)).campaign(c), name: contact!.name || (key && r.form[key]) || null })
   }
   // Borrador del formulario: se guarda solo mientras el asesor escribe (también por POST, al cerrar la pestaña)
   if (sub === 'form-draft' && (m === 'PUT' || m === 'POST')) {

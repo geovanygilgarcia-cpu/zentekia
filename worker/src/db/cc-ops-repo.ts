@@ -18,6 +18,20 @@ export interface CampaignRow {
   dialer_tick_at?: number
   /** v22: versión vigente del formulario (0 = nunca ha tenido) */
   form_version?: number
+  /** v26: formulario compartido que usa (cc_forms) */
+  form_id?: string | null
+  created_at: number
+  updated_at: number
+}
+
+/** v26: formulario que pueden usar varias campañas */
+export interface FormRow {
+  id: string
+  tenant_id: string
+  cc_id: string
+  name: string
+  form_json: string
+  version: number
   created_at: number
   updated_at: number
 }
@@ -263,7 +277,7 @@ export class CcOpsRepo {
     return r?.n ?? 0
   }
 
-  async updateCampaign(ccId: string, id: string, f: { name?: string; config_json?: string; status?: CampaignRow['status']; project_id?: string | null }) {
+  async updateCampaign(ccId: string, id: string, f: { name?: string; config_json?: string; status?: CampaignRow['status']; project_id?: string | null; form_id?: string | null }) {
     const sets: string[] = ['updated_at = ?']
     const vals: unknown[] = [Date.now()]
     for (const [k, v] of Object.entries(f)) {
@@ -532,17 +546,57 @@ export class CcOpsRepo {
     return r?.id ?? null
   }
 
-  /* ---------- versiones del formulario y borradores ---------- */
-  /** Guarda cómo quedó el formulario como una versión nueva */
-  async newFormVersion(campaignId: string, form: unknown[], userId: string) {
-    await this.db.batch([
-      this.q('UPDATE cc_campaigns SET form_version = form_version + 1 WHERE tenant_id = ? AND id = ?', this.tenantId, campaignId),
-      this.q(
-        `INSERT INTO cc_form_versions (tenant_id, campaign_id, version, form_json, created_by, created_at)
-         SELECT tenant_id, id, form_version, ?, ?, ? FROM cc_campaigns WHERE tenant_id = ? AND id = ?`,
-        JSON.stringify(form), userId, Date.now(), this.tenantId, campaignId,
-      ),
+  /* ---------- formularios compartidos, sus versiones y borradores ---------- */
+  forms(ccId: string) {
+    return this.all<FormRow>('SELECT * FROM cc_forms WHERE tenant_id = ? AND cc_id = ? ORDER BY name COLLATE NOCASE, created_at', this.tenantId, ccId)
+  }
+  /** Sin sus campos: pueden traer catálogos largos */
+  formNames(ccId: string) {
+    return this.all<Pick<FormRow, 'id' | 'name'>>('SELECT id, name FROM cc_forms WHERE tenant_id = ? AND cc_id = ? ORDER BY name COLLATE NOCASE, created_at', this.tenantId, ccId)
+  }
+  form(ccId: string, id: string) {
+    return this.q('SELECT * FROM cc_forms WHERE tenant_id = ? AND cc_id = ? AND id = ?', this.tenantId, ccId, id).first<FormRow>()
+  }
+  async createForm(ccId: string, name: string, form: unknown[]): Promise<string> {
+    const id = crypto.randomUUID()
+    const t = Date.now()
+    await this.q('INSERT INTO cc_forms (id, tenant_id, cc_id, name, form_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, this.tenantId, ccId, name, JSON.stringify(form), t, t).run()
+    return id
+  }
+  /** Guarda el formulario y lo pasa a sus campañas. false = alguien más lo cambió desde `version` */
+  async updateForm(f: FormRow, version: number, name: string, form: unknown[], userId: string): Promise<boolean> {
+    const [r] = await this.db.batch([
+      this.q('UPDATE cc_forms SET name = ?, form_json = ?, version = version + 1, updated_at = ? WHERE tenant_id = ? AND id = ? AND version = ?', name, JSON.stringify(form), Date.now(), this.tenantId, f.id, version),
+      ...this.syncForm('form_id', f.id, userId),
     ])
+    return r!.meta.changes > 0
+  }
+  /** Lo borra si ninguna campaña viva lo usa. Las archivadas conservan su copia para leer su historial */
+  async deleteForm(id: string): Promise<boolean> {
+    const r = await this.q("DELETE FROM cc_forms WHERE tenant_id = ?1 AND id = ?2 AND NOT EXISTS (SELECT 1 FROM cc_campaigns WHERE tenant_id = ?1 AND form_id = ?2 AND status <> 'archived')", this.tenantId, id).run()
+    if (!r.meta.changes) return false
+    await this.q('UPDATE cc_campaigns SET form_id = NULL WHERE tenant_id = ? AND form_id = ?', this.tenantId, id).run()
+    return true
+  }
+  /** Copia a la campaña el formulario que tiene elegido (vacío si no tiene) */
+  async applyForm(campaignId: string, userId: string) {
+    await this.db.batch(this.syncForm('id', campaignId, userId))
+  }
+  /** Si la copia de la campaña cambia, queda como una versión nueva: lo ya guardado se lee con la suya */
+  private syncForm(by: 'id' | 'form_id', id: string, userId: string) {
+    const current = "json(COALESCE((SELECT f.form_json FROM cc_forms f WHERE f.tenant_id = cc_campaigns.tenant_id AND f.id = cc_campaigns.form_id), '[]'))"
+    return [
+      this.q(
+        `UPDATE cc_campaigns SET config_json = json_set(config_json, '$.form', ${current}), form_version = form_version + 1
+          WHERE tenant_id = ? AND ${by} = ? AND COALESCE(json_extract(config_json, '$.form'), '[]') <> ${current}`,
+        this.tenantId, id,
+      ),
+      this.q(
+        `INSERT OR IGNORE INTO cc_form_versions (tenant_id, campaign_id, version, form_json, created_by, created_at)
+         SELECT tenant_id, id, form_version, json_extract(config_json, '$.form'), ?, ? FROM cc_campaigns WHERE tenant_id = ? AND ${by} = ? AND form_version > 0`,
+        userId, Date.now(), this.tenantId, id,
+      ),
+    ]
   }
   async draft(userId: string, ref: string): Promise<{ data: Record<string, unknown>; updated_at: number } | null> {
     const r = await this.q('SELECT data_json, updated_at FROM cc_form_drafts WHERE tenant_id = ? AND user_id = ? AND ref = ?', this.tenantId, userId, ref).first<{ data_json: string; updated_at: number }>()
