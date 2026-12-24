@@ -40,7 +40,7 @@ export interface PropDef {
 }
 
 export interface HistoryEvent {
-  type: 'call' | 'conversation' | 'disposition' | 'note'
+  type: 'call' | 'conversation' | 'disposition' | 'note' | 'agenda'
   id: string
   at: number
   channel: string
@@ -53,6 +53,7 @@ export interface HistoryEvent {
   summary?: string | null
   messages?: number
   open?: boolean
+  due_at?: number
   label?: string
   outcome?: string
   note?: string | null
@@ -175,8 +176,9 @@ export class PeopleRepo {
       ` AND (EXISTS (SELECT 1 FROM cc_contacts k WHERE k.tenant_id = p.tenant_id AND k.person_id = p.id AND k.assigned_user_id = ?)
          OR EXISTS (SELECT 1 FROM cc_calls k WHERE k.tenant_id = p.tenant_id AND k.cc_id = p.cc_id AND k.to_num = p.phone AND k.agent_user_id = ?)
          OR EXISTS (SELECT 1 FROM conversations k WHERE k.tenant_id = p.tenant_id AND k.person_id = p.id AND k.assignee_user_id = ?)
-         OR EXISTS (SELECT 1 FROM cc_dispositions k WHERE k.tenant_id = p.tenant_id AND k.person_id = p.id AND k.user_id = ?))`,
-      [userId, userId, userId, userId],
+         OR EXISTS (SELECT 1 FROM cc_dispositions k WHERE k.tenant_id = p.tenant_id AND k.person_id = p.id AND k.user_id = ?)
+         OR EXISTS (SELECT 1 FROM cc_agenda k WHERE k.tenant_id = p.tenant_id AND k.person_id = p.id AND k.user_id = ? AND k.status = 'pending'))`,
+      [userId, userId, userId, userId, userId],
     ]
   }
   async canSee(id: string, userId: string | null) {
@@ -336,7 +338,7 @@ export class PeopleRepo {
     const cv = f.campaignId ? [f.campaignId] : []
     const kind = (ch: string | null) => (ch === 'whatsapp' ? 'whatsapp' : ch === 'voice' ? 'call' : 'web')
     const out: HistoryEvent[] = []
-    const [calls, convs, disps, notes] = await Promise.all([
+    const [calls, convs, disps, notes, agenda] = await Promise.all([
       want('call')
         ? this.q(
             `SELECT k.id, k.created_at, k.direction, k.status, k.bridged_at, k.ended_at, k.agent_user_id, c.name AS campaign, COALESCE(u.name, u.email) AS agent
@@ -374,6 +376,14 @@ export class PeopleRepo {
             this.tenantId, p.id, before, n,
           ).all<{ id: string; created_at: number; content: string; agent: string | null }>()
         : null,
+      want('call')
+        ? this.q(
+            `SELECT a.id, a.created_at, a.due_at, a.status, a.note, c.name AS campaign, COALESCE(u.name, u.email) AS agent
+             FROM cc_agenda a LEFT JOIN cc_campaigns c ON c.tenant_id = a.tenant_id AND c.id = a.campaign_id LEFT JOIN users u ON u.tenant_id = a.tenant_id AND u.id = a.user_id
+             WHERE a.tenant_id = ? AND a.person_id = ? AND a.created_at < ?${camp('a.campaign_id')} ORDER BY a.created_at DESC LIMIT ?`,
+            this.tenantId, p.id, before, ...cv, n,
+          ).all<{ id: string; created_at: number; due_at: number; status: string; note: string | null; campaign: string | null; agent: string | null }>()
+        : null,
     ])
     for (const c of calls?.results ?? [])
       out.push({ type: 'call', id: c.id, at: c.created_at, channel: 'call', campaign: c.campaign, agent: c.agent, direction: c.direction, status: c.status, talk_ms: c.bridged_at && c.ended_at ? c.ended_at - c.bridged_at : null, agent_id: c.agent_user_id })
@@ -389,6 +399,7 @@ export class PeopleRepo {
       })
     }
     for (const x of notes?.results ?? []) out.push({ type: 'note', id: x.id, at: x.created_at, channel: 'note', campaign: null, agent: x.agent, note: x.content })
+    for (const a of agenda?.results ?? []) out.push({ type: 'agenda', id: a.id, at: a.created_at, channel: 'call', campaign: a.campaign, agent: a.agent, status: a.status, note: a.note, due_at: a.due_at })
     out.sort((a, b) => b.at - a.at)
     // La página no parte eventos del mismo instante: la siguiente empieza en lo estrictamente anterior
     let end = Math.min(f.limit, out.length)

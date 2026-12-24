@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '22'
+const SCHEMA_VERSION = '23'
 
 let ready: Promise<void> | null = null
 
@@ -305,6 +305,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV20(db)
       await migrateV21(db)
       await migrateV22(db)
+      await migrateV23(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -1155,6 +1156,59 @@ async function migrateV22(db: D1Database) {
       `INSERT OR IGNORE INTO cc_form_versions (tenant_id, campaign_id, version, form_json, created_by, created_at)
        SELECT tenant_id, id, 1, json_extract(config_json, '$.form'), NULL, updated_at FROM cc_campaigns WHERE form_version = 0 AND json_array_length(config_json, '$.form') > 0`,
       "UPDATE cc_campaigns SET form_version = 1 WHERE form_version = 0 AND json_array_length(config_json, '$.form') > 0",
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/**
+ * v23: números del Contact Center (numbers-repo.ts) y agendas (agenda-repo.ts).
+ * Los números que ya usaban los IVR y las campañas entran al inventario tal como estaban repartidos.
+ */
+async function migrateV23(db: D1Database) {
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_numbers (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        number TEXT NOT NULL,
+        label TEXT,
+        can_in INTEGER NOT NULL DEFAULT 0,
+        can_out INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'unchecked',
+        dest_type TEXT,
+        dest_id TEXT,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS ux_numbers ON cc_numbers(tenant_id, cc_id, number)',
+      'CREATE INDEX IF NOT EXISTS ix_numbers_number ON cc_numbers(number)',
+      `CREATE TABLE IF NOT EXISTS cc_agenda (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        cc_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        user_id TEXT,
+        due_at INTEGER NOT NULL,
+        tz TEXT NOT NULL,
+        note TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        call_id TEXT,
+        notified_at INTEGER,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        closed_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS ix_agenda_due ON cc_agenda(tenant_id, cc_id, status, due_at)',
+      'CREATE INDEX IF NOT EXISTS ix_agenda_person ON cc_agenda(tenant_id, person_id, created_at)',
+      // Si dos IVR tenían el mismo número, se queda con el que está activo
+      `INSERT OR IGNORE INTO cc_numbers (id, tenant_id, cc_id, number, can_in, dest_type, dest_id, created_at)
+       SELECT lower(hex(randomblob(16))), i.tenant_id, i.cc_id, j.value, 1, 'ivr', i.id, i.created_at FROM cc_ivrs i, json_each(i.config_json, '$.numbers') j ORDER BY i.status, i.created_at`,
+      `INSERT INTO cc_numbers (id, tenant_id, cc_id, number, can_out, created_at)
+       SELECT lower(hex(randomblob(16))), tenant_id, cc_id, json_extract(config_json, '$.dialer.caller_id'), 1, created_at FROM cc_campaigns WHERE COALESCE(json_extract(config_json, '$.dialer.caller_id'), '') <> ''
+       ON CONFLICT(tenant_id, cc_id, number) DO UPDATE SET can_out = 1`,
+      `UPDATE cc_campaigns SET config_json = json_set(config_json, '$.dialer.out_numbers', json_array(json_extract(config_json, '$.dialer.caller_id')), '$.dialer.caller_id', '')
+       WHERE COALESCE(json_extract(config_json, '$.dialer.caller_id'), '') <> ''`,
     ].map((s) => db.prepare(s)),
   )
 }

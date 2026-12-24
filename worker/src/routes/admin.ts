@@ -6,6 +6,12 @@ import type { Env } from '../env'
 import { guard, loadSession } from '../auth/session'
 import { hashPassword, passwordPolicy } from '../auth/crypto'
 import { ContactCenterRepo, publicCc } from '../db/cc-repo'
+import { CcOpsRepo } from '../db/cc-ops-repo'
+import { NumbersRepo, type NumberRow } from '../db/numbers-repo'
+import { campaignConfig } from '../lib/cc-campaign'
+import { normPhone } from '../lib/phone'
+import { telephonyFor } from '../telephony/provider'
+import { TwilioProvider } from '../telephony/twilio'
 import { createCcChannel } from '../lib/provision'
 import { PlatformRepo } from '../db/platform-repo'
 import { TenantRepo } from '../db/tenant-repo'
@@ -278,6 +284,52 @@ export async function adminRoutes(env: Env, request: Request, url: URL, sub: str
     if (pr.cc !== hasCc) await platform.updateTenant(t!.id, { products_json: JSON.stringify({ va: pr.va, cc: hasCc }) })
     await audit('tenant.cc_updated', t!.id, { cc: cc!.name, ...b })
     return json({ ok: true })
+  }
+  // Números telefónicos de un Contact Center: solo Zentekia los da de alta. No compra ni cambia nada en Twilio
+  if ((p = match('tenants/:id/contact-centers/:cc/numbers', sub) ?? match('tenants/:id/contact-centers/:cc/numbers/:num', sub))) {
+    const t = await platform.tenantById(p.id!)
+    const cc = t && (await new ContactCenterRepo(env.DB).byId(t.id, p.cc!))
+    if (!t || !cc) fail(404, 'not_found', 'Contact Center no encontrado.')
+    const nums = new NumbersRepo(env.DB, t!.id, cc!.id)
+    const camps = (await new CcOpsRepo(env.DB, t!.id).campaigns(cc!.id)).map((x) => ({ name: x.name, d: campaignConfig(x).dialer }))
+    const usedOut = (n: string) => camps.filter((x) => x.d.out_numbers.includes(n) || (x.d.redial.enabled && x.d.redial.number === n)).map((x) => x.name)
+    if (!p.num && m === 'GET') return json({ live: telephonyFor(env).live, items: await Promise.all((await nums.list()).map(async (n) => ({ id: n.id, number: n.number, label: n.label, can_in: Boolean(n.can_in), can_out: Boolean(n.can_out), source: n.source, dest: await nums.destName(n), out: usedOut(n.number) }))) })
+    const row = p.num ? await nums.get(p.num) : null
+    if (p.num && !row) fail(404, 'not_found', 'Número no encontrado.')
+    const out = row ? usedOut(row.number) : []
+    if (row && m === 'DELETE') {
+      if (row.dest_id) fail(400, 'in_use', `Todavía entra a ${(await nums.destName(row)) ?? 'un destino'}. Libéralo primero en «Números» del Contact Center.`)
+      if (out.length) fail(400, 'in_use', `Todavía es número de salida de ${out.map((n) => `«${n}»`).join(', ')}. Quítalo primero de la campaña.`)
+      await env.DB.prepare('DELETE FROM cc_numbers WHERE tenant_id = ? AND id = ?').bind(t!.id, row.id).run()
+      await audit('tenant.number_deleted', t!.id, { cc: cc!.name, number: row.number })
+      return json({ ok: true })
+    }
+    if ((!row && m === 'POST') || (row && m === 'PUT')) {
+      const b = await readJson(request, z.object({ number: z.string().max(40).optional(), label: z.string().trim().max(80).nullable().default(null), can_in: z.boolean(), can_out: z.boolean() }))
+      const number = row?.number ?? normPhone(b.number)
+      if (!number) fail(400, 'number', 'Escribe el número con lada: +52…')
+      if (!b.can_in && !b.can_out) fail(400, 'use', 'Elige si el número recibe llamadas, hace llamadas o las dos.')
+      if (row?.dest_id && !b.can_in) fail(400, 'in_use', `Sus llamadas todavía entran a ${(await nums.destName(row)) ?? 'un destino'}. Libéralo primero.`)
+      if (out.length && !b.can_out) fail(400, 'in_use', `Todavía es número de salida de ${out.map((n) => `«${n}»`).join(', ')}.`)
+      if (!row && (await nums.list()).some((n) => n.number === number)) fail(409, 'dup', `El número ${number} ya está en este Contact Center.`)
+      if (b.can_in) {
+        const other = await env.DB.prepare('SELECT c.name FROM cc_numbers n JOIN contact_centers c ON c.id = n.cc_id WHERE n.number = ? AND n.can_in = 1 AND n.cc_id <> ? LIMIT 1').bind(number, cc!.id).first<{ name: string }>()
+        if (other) fail(409, 'other_cc', `El número ${number} ya recibe llamadas en el Contact Center «${other.name}».`)
+      }
+      const tel = telephonyFor(env)
+      let source: NumberRow['source'] = 'unchecked'
+      if (tel instanceof TwilioProvider) {
+        const found = await tel.lookupNumber(number!).catch((e) => fail(502, 'twilio', `No se pudo consultar el número en Twilio: ${e instanceof Error ? e.message : e}`))
+        if (b.can_out && !found) fail(400, 'not_in_twilio', `${number} no está en la cuenta de Twilio (ni como identificador verificado): no puede hacer llamadas.`)
+        source = found ?? 'external'
+      }
+      const id = row?.id ?? crypto.randomUUID()
+      if (row) await env.DB.prepare('UPDATE cc_numbers SET label = ?, can_in = ?, can_out = ?, source = ? WHERE tenant_id = ? AND id = ?').bind(b.label || null, b.can_in ? 1 : 0, b.can_out ? 1 : 0, source, t!.id, id).run()
+      else
+        await env.DB.prepare('INSERT INTO cc_numbers (id, tenant_id, cc_id, number, label, can_in, can_out, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(id, t!.id, cc!.id, number, b.label || null, b.can_in ? 1 : 0, b.can_out ? 1 : 0, source, Date.now()).run()
+      await audit(row ? 'tenant.number_updated' : 'tenant.number_added', t!.id, { cc: cc!.name, number, can_in: b.can_in, can_out: b.can_out })
+      return json({ id, number, source })
+    }
   }
   if ((p = match('tenants/:id/:action', sub)) && m === 'POST') {
     const t = await platform.tenantById(p.id!)

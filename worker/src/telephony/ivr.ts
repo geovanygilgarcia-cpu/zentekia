@@ -71,6 +71,9 @@ export const ivrConfigSchema = z.object({
 })
 export type IvrConfig = z.infer<typeof ivrConfigSchema>
 
+/** Cola de espera de los números que entran directo a una campaña */
+export const QUEUE = ivrConfigSchema.shape.queue.parse({})
+
 export interface IvrRow {
   id: string
   tenant_id: string
@@ -220,6 +223,21 @@ export class IvrEngine {
     return { call, steps: [...speak(cfg.greeting), this.gather(cfg, cfg.menus[0]!)], queued: null }
   }
 
+  /** Número que entra directo a una campaña, sin menú: a su cola (o el aviso de fuera de horario) */
+  async direct(i: { campaign: CampaignRow; provider: string; sid: string | null; from: string | null; did: string | null; callerId: string | null }): Promise<IvrResult & { call: CallRow }> {
+    const id = crypto.randomUUID()
+    const t = Date.now()
+    const cfg = campaignConfig(i.campaign)
+    await this.q(
+      `INSERT INTO cc_calls (id, tenant_id, cc_id, campaign_id, direction, kind, provider, provider_sid, from_num, to_num, did, status, queued_at, wait_until, answered_at, created_at)
+       VALUES (?, ?, ?, ?, 'in', 'inbound', ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?)`,
+      id, this.d.tenantId, i.campaign.cc_id, i.campaign.id, i.provider, i.sid, i.callerId, i.from ?? 'privado', i.did, t, t + QUEUE.max_wait_sec * 1000, t, t,
+    ).run()
+    const call = (await this.d.call(id))!
+    if (!inSchedule(cfg) && cfg.schedule.off_hours !== 'queue') return { call, ...(await this.bye(call, cfg.schedule.off_message, 'Fuera de horario')) }
+    return { call, steps: [{ do: 'queue' }], queued: i.campaign }
+  }
+
   /** El cliente marcó una tecla (null = no marcó nada a tiempo) */
   async key(call: CallRow, digit: string | null): Promise<IvrResult> {
     const fresh = await this.d.call(call.id)
@@ -243,11 +261,12 @@ export class IvrEngine {
       await this.d.requeue(c)
       c = (await this.d.call(c.id))!
     }
-    const cfg = ivrConfig(await this.ivr(c.ivr_id ?? ''))
-    const music = { do: 'play' as const, url: cfg?.queue.music_url || `${publicBase(this.d.env, this.d.origin)}/v1/tel/hold.mp3` }
+    // Sin IVR (número directo a la campaña): la cola de siempre
+    const queue = ivrConfig(await this.ivr(c.ivr_id ?? ''))?.queue ?? QUEUE
+    const music = { do: 'play' as const, url: queue.music_url || `${publicBase(this.d.env, this.d.origin)}/v1/tel/hold.mp3` }
     if (c.status !== 'waiting') return { steps: [music], tick: null }
-    const steps = [...sayStep(cfg?.queue.message ?? '')]
-    if (cfg?.queue.announce_position) steps.push({ do: 'say', text: `Usted es el número ${await this.position(c)} en la fila.` })
+    const steps = [...sayStep(queue.message)]
+    if (queue.announce_position) steps.push({ do: 'say', text: `Usted es el número ${await this.position(c)} en la fila.` })
     return { steps: [...steps, music], tick: c.campaign_id ? await this.d.ops.campaign(null, c.campaign_id) : null }
   }
 

@@ -90,6 +90,8 @@ export async function ccRecordingRoutes(x: RecCtx, sub: string): Promise<Respons
     const recs = await recordingsOf(env, tenant.id, rows.map((r) => r.id))
     return rows.map((r) => ({
       ...publicCall(r),
+      /** Número de la campaña: con el que se marcó, o al que llamó el cliente */
+      line: r.direction === 'out' ? r.from_num : (r.did ?? null),
       contact_name: r.contact_name,
       campaign: r.campaign_name,
       agent: r.agent_name,

@@ -10,6 +10,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { serverNow } from '../shared/api.js'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { InboxConfig } from '../portal/sections/Bandeja.jsx'
+import { ago } from './Agenda.jsx'
 import { Kpi, Modal, can, clock, pct, stateCls, useTick } from './lib.jsx'
 import { toast } from '../shared/toast.jsx'
 
@@ -27,6 +28,21 @@ export default function Supervision({ api, me, sp, boot, reloadBoot, readOnly })
       {tab === 'pauses' && <PauseSettings api={api} me={me} readOnly={readOnly} />}
       {tab === 'config' && <InboxConfig api={api} boot={boot} reloadBoot={reloadBoot} readOnly={readOnly} />}
     </>
+  )
+}
+
+/** Llamadas agendadas a las que nadie les ha marcado */
+function Overdue({ items }) {
+  if (!items?.length) return null
+  return (
+    <div class="card">
+      <div class="card-title" style="display:flex;justify-content:space-between;gap:10px">Agendas vencidas · {items.length}<a class="small" href="#/agenda">Ver agenda</a></div>
+      <ul class="cc-calls">
+        {items.slice(0, 8).map((a) => (
+          <li key={a.id}><b>{a.person.name || a.person.phone}</b><span class="small muted">{a.campaign} · {a.user || 'Cola de la campaña'}</span><span class="cc-bad" style="margin-left:auto">{ago(serverNow() - a.due_at)} tarde</span></li>
+        ))}
+      </ul>
+    </div>
   )
 }
 
@@ -137,6 +153,7 @@ function Live({ api, me, sp, readOnly }) {
             </div>
             <p class="small muted" style="margin-bottom:0">Chats: escucha, susurra o interviene desde la Bandeja (pestaña «Todas abiertas»). Llamadas: abajo, en «Marcador y llamadas».</p>
           </div>
+          <Overdue items={d.agenda_overdue} />
           {d.dialer?.campaigns?.length > 0 && <DialerPanel api={api} me={me} sp={sp} dl={d.dialer} act={act} reload={load} readOnly={readOnly} />}
         </div>
         <div class="col-side">

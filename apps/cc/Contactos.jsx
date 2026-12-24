@@ -10,16 +10,18 @@ import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
+import { AgendaDialog, CallButton } from './Agenda.jsx'
 import { Recording } from './Llamadas.jsx'
 import { Modal, can, clock } from './lib.jsx'
 
 export const PROP_TYPES = { text: 'Texto', number: 'Número', date: 'Fecha', list: 'Lista' }
 const CHANNELS = [['', 'Todo'], ['call', 'Llamadas'], ['whatsapp', 'WhatsApp'], ['web', 'Chat web'], ['note', 'Notas']]
 const CALL = { completed: 'Atendida', bridged: 'En curso', no_answer: 'No contestó', busy: 'Ocupado', failed: 'Fallida', machine: 'Buzón', abandoned: 'Sin asesor libre', delivered: 'Mensaje entregado' }
-export const CONTACT_STATUS = { pending: 'Pendiente', in_progress: 'En curso', done: 'Terminado', failed: 'Sin éxito', excluded: 'Excluido' }
+export const CONTACT_STATUS = { pending: 'Pendiente', in_progress: 'En curso', done: 'Terminado', failed: 'Sin éxito', excluded: 'Excluido', scheduled: 'Agendado', exhausted: 'Agotado' }
+const AGENDA = { pending: 'pendiente', calling: 'marcando', done: 'atendida', canceled: 'cancelada' }
 
-export default function Contactos({ api, me, personId, readOnly }) {
-  if (personId) return <Person api={api} me={me} id={personId} readOnly={readOnly} />
+export default function Contactos({ api, me, personId, readOnly, agenda, callNow }) {
+  if (personId) return <Person api={api} me={me} id={personId} readOnly={readOnly} agenda={agenda} callNow={callNow} />
   return <Directory api={api} me={me} readOnly={readOnly} />
 }
 
@@ -136,11 +138,12 @@ function NewPerson({ api, defs, onClose }) {
   )
 }
 
-function Person({ api, me, id, readOnly }) {
+function Person({ api, me, id, readOnly, agenda, callNow }) {
   const { data: p, error, reload } = useLoad(() => api.get(`cc/people/${id}`), [id])
   const [f, setF] = useState(null)
   const [note, setNote] = useState('')
   const [bump, setBump] = useState(0)
+  const [plan, setPlan] = useState(false)
   const [busy, run] = useAction()
   useEffect(() => {
     if (p) setF({ name: p.name || '', email: p.email || '', props: { ...p.props } })
@@ -170,6 +173,8 @@ function Person({ api, me, id, readOnly }) {
                 <div class="mono">{p.phone}{p.email ? ` · ${p.email}` : ''}</div>
               </div>
               <div class="cc-dial-actions">
+                {!readOnly && <CallButton api={api} agenda={agenda} person={p} callNow={callNow} />}
+                {!readOnly && agenda.campaigns.length > 0 && <button type="button" class="b b-outline" onClick={() => setPlan(true)}><Icon name="calendar" size={14} /> Agendar</button>}
                 <a class="b b-outline" href={`https://wa.me/${p.phone.slice(1)}`} target="_blank" rel="noopener noreferrer"><Icon name="whatsapp" size={14} /> WhatsApp</a>
               </div>
             </div>
@@ -206,6 +211,7 @@ function Person({ api, me, id, readOnly }) {
           )}
         </div>
       </div>
+      {plan && <AgendaDialog api={api} me={me} agenda={agenda} person={p} campaignId={p.campaigns[0]?.campaign_id} onClose={() => setPlan(false)} onSaved={() => { setPlan(false); setBump(bump + 1); reload() }} />}
     </>
   )
 }
@@ -258,7 +264,7 @@ export function History({ api, personId, campaigns = [], refresh, readOnly }) {
 }
 
 function Event({ api, x, manage, readOnly, reload }) {
-  const icon = x.type === 'note' ? 'edit' : x.type === 'disposition' ? 'tag' : x.channel === 'whatsapp' ? 'whatsapp' : x.channel === 'call' ? 'phone' : 'chat'
+  const icon = x.type === 'agenda' ? 'calendar' : x.type === 'note' ? 'edit' : x.type === 'disposition' ? 'tag' : x.channel === 'whatsapp' ? 'whatsapp' : x.channel === 'call' ? 'phone' : 'chat'
   const title =
     x.type === 'call'
       ? `${x.direction === 'in' ? 'Llamada entrante' : 'Llamada saliente'} · ${CALL[x.status] || 'Sin contestar'}${x.talk_ms ? ` · ${clock(x.talk_ms)}` : ''}`
@@ -266,6 +272,8 @@ function Event({ api, x, manage, readOnly, reload }) {
         ? `${x.channel === 'whatsapp' ? 'WhatsApp' : x.channel === 'call' ? 'Llamada con la IA' : 'Chat web'} · ${x.messages} ${x.messages === 1 ? 'mensaje' : 'mensajes'}${x.open ? ' · abierta' : ''}`
         : x.type === 'disposition'
           ? `Tipificación: ${x.label}`
+          : x.type === 'agenda'
+            ? `Llamada agendada para ${date(x.due_at)} · ${AGENDA[x.status] || x.status}`
           : 'Nota'
   return (
     <li>
@@ -280,7 +288,7 @@ function Event({ api, x, manage, readOnly, reload }) {
             {x.form.map((f) => [<dt key={'t' + f.label}>{f.label}</dt>, <dd key={'d' + f.label}>{f.value}</dd>])}
           </dl>
         )}
-        <div class="small muted">{[date(x.at), x.agent || (x.type === 'disposition' ? 'Automática' : null), x.campaign].filter(Boolean).join(' · ')}</div>
+        <div class="small muted">{[date(x.at), x.agent || (x.type === 'disposition' ? 'Automática' : x.type === 'agenda' ? 'Cola de la campaña' : null), x.campaign].filter(Boolean).join(' · ')}</div>
       </div>
     </li>
   )

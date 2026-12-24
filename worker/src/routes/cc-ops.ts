@@ -45,6 +45,11 @@ import { InboxRepo, convCcSql, type InboxConversation } from '../db/inbox-repo'
 import { ChannelRepo } from '../db/channel-repo'
 import { ContactCenterRepo, publicCc } from '../db/cc-repo'
 import { CcOpsRepo, phoneKey, type CampaignRow, type ContactRow } from '../db/cc-ops-repo'
+import { NumbersRepo } from '../db/numbers-repo'
+import { AgendaRepo, OVERDUE_MS } from '../db/agenda-repo'
+import { ccNumberRoutes } from './cc-numbers'
+import { agendaTime, agendaWhen, ccAgendaRoutes, publicAgenda } from './cc-agenda'
+import { withinLegalHours } from '../telephony/pacing'
 import { PeopleRepo } from '../db/people-repo'
 import { parseJson, type AgentConfig, type ContactCenterRow, type TenantRow, type UserRow } from '../db/types'
 import { clientIp, fail, json, randomToken, readJson } from '../lib/http'
@@ -76,7 +81,7 @@ import { ccTelRoutes, dialerLive, publicContact } from './cc-tel'
 import { ccIvrRoutes } from './cc-ivr'
 import { ccRecordingRoutes } from './cc-recordings'
 import { ccPeopleRoutes } from './cc-people'
-import { Dialer, dayStartIn } from '../telephony/dialer'
+import { Dialer, dayStartIn, retryRuleOf } from '../telephony/dialer'
 import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
 import { aiAllowed, closeByUser, InboxError, addNote, inboxEvent, userEvent } from '../inbox/core'
 import { checkFlow, flowSchema, sampleFlow, stepFlow, type FlowState } from '../inbox/flows'
@@ -128,7 +133,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   const stateBody = z.object({ state: z.string().max(40) })
   const draftBody = z.object({
     ref: z.string().max(80).regex(/^(contact|conv):[\w-]+$/),
-    data: z.object({ form: z.record(z.string().max(40), z.string().max(2000)).default({}), code: z.string().max(130).default(''), note: z.string().max(2000).default(''), cb: z.string().max(40).default('') }),
+    data: z.object({ form: z.record(z.string().max(40), z.string().max(2000)).default({}), code: z.string().max(130).default(''), note: z.string().max(2000).default(''), cb: z.string().max(40).default(''), when: z.object({ tz: z.string().max(60), user_id: z.string().max(64).nullable() }).optional() }),
   })
   const validState = (st: string): AnyState => {
     if ((AGENT_STATES as readonly string[]).includes(st) || settings.pauses.some((x) => x.id === st)) return st as AnyState
@@ -204,6 +209,11 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return json({ ok: true, state })
   }
 
+  /** Lo que la configuración de una campaña puede nombrar: canales, propiedades y números de este Contact Center */
+  const ownConfig = async () => {
+    const [agents, props, numbers] = await Promise.all([repo.listAgents(), new PeopleRepo(env.DB, tenant.id, cc.id).props(), new NumbersRepo(env.DB, tenant.id, cc.id).list()])
+    return { agents, props, numbers }
+  }
   /** Con qué se abre el formulario de una persona en una campaña, y lo que el asesor dejó escrito sin guardar */
   const openForm = async (cfg: CampaignConfig, campaignId: string, personId: string | null, base: { phone: string | null; name: string | null; email: string | null }, ref: string) => {
     const [last, person, draft] = await Promise.all([ops.lastForm(campaignId, personId), personId ? new PeopleRepo(env.DB, tenant.id, cc.id).person(personId) : null, ops.draft(me.id, ref)])
@@ -312,7 +322,8 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     // Marcador y telefonía: campañas del filtro que no estén archivadas
     const scoped = camps.filter((c) => c.status !== 'archived' && (sc.campaignId ? c.id === sc.campaignId : sc.campaignIds ? sc.campaignIds.includes(c.id) : true))
     const dialer = await dialerLive(env, tenant.id, cc.id, url.origin, scoped, t, dayStartIn('America/Mexico_City'))
-    return json({ ...live, dialer, project: sc.project ? { id: sc.project.id, name: sc.project.name } : null })
+    const overdue = (await new AgendaRepo(env.DB, tenant.id, cc.id).pending({ before: Date.now() - OVERDUE_MS, limit: 100 })).filter((a) => scoped.some((c) => c.id === a.campaign_id))
+    return json({ ...live, dialer, agenda_overdue: overdue.map(publicAgenda), project: sc.project ? { id: sc.project.id, name: sc.project.name } : null })
   }
 
   if (sub === 'supervision/settings') {
@@ -456,7 +467,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80).optional(), config: campaignConfigSchema.optional(), project_id: z.string().max(64).nullable().optional() }))
     if (b.project_id) await projectOr404(b.project_id)
     if (b.config) {
-      const err = await validateCampaign(env, tenant, cc, b.config, c.id, await repo.listAgents(), await new PeopleRepo(env.DB, tenant.id, cc.id).props())
+      const err = await validateCampaign(env, tenant, cc, b.config, c.id, await ownConfig())
       // En borrador se guarda aunque un canal esté en otra campaña activa: se valida al activar
       if (err && (c.status === 'active' || !err.includes('ya está en la campaña activa'))) fail(400, 'config', err)
       if (b.config.queue_id && !(await inbox.queue(b.config.queue_id))) fail(400, 'config', 'La cola no existe.')
@@ -475,19 +486,20 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const b = await readJson(request, z.object({ status: z.enum(['draft', 'active', 'paused', 'archived']) }))
     const cfg = campaignConfig(c)
     if (b.status === 'active') {
-      const err = await validateCampaign(env, tenant, cc, cfg, c.id, await repo.listAgents(), await new PeopleRepo(env.DB, tenant.id, cc.id).props())
+      const err = await validateCampaign(env, tenant, cc, cfg, c.id, await ownConfig())
       if (err) fail(400, 'config', err)
       if (!cfg.channel_ids.length && !cfg.voice) fail(400, 'config', 'Agrega al menos un canal antes de activar la campaña.')
       await applyCampaign(env, tenant, repo, cfg)
     }
     await ops.updateCampaign(cc.id, c.id, { status: b.status })
+    if (b.status === 'archived') await new NumbersRepo(env.DB, tenant.id, cc.id).releaseOf('campaign', c.id)
     await audit('cc.campaign_status', { campaign_id: c.id, status: b.status })
     return json({ ok: true })
   }
 
   /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) · llamadas y grabaciones (cc-recordings.ts) · contactos (cc-people.ts) ---------- */
   const telCtx = { env, request, url, tenant, me, cc, perms, need, isAdmin, check: () => void guard(request, env, auth), campaignOr404, audit }
-  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub))
+  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub))
   if (tel) return tel
 
   /* ---------- marcador: listas, contactos, exclusiones ---------- */
@@ -538,7 +550,8 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (c.status !== 'active') fail(400, 'inactive', 'La campaña no está activa.')
     const cfg = campaignConfig(c)
     if (cfg.user_ids.length && !cfg.user_ids.includes(me.id) && !isLead) fail(403, 'forbidden', 'No estás en el equipo de esta campaña.')
-    const contact = await ops.claimNext(c.id, me.id, cfg.dialer.retries)
+    if (!withinLegalHours(cfg.dialer.legal_hours, cfg.schedule.tz)) fail(400, 'hours', 'Está fuera del horario permitido para llamar de esta campaña.')
+    const contact = await ops.claimNext(c.id, me.id, { attempts: cfg.dialer.retries, daily: cfg.dialer.daily_max, dayStart: dayStartIn(cfg.schedule.tz) })
     return json({ contact: contact ? publicContact(contact) : null, campaign: { id: c.id, name: c.name, dispositions: cfg.dispositions, form: cfg.form, dialer: cfg.dialer, wrap_sec: cfg.wrap_sec }, stats: await ops.contactStats(c.id) })
   }
   if ((p = match('dialer/contacts/:id/form', sub)) && m === 'GET') {
@@ -569,13 +582,16 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     if (!contact || contact.assigned_user_id !== me.id || contact.status !== 'in_progress') fail(404, 'not_found', 'Ese contacto no lo tienes en curso.')
     const c = await campaignOr404(contact!.campaign_id)
     const cfg = campaignConfig(c)
-    const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.string(), z.unknown()).default({}), note: z.string().trim().max(2000).optional(), callback_at: z.number().int().optional() }))
+    const b = await readJson(request, z.object({ code: z.string().max(130), form: z.record(z.string(), z.unknown()).default({}), note: z.string().trim().max(2000).optional(), callback_at: z.number().int().optional(), agenda: z.object(agendaWhen).optional() }))
     const d = findDisposition(cfg, b.code)
     if (!d) fail(400, 'disposition', 'Elige una tipificación de la lista.')
     if (d!.outcome === 'effective') {
       const err = validateForm(cfg, b.form)
       if (err) fail(400, 'form', err)
     }
+    // Volver a llamar con fecha: se agenda (para quien se indique o para la cola). Se valida antes de guardar nada
+    const when = d!.outcome === 'callback' && contact!.person_id ? (b.agenda ? { ...agendaTime(b.agenda, cfg.schedule.tz), user_id: b.agenda.user_id } : b.callback_at && b.callback_at > Date.now() ? { due_at: b.callback_at, tz: cfg.schedule.tz, user_id: me.id } : null) : null
+    if (when?.user_id && when.user_id !== me.id && (!isLead || !(await team()).some((u) => u.id === when.user_id))) fail(403, 'forbidden', 'Solo supervisión puede agendarle a otra persona.')
     const form = cleanForm(cfg, b.form)
     await ops.addDisposition({ cc_id: cc.id, campaign_id: c.id, conversation_id: null, contact_id: contact!.id, user_id: me.id, code: d!.code, label: d!.label, outcome: d!.outcome, form_json: JSON.stringify(form), form_version: c.form_version, call_id: await ops.callToDispose(contact!.id, me.id), note: b.note || null })
     await ops.dropDraft(me.id, `contact:${contact!.id}`)
@@ -585,16 +601,24 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const guess = (prop: 'name' | 'email') => (keys[prop] && !cfg.form.some((f) => f.prop === prop) && form[keys[prop]]?.slice(0, 200)) || null
     await new PeopleRepo(env.DB, tenant.id, cc.id).identify(contact!, { name: guess('name'), email: guess('email') })
     // Reintentos: no contacto vuelve a la lista después del tiempo mínimo; volver a llamar, a la hora acordada
+    const agenda = new AgendaRepo(env.DB, tenant.id, cc.id)
     const attemptsLeft = contact!.attempts < cfg.dialer.retries
     const now = Date.now()
     let status: ContactRow['status'] = 'done'
     let next = 0
-    if (d!.outcome === 'no_contact') {
-      status = attemptsLeft && !/invalid/.test(d!.code) ? 'pending' : 'failed'
-      next = now + cfg.dialer.retry_gap_min * 60_000
+    // Si el asesor eligió la tipificación que la campaña usa para «ocupado», «buzón»…, valen las reglas de ese resultado
+    const rule = retryRuleOf(cfg, Object.entries(cfg.dialer.auto_codes).find(([, v]) => v === d!.code)?.[0] ?? '')
+    if (contact!.person_id) await agenda.closeDue(c.id, contact!.person_id)
+    if (when) {
+      await agenda.create({ campaign_id: c.id, person_id: contact!.person_id!, ...when, note: b.note?.slice(0, 500) || null, created_by: me.id })
+      status = 'scheduled'
+      next = when.due_at
+    } else if (d!.outcome === 'no_contact') {
+      status = !rule.retry || /invalid/.test(d!.code) ? 'failed' : attemptsLeft ? 'pending' : 'exhausted'
+      next = now + rule.gap * 60_000
     } else if (d!.outcome === 'callback') {
-      status = attemptsLeft ? 'pending' : 'failed'
-      next = b.callback_at && b.callback_at > now ? b.callback_at : now + cfg.dialer.retry_gap_min * 60_000
+      status = attemptsLeft ? 'pending' : 'exhausted'
+      next = now + cfg.dialer.retry_gap_min * 60_000
     }
     await ops.contactResult(contact!.id, { status, next_at: next, code: d!.code })
     // Marcador automático: la postllamada de la campaña antes de la siguiente llamada

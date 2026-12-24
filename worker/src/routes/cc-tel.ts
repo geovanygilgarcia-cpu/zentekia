@@ -132,8 +132,8 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
       .first<CallRow>()
     const fresh = await x.campaignOr404(c.id)
     const stats = await d.windowStats(c.id)
-    // ¿Algún IVR activo manda llamadas a esta campaña? (el asesor puede conectarse aunque el marcador sea manual)
-    const ivr = await env.DB.prepare("SELECT 1 FROM cc_ivrs WHERE tenant_id = ? AND cc_id = ? AND status = 'active' AND instr(config_json, ?) > 0 LIMIT 1").bind(tenant.id, cc.id, c.id).first()
+    // ¿Algún IVR activo o número manda llamadas a esta campaña? (el asesor puede conectarse aunque el marcador sea manual)
+    const ivr = await env.DB.prepare("SELECT 1 FROM cc_ivrs WHERE tenant_id = ?1 AND cc_id = ?2 AND status = 'active' AND instr(config_json, ?3) > 0 UNION SELECT 1 FROM cc_numbers WHERE tenant_id = ?1 AND cc_id = ?2 AND dest_type = 'campaign' AND dest_id = ?3 LIMIT 1").bind(tenant.id, cc.id, c.id).first()
     // El estado real de la persona: sin «Disponible» no recibe llamadas aunque esté conectada al marcador
     const pres = await env.DB.prepare('SELECT status, aux FROM agent_presence WHERE tenant_id = ? AND user_id = ?').bind(tenant.id, me.id).first<{ status: string; aux: string | null }>()
     return json({
@@ -143,7 +143,7 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
       telephony: { provider: d.tel.name, live: d.tel.live },
       call: call ? publicCall(call) : null,
       contact: contact ? publicContact(contact) : null,
-      campaign: { id: c.id, name: c.name, status: c.status, dispositions: cfg.dispositions, form: cfg.form, dialer: cfg.dialer, wrap_sec: cfg.wrap_sec },
+      campaign: { id: c.id, name: c.name, status: c.status, tz: cfg.schedule.tz, dispositions: cfg.dispositions, form: cfg.form, dialer: cfg.dialer, wrap_sec: cfg.wrap_sec },
       pacing: pace ?? (await d.pace(c.id, cfg)),
       window: { ...stats, warmup: WARMUP },
       inbound: ivr || cfg.dialer.mode === 'inbound' ? { ivr: Boolean(ivr), ...(await d.inboundStats(c.id, dayStartIn(cfg.schedule.tz))) } : null,
@@ -176,9 +176,12 @@ export async function ccTelRoutes(x: TelCtx, sub: string): Promise<Response | nu
     if (!ct!.phone) fail(400, 'phone', 'El contacto no tiene teléfono.')
     const c = await x.campaignOr404(ct!.campaign_id)
     const cfg = inTeam(c)
-    const busy = await env.DB.prepare(`SELECT id FROM cc_calls WHERE tenant_id = ? AND (agent_user_id = ? OR reserved_user_id = ?) AND status IN (${LIVE_STATUSES.map(() => '?').join(',')}) LIMIT 1`).bind(tenant.id, me.id, me.id, ...LIVE_STATUSES).first()
-    if (busy) fail(409, 'busy', 'Ya tienes una llamada en curso.')
-    if (await d.ops.exclusionSet(cc.id).then((s) => s.has(ct!.phone!.replace(/\D/g, '').slice(-10)))) fail(400, 'excluded', 'Ese número está en la lista de exclusión.')
+    if (await d.userBusy(me.id)) fail(409, 'busy', 'Ya tienes una llamada en curso.')
+    await wrap(() => d.checkCallable(c, cfg, ct!))
+    // Al pedir el contacto ya se contó un intento; llamarle otra vez sin soltarlo cuenta otro
+    const again = await env.DB.prepare("SELECT 1 FROM cc_calls WHERE tenant_id = ? AND contact_id = ? AND direction = 'out' AND created_at >= ? LIMIT 1").bind(tenant.id, ct!.id, ct!.last_at ?? 0).first()
+    if (again && ct!.attempts >= cfg.dialer.retries) fail(400, 'exhausted', `Este contacto ya agotó sus ${cfg.dialer.retries} intentos en la campaña.`)
+    if (again) await env.DB.prepare('UPDATE cc_contacts SET attempts = attempts + 1 WHERE tenant_id = ? AND id = ?').bind(tenant.id, ct!.id).run()
     const call = await wrap(() => d.place(c, cfg, ct!, 'manual', me.id))
     return json({ call: publicCall(call) })
   }

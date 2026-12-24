@@ -138,7 +138,8 @@ export interface ContactRow {
   phone: string | null
   email: string | null
   data_json: string | null
-  status: 'pending' | 'in_progress' | 'done' | 'failed' | 'excluded'
+  /** v23: scheduled = tiene una llamada agendada · exhausted = se acabaron sus intentos */
+  status: 'pending' | 'in_progress' | 'done' | 'failed' | 'excluded' | 'scheduled' | 'exhausted'
   attempts: number
   next_at: number
   last_at: number | null
@@ -177,6 +178,10 @@ export interface ReportScheduleRow {
 
 /** Llave de un teléfono para la lista de exclusión: los últimos 10 dígitos (+52 55 1234 5678 = 5512345678) */
 export const phoneKey = (phone: string | null | undefined) => (phone || '').replace(/\D/g, '').slice(-10)
+
+/** Llamadas de salida que ya se le hicieron hoy a la persona en la campaña (c = cc_contacts). Lleva un parámetro: el inicio del día */
+export const CALLS_TODAY = `(SELECT COUNT(*) FROM cc_calls k WHERE k.tenant_id = c.tenant_id AND k.direction = 'out' AND k.created_at >= ?
+  AND (k.contact_id = c.id OR (c.person_id IS NOT NULL AND k.contact_id IN (SELECT z.id FROM cc_contacts z WHERE z.tenant_id = c.tenant_id AND z.person_id = c.person_id AND z.campaign_id = c.campaign_id))))`
 
 export class CcOpsRepo {
   constructor(
@@ -455,9 +460,9 @@ export class CcOpsRepo {
   lists(campaignId: string) {
     return this.all<ListRow & { pending: number; done: number; failed: number; excluded: number }>(
       `SELECT l.*,
-         (SELECT COUNT(*) FROM cc_contacts c WHERE c.tenant_id = l.tenant_id AND c.list_id = l.id AND c.status IN ('pending','in_progress')) AS pending,
+         (SELECT COUNT(*) FROM cc_contacts c WHERE c.tenant_id = l.tenant_id AND c.list_id = l.id AND c.status IN ('pending','in_progress','scheduled')) AS pending,
          (SELECT COUNT(*) FROM cc_contacts c WHERE c.tenant_id = l.tenant_id AND c.list_id = l.id AND c.status = 'done') AS done,
-         (SELECT COUNT(*) FROM cc_contacts c WHERE c.tenant_id = l.tenant_id AND c.list_id = l.id AND c.status = 'failed') AS failed,
+         (SELECT COUNT(*) FROM cc_contacts c WHERE c.tenant_id = l.tenant_id AND c.list_id = l.id AND c.status IN ('failed','exhausted')) AS failed,
          (SELECT COUNT(*) FROM cc_contacts c WHERE c.tenant_id = l.tenant_id AND c.list_id = l.id AND c.status = 'excluded') AS excluded
        FROM cc_lists l WHERE l.tenant_id = ? AND l.campaign_id = ? ORDER BY l.created_at`,
       this.tenantId, campaignId,
@@ -484,14 +489,14 @@ export class CcOpsRepo {
    * pendiente, ya le toca (next_at), con intentos disponibles y fuera de la lista de exclusión.
    * Es un UPDATE condicional: dos agentes nunca reciben el mismo contacto.
    */
-  async claimNext(campaignId: string, userId: string, maxAttempts: number): Promise<ContactRow | null> {
+  async claimNext(campaignId: string, userId: string, f: { attempts: number; daily: number; dayStart: number }): Promise<ContactRow | null> {
     // Si la persona ya tenía uno en curso, se le devuelve el mismo
     const cur = await this.q("SELECT * FROM cc_contacts WHERE tenant_id = ? AND campaign_id = ? AND status = 'in_progress' AND assigned_user_id = ? LIMIT 1", this.tenantId, campaignId, userId).first<ContactRow>()
     if (cur) return cur
     for (let i = 0; i < 5; i++) {
       const cand = await this.q(
-        "SELECT id FROM cc_contacts WHERE tenant_id = ? AND campaign_id = ? AND status = 'pending' AND next_at <= ? AND attempts < ? ORDER BY next_at, created_at LIMIT 1",
-        this.tenantId, campaignId, Date.now(), maxAttempts,
+        `SELECT id FROM cc_contacts c WHERE tenant_id = ? AND campaign_id = ? AND status = 'pending' AND next_at <= ? AND attempts < ? AND ${CALLS_TODAY} < ? ORDER BY next_at, created_at LIMIT 1`,
+        this.tenantId, campaignId, Date.now(), f.attempts, f.dayStart, f.daily,
       ).first<{ id: string }>()
       if (!cand) return null
       const r = await this.q(
@@ -566,13 +571,15 @@ export class CcOpsRepo {
          SUM(CASE WHEN status IN ('pending','in_progress') THEN 1 ELSE 0 END) AS pending,
          SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done,
          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+         SUM(CASE WHEN status = 'exhausted' THEN 1 ELSE 0 END) AS exhausted,
+         SUM(CASE WHEN status = 'scheduled' THEN 1 ELSE 0 END) AS scheduled,
          SUM(CASE WHEN status = 'excluded' THEN 1 ELSE 0 END) AS excluded,
          SUM(CASE WHEN attempts > 0 THEN 1 ELSE 0 END) AS attempted
        FROM cc_contacts WHERE tenant_id = ? AND campaign_id = ?`,
       this.tenantId, campaignId,
     ).first<Record<string, number | null>>()
     const n = (k: string) => Number(r?.[k] ?? 0)
-    return { total: n('total'), pending: n('pending'), done: n('done'), failed: n('failed'), excluded: n('excluded'), attempted: n('attempted') }
+    return { total: n('total'), pending: n('pending'), done: n('done'), failed: n('failed'), exhausted: n('exhausted'), scheduled: n('scheduled'), excluded: n('excluded'), attempted: n('attempted') }
   }
   exclusions(ccId: string) {
     return this.all<{ phone: string; created_at: number }>('SELECT phone, created_at FROM cc_exclusions WHERE tenant_id = ? AND cc_id = ? ORDER BY created_at DESC LIMIT 5000', this.tenantId, ccId)

@@ -21,6 +21,28 @@ export default function Ivr({ api, ivrId, readOnly }) {
   return <List api={api} readOnly={readOnly} />
 }
 
+/** Números del Contact Center que entran a este IVR. Los ocupados se liberan en «Números» */
+function NumberPicker({ api, ivrId, value, ro, onChange }) {
+  const { data } = useLoad(() => api.get('cc/numbers'))
+  if (!data) return <div class="small muted">Cargando…</div>
+  const items = data.items.filter((n) => n.can_in)
+  return (
+    <>
+      <p class="small muted" style="margin-top:0">{value.length ? 'Solo contesta las llamadas a estos números.' : 'Sin elegir ninguno contesta todos los que no tengan otro destino.'}</p>
+      {items.length === 0 && <p class="small muted">Zentekia todavía no da de alta números de entrada en este Contact Center.</p>}
+      {items.map((n) => {
+        const other = n.dest && !(n.dest.type === 'ivr' && n.dest.id === ivrId)
+        return (
+          <label key={n.id} class="check cc-check">
+            <input type="checkbox" checked={value.includes(n.number)} disabled={ro || (other && !value.includes(n.number))} onChange={(e) => onChange(e.target.checked ? [...value, n.number] : value.filter((x) => x !== n.number))} />
+            <span><span class="mono">{n.number}</span>{n.label ? ` · ${n.label}` : ''}{other && <div class="small muted">Ya entra a «{n.dest.name}». <a href="#/numeros">Cambiar</a></div>}</span>
+          </label>
+        )
+      })}
+    </>
+  )
+}
+
 function List({ api, readOnly }) {
   const { data, error } = useLoad(() => api.get('cc/ivrs'))
   const { data: tel } = useLoad(() => api.get('cc/tel/status'))
@@ -221,9 +243,7 @@ function Editor({ api, id, readOnly: ro }) {
           <Tester api={api} id={id} dirty={dirty} ro={ro} />
           <div class="card">
             <div class="card-title">Números que atiende</div>
-            <Field label="Números" hint="Uno por renglón, con +52. Vacío = todos los que no tengan otro IVR.">
-              <textarea rows="2" class="mono" disabled={ro} value={cfg.numbers.join('\n')} onChange={(e) => up({ numbers: e.target.value.split(/[\n,;]+/).map((x) => x.replace(/[^\d+]/g, '')).filter(Boolean).map((x) => (x.startsWith('+') ? x : x.length === 10 ? `+52${x}` : `+${x}`)) })} />
-            </Field>
+            <NumberPicker api={api} ivrId={id} value={cfg.numbers} ro={ro} onChange={(numbers) => up({ numbers })} />
           </div>
           <div class="card">
             <div class="card-title">Cola de espera</div>

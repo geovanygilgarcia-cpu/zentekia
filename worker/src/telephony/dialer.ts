@@ -16,9 +16,11 @@
   atendió un asesor las tipifica él desde «Marcador» (el contacto queda en sus manos).
 */
 import type { Env } from '../env'
-import { CcOpsRepo, phoneKey, type CampaignRow, type ContactRow } from '../db/cc-ops-repo'
+import { CALLS_TODAY, CcOpsRepo, phoneKey, type CampaignRow, type ContactRow } from '../db/cc-ops-repo'
 import { campaignConfig, findDisposition, inSchedule, type CampaignConfig } from '../lib/cc-campaign'
-import { PeopleRepo } from '../db/people-repo'
+import { AgendaRepo, type AgendaItem } from '../db/agenda-repo'
+import { NumbersRepo } from '../db/numbers-repo'
+import { PeopleRepo, type PersonRow } from '../db/people-repo'
 import { normPhone, storedPhone } from '../lib/phone'
 import { parseJson } from '../db/types'
 import { stateOf } from '../inbox/cc-runtime'
@@ -75,7 +77,7 @@ export const CALL_LABEL: Record<CallStatus, string> = {
   completed: 'Terminada',
   no_answer: 'No contesta',
   busy: 'Ocupado',
-  failed: 'Número inválido',
+  failed: 'Fallida',
   machine: 'Buzón de voz',
   abandoned: 'Abandonada',
   delivered: 'Mensaje entregado',
@@ -87,7 +89,7 @@ const SYSTEM_CODES: Record<AutoKey, { code: string; label: string; outcome: 'no_
   no_answer: { code: 'auto_no_contesta', label: 'No contesta (automático)', outcome: 'no_contact' },
   busy: { code: 'auto_ocupado', label: 'Ocupado (automático)', outcome: 'no_contact' },
   machine: { code: 'auto_buzon', label: 'Buzón de voz (automático)', outcome: 'no_contact' },
-  failed: { code: 'auto_numero_invalido', label: 'Número inválido (automático)', outcome: 'no_contact' },
+  failed: { code: 'auto_numero_invalido', label: 'Llamada fallida (automático)', outcome: 'no_contact' },
   abandoned: { code: 'auto_abandonada', label: 'Abandonada: sin asesor libre (automático)', outcome: 'callback' },
   delivered: { code: 'auto_mensaje_entregado', label: 'Mensaje entregado (automático)', outcome: 'effective' },
 }
@@ -100,6 +102,8 @@ const TICK_MS = 1500
 export const AGENT_STALE_MS = 75_000
 /** Ventana de la estadística del ritmo */
 const WINDOW_MS = 60 * 60_000
+/** Una agenda que se marca sola se intenta durante este tiempo; después queda vencida para que la vea una persona */
+const AGENDA_DIAL_MS = 15 * 60_000
 
 export class DialerError extends Error {
   constructor(
@@ -185,8 +189,10 @@ export class Dialer {
          LEFT JOIN agent_presence p ON p.tenant_id = a.tenant_id AND p.user_id = a.user_id
        WHERE a.tenant_id = ? AND a.campaign_id = ? AND a.call_id IS NULL AND a.seen_at > ? AND a.idle_since <= ?
          AND NOT EXISTS (SELECT 1 FROM cc_contacts c WHERE c.tenant_id = a.tenant_id AND c.campaign_id = a.campaign_id AND c.status = 'in_progress' AND c.assigned_user_id = a.user_id)
+         -- En una llamada de otra campaña (remarcado o agenda) tampoco está libre
+         AND NOT EXISTS (SELECT 1 FROM cc_calls k WHERE k.tenant_id = a.tenant_id AND (k.agent_user_id = a.user_id OR k.reserved_user_id = a.user_id) AND k.status IN (${LIVE_STATUSES.map(() => '?').join(',')}))
        ORDER BY a.idle_since`,
-      this.tenantId, campaignId, t - AGENT_STALE_MS, t,
+      this.tenantId, campaignId, t - AGENT_STALE_MS, t, ...LIVE_STATUSES,
     ).all<{ user_id: string; status: string | null; aux: string | null }>()
     return rows.results.filter((r) => stateOf(r.status ? { status: r.status, aux: r.aux } : null) === 'available').map((r) => r.user_id)
   }
@@ -222,7 +228,7 @@ export class Dialer {
     const free = cfg.dialer.mode === 'auto' ? 0 : (await this.freeAgents(campaignId)).length
     const p = pacing({ mode: cfg.dialer.mode, freeAgents: free, inFlight: s.inFlight, attempts: s.attempts, humans: s.humans, abandoned: s.abandoned, abandonTarget: cfg.dialer.abandon_target, maxRatio: cfg.dialer.max_ratio, autoLines: cfg.dialer.auto_lines })
     // Con Twilio y sin número de salida cada intento fallaría y gastaría la lista: no se marca
-    if (p.lines > 0 && this.tel.live && !(cfg.dialer.caller_id || this.env.TWILIO_CALLER_ID)) return { ...p, lines: 0, reason: 'No se marca: falta el número de salida (en la campaña o en TWILIO_CALLER_ID).' }
+    if (p.lines > 0 && this.tel.live && !outPool(cfg).length && !this.env.TWILIO_CALLER_ID) return { ...p, lines: 0, reason: 'No se marca: falta el número de salida de la campaña.' }
     return p
   }
 
@@ -272,7 +278,7 @@ export class Dialer {
     const t = Date.now()
     const cands = await this.q(
       `SELECT c.* FROM cc_contacts c WHERE c.tenant_id = ? AND c.campaign_id = ? AND c.status = 'pending' AND c.next_at <= ? AND c.attempts < ? AND c.phone IS NOT NULL
-         AND (SELECT COUNT(*) FROM cc_calls k WHERE k.tenant_id = c.tenant_id AND k.contact_id = c.id AND k.direction = 'out' AND k.created_at >= ?) < ?
+         AND ${CALLS_TODAY} < ?
        ORDER BY c.next_at, c.created_at LIMIT ?`,
       this.tenantId, campaignId, t, cfg.dialer.retries, dayStartIn(cfg.schedule.tz, t), cfg.dialer.daily_max, n * 2 + 5,
     ).all<ContactRow>()
@@ -294,12 +300,12 @@ export class Dialer {
   }
 
   /** Lanza una llamada a un contacto (marcador o click-to-call del asesor) */
-  async place(campaign: CampaignRow, cfg: CampaignConfig, ct: ContactRow, kind: CallRow['kind'], reservedUserId: string | null): Promise<CallRow> {
+  async place(campaign: CampaignRow, cfg: CampaignConfig, ct: ContactRow, kind: CallRow['kind'], reservedUserId: string | null, o: { from?: string } = {}): Promise<CallRow> {
     if (!countryAllowed(this.env, ct.phone!)) throw new DialerError(400, 'country', 'Ese número es de un país al que no se permite llamar.')
     const id = crypto.randomUUID()
     const t = Date.now()
     const to = e164(ct.phone!)
-    const from = cfg.dialer.caller_id || this.env.TWILIO_CALLER_ID || ''
+    const from = o.from || (await this.pickOut(campaign, cfg)) || ''
     const sim = this.tel.name === 'simulated' ? simOutcome(ct.phone!) : null
     const ring = Number(this.env.TELEPHONY_SIM_RING_MS ?? 4000)
     await this.q(
@@ -308,7 +314,7 @@ export class Dialer {
       id, this.tenantId, campaign.cc_id, campaign.id, ct.id, kind, this.tel.name, from || null, to, reservedUserId, sim, sim ? t + (Number.isFinite(ring) ? ring : 4000) : null, t,
     ).run()
     try {
-      if (this.tel.live && !from) throw new DialerError(400, 'caller_id', 'Falta el número de salida: ponlo en la campaña o en TWILIO_CALLER_ID.')
+      if (this.tel.live && !from) throw new DialerError(400, 'caller_id', 'La campaña no tiene un número de salida disponible. Elígelo en Marcador y listas.')
       const r = await this.tel.placeCall({ callId: id, to, from, amd: kind !== 'manual' && cfg.dialer.amd, ringSec: cfg.dialer.ring_sec, urls: hookUrls(this.env, this.origin, id) })
       await this.q("UPDATE cc_calls SET provider_sid = ?, status = 'ringing' WHERE tenant_id = ? AND id = ?", r.sid, this.tenantId, id).run()
     } catch (e) {
@@ -317,6 +323,90 @@ export class Dialer {
       if (e instanceof DialerError) throw e
     }
     return (await this.call(id))!
+  }
+
+  /** Número con el que sale la siguiente llamada: rotación o el primero disponible. null = no hay */
+  async pickOut(campaign: Pick<CampaignRow, 'id' | 'cc_id'>, cfg: CampaignConfig): Promise<string | null> {
+    const pool = outPool(cfg)
+    if (!pool.length) return this.env.TWILIO_CALLER_ID || null
+    // Uno que ya no puede salir (el Super Admin lo quitó) se salta
+    const ok = new Set((await new NumbersRepo(this.env.DB, this.tenantId, campaign.cc_id).list()).filter((n) => n.can_out).map((n) => n.number))
+    const free = pool.filter((n) => ok.has(n))
+    if (free.length < 2 || cfg.dialer.out_pick === 'priority') return free[0] ?? null
+    return free[((await this.ops.next(`out:${campaign.id}`)) - 1) % free.length]!
+  }
+
+  /* ---------- llamadas que inicia una persona (vista previa, remarcado y agenda) ---------- */
+
+  /** Reglas que ninguna llamada se salta, tampoco las manuales: horario permitido, lista de exclusión, país y máximo por día */
+  async checkCallable(campaign: CampaignRow, cfg: CampaignConfig, ct: Pick<ContactRow, 'id' | 'phone' | 'status'>) {
+    if (!withinLegalHours(cfg.dialer.legal_hours, cfg.schedule.tz)) throw new DialerError(400, 'hours', 'Está fuera del horario permitido para llamar de esta campaña.')
+    if (ct.status === 'excluded' || (await this.ops.exclusionSet(campaign.cc_id)).has(phoneKey(ct.phone))) throw new DialerError(400, 'excluded', 'Ese número está en la lista de exclusión.')
+    if (!ct.phone || !countryAllowed(this.env, ct.phone)) throw new DialerError(400, 'country', 'Ese número es de un país al que no se permite llamar.')
+    const n = await this.q(`SELECT ${CALLS_TODAY} AS n FROM cc_contacts c WHERE c.tenant_id = ? AND c.id = ?`, dayStartIn(cfg.schedule.tz), this.tenantId, ct.id).first<{ n: number }>()
+    if ((n?.n ?? 0) >= cfg.dialer.daily_max) throw new DialerError(400, 'daily_max', `Ya se le llamó ${n!.n} ${n!.n === 1 ? 'vez' : 'veces'} hoy: es el máximo por día de la campaña.`)
+  }
+  async userBusy(userId: string) {
+    return Boolean(await this.q(`SELECT id FROM cc_calls WHERE tenant_id = ? AND (agent_user_id = ? OR reserved_user_id = ?) AND status IN (${LIVE_STATUSES.map(() => '?').join(',')}) LIMIT 1`, this.tenantId, userId, userId, ...LIVE_STATUSES).first())
+  }
+  /**
+   * Un asesor le llama a una persona en una campaña. Busca o crea su contacto y se lo deja en curso para tipificar.
+   * agenda = el cliente pidió esa llamada: no la detiene el máximo de intentos (sí el horario, la exclusión y el máximo por día).
+   */
+  async callPerson(campaign: CampaignRow, cfg: CampaignConfig, person: PersonRow, userId: string, o: { from?: string; agenda?: boolean } = {}): Promise<CallRow> {
+    if (await this.userBusy(userId)) throw new DialerError(409, 'busy', 'Ya tienes una llamada en curso.')
+    const open = await this.q("SELECT k.person_id, c.name FROM cc_contacts k JOIN cc_campaigns c ON c.tenant_id = k.tenant_id AND c.id = k.campaign_id WHERE k.tenant_id = ? AND k.assigned_user_id = ? AND k.status = 'in_progress' AND NOT (k.campaign_id = ? AND k.person_id IS ?) LIMIT 1", this.tenantId, userId, campaign.id, person.id).first<{ name: string }>()
+    if (open) throw new DialerError(409, 'open_contact', `Primero guarda el resultado del contacto que tienes abierto en «${open.name}».`)
+    const ct = await new PeopleRepo(this.env.DB, this.tenantId, campaign.cc_id).contactFor(campaign.id, person, cfg.dedup, 'man')
+    if (ct.status === 'in_progress' && ct.assigned_user_id !== userId) throw new DialerError(409, 'taken', 'Otra persona está atendiendo a este contacto.')
+    await this.checkCallable(campaign, cfg, ct)
+    if (!o.agenda && ct.attempts >= cfg.dialer.retries) throw new DialerError(400, 'exhausted', `Este contacto ya agotó sus ${cfg.dialer.retries} intentos en la campaña.`)
+    const r = await this.q("UPDATE cc_contacts SET status = 'in_progress', assigned_user_id = ?, attempts = attempts + 1, last_at = ? WHERE tenant_id = ? AND id = ? AND (status <> 'in_progress' OR assigned_user_id = ?)", userId, Date.now(), this.tenantId, ct.id, userId).run()
+    if (!r.meta.changes) throw new DialerError(409, 'taken', 'Otra persona está atendiendo a este contacto.')
+    return this.place(campaign, cfg, { ...ct, attempts: ct.attempts + 1 }, 'manual', userId, { from: o.from })
+  }
+
+  /** Llama a una agenda. La aparta primero: dos asesores nunca le marcan a la vez */
+  async callAgenda(a: AgendaItem, userId: string): Promise<CallRow> {
+    const repo = new AgendaRepo(this.env.DB, this.tenantId, a.cc_id)
+    const [campaign, person] = await Promise.all([this.ops.campaign(a.cc_id, a.campaign_id), new PeopleRepo(this.env.DB, this.tenantId, a.cc_id).person(a.person_id)])
+    if (!campaign || !person || campaign.status !== 'active') throw new DialerError(400, 'inactive', 'La campaña de esta agenda no está activa.')
+    if (!(await repo.take(a.id))) throw new DialerError(409, 'taken', 'Esta agenda ya la tomó otra persona.')
+    let call: CallRow | null = null
+    try {
+      call = await this.callPerson(campaign, campaignConfig(campaign), person, userId, { agenda: true })
+      return call
+    } finally {
+      await repo.settle(a.id, call?.id ?? null)
+    }
+  }
+
+  /**
+   * Agendas a las que ya les toca. «Avisar»: aviso inmediato al asesor asignado (las de la cola las ve todo el equipo
+   * en su pantalla). «Marcar»: se llama en cuanto su asesor, o uno conectado a la campaña, esté libre.
+   */
+  async runAgenda(ccId: string) {
+    const repo = new AgendaRepo(this.env.DB, this.tenantId, ccId)
+    for (const a of await repo.pending({ before: Date.now(), limit: 20 })) {
+      const cfg = campaignConfig(a)
+      if (cfg.agenda.action === 'dial' && a.due_at > Date.now() - AGENDA_DIAL_MS) {
+        const user = a.user_id ? ((await this.userFree(a.user_id)) ? a.user_id : null) : (await this.freeAgents(a.campaign_id))[0]
+        if (user) {
+          const call = await this.callAgenda(a, user).catch((e) => (e instanceof DialerError ? null : Promise.reject(e)))
+          if (call) {
+            await userEvent(this.env, this.tenantId, user, { type: 'agenda.call', campaign_id: a.campaign_id, name: a.person_name || a.phone }).catch(() => 0)
+            continue
+          }
+        }
+      }
+      if (a.user_id && !a.notified_at && (await repo.markNotified(a.id))) await userEvent(this.env, this.tenantId, a.user_id, { type: 'agenda.due' }).catch(() => 0)
+    }
+  }
+  /** Disponible, sin llamada y sin contacto por tipificar (no hace falta que esté conectado al marcador) */
+  private async userFree(userId: string) {
+    const p = await this.q('SELECT status, aux FROM agent_presence WHERE tenant_id = ? AND user_id = ?', this.tenantId, userId).first<{ status: string; aux: string | null }>()
+    if (stateOf(p) !== 'available' || (await this.userBusy(userId))) return false
+    return !(await this.q("SELECT 1 FROM cc_contacts WHERE tenant_id = ? AND assigned_user_id = ? AND status = 'in_progress' LIMIT 1", this.tenantId, userId).first())
   }
 
   /* ---------- eventos de la llamada (webhooks de Twilio o simulador) ---------- */
@@ -379,7 +469,7 @@ export class Dialer {
       await this.q('UPDATE cc_calls SET abandoned = 1 WHERE tenant_id = ? AND id = ? AND ended_at IS NULL', this.tenantId, call.id).run()
       await this.finish(call, 'abandoned', 'abandoned')
       const ivr = call.ivr_id ? await this.q('SELECT config_json FROM cc_ivrs WHERE tenant_id = ? AND id = ?', this.tenantId, call.ivr_id).first<{ config_json: string }>() : null
-      const msg = parseJson<{ queue?: { timeout_message?: string } }>(ivr?.config_json, {}).queue?.timeout_message ?? ''
+      const msg = parseJson<{ queue?: { timeout_message?: string } }>(ivr?.config_json, {}).queue?.timeout_message ?? (call.campaign_id ? 'No pudimos atenderle en este momento. Por favor intente más tarde.' : '')
       if (call.provider_sid) await this.tel.playAndHangup(call.provider_sid, msg).catch(() => null)
       return
     }
@@ -488,13 +578,13 @@ export class Dialer {
     const mapped = cfg.dialer.auto_codes[auto] ? findDisposition(cfg, cfg.dialer.auto_codes[auto]) : null
     const d = mapped ?? SYSTEM_CODES[auto]
     await this.ops.addDisposition({ cc_id: campaign.cc_id, campaign_id: campaign.id, conversation_id: null, contact_id: contact.id, user_id: 'system', code: d.code, label: d.label, outcome: d.outcome, form_json: null, call_id: call.id, note: `Llamada ${call.id.slice(0, 8)} · ${CALL_LABEL[status]}` })
-    const left = contact.attempts < cfg.dialer.retries
-    const gap = cfg.dialer.retry_gap_min * 60_000
+    const rule = retryRuleOf(cfg, auto)
+    const gap = rule.gap * 60_000
     let st: ContactRow['status'] = 'pending'
     let next = t + gap
     if (auto === 'delivered' || d.outcome === 'effective') st = 'done'
-    else if (auto === 'failed') st = 'failed'
-    else if (!left) st = 'failed'
+    else if (!rule.retry) st = 'failed'
+    else if (contact.attempts >= cfg.dialer.retries) st = 'exhausted'
     else if (auto === 'abandoned') next = t + Math.min(gap, 15 * 60_000) // a quien se le colgó, se le vuelve a llamar pronto
     await this.ops.contactResult(contact.id, { status: st, next_at: st === 'pending' ? next : 0, code: d.code })
   }
@@ -538,6 +628,15 @@ export class Dialer {
   }
 }
 
+/** Números de salida elegidos en la campaña */
+const outPool = (cfg: CampaignConfig) => (cfg.dialer.out_numbers.length ? cfg.dialer.out_numbers : cfg.dialer.caller_id ? [cfg.dialer.caller_id] : [])
+
+/** ¿Se reintenta ese resultado, y después de cuántos minutos? */
+export function retryRuleOf(cfg: CampaignConfig, key: string): { retry: boolean; gap: number } {
+  const r = (cfg.dialer.retry_rules as Record<string, { retry: boolean; gap_min: number | null } | undefined>)[key]
+  return { retry: r?.retry ?? true, gap: r?.gap_min ?? cfg.dialer.retry_gap_min }
+}
+
 /** Inicio del día en una zona horaria (máximo de intentos diarios y tablero de hoy) */
 export function dayStartIn(tz: string, at = Date.now()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(at)).map((x) => [x.type, x.value]))
@@ -558,6 +657,12 @@ export function countryAllowed(env: Pick<Env, 'TELEPHONY_COUNTRIES'>, phone: str
   const list = (env.TELEPHONY_COUNTRIES ?? '').split(',').map((x) => x.replace(/\D/g, '')).filter(Boolean)
   const to = e164(phone).slice(1)
   return (list.length ? list : ['52']).some((p) => to.startsWith(p))
+}
+
+/** Cron: avisa o marca las agendas vencidas de todos los Contact Centers */
+export async function runAgendas(env: Env, origin: string) {
+  const due = await env.DB.prepare("SELECT DISTINCT a.tenant_id, a.cc_id FROM cc_agenda a JOIN tenants t ON t.id = a.tenant_id WHERE a.status = 'pending' AND a.due_at <= ? AND t.status = 'active' LIMIT 100").bind(Date.now()).all<{ tenant_id: string; cc_id: string }>()
+  for (const r of due.results) await new Dialer(env, r.tenant_id, origin).runAgenda(r.cc_id).catch((e) => console.error('agenda', r.cc_id, e))
 }
 
 /** Ciclo de todas las campañas con el marcador corriendo (cron) */

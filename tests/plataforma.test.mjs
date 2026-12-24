@@ -1328,7 +1328,7 @@ test('contact center v13: campañas, tipificación, postllamada, supervisión, r
   const base = (await own.get(`${pd}/v1/cc/campaigns/${camp.json.id}`)).json
   assert.equal(base.status, 'draft')
   assert.ok(base.config.dispositions.length >= 3, 'la campaña nace con tipificaciones de ejemplo')
-  const cfg = { ...base.config, channel_ids: [ch.id], schedule: { ...base.config.schedule, days: [] }, wrap_sec: 2, form: [{ key: 'monto', label: 'Monto prometido', type: 'number', required: true, options: [] }, { key: 'medio', label: 'Medio de pago', type: 'list', required: false, options: ['Tarjeta', 'Transferencia'] }] }
+  const cfg = { ...base.config, channel_ids: [ch.id], schedule: { ...base.config.schedule, days: [] }, wrap_sec: 2, dialer: { ...base.config.dialer, legal_hours: { ...base.config.dialer.legal_hours, enabled: false } }, form: [{ key: 'monto', label: 'Monto prometido', type: 'number', required: true, options: [] }, { key: 'medio', label: 'Medio de pago', type: 'list', required: false, options: ['Tarjeta', 'Transferencia'] }] }
   assert.equal((await ag1.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: cfg })).status, 403, 'un agente no configura campañas')
   const bad = await own.put(`${pd}/v1/cc/campaigns/${camp.json.id}`, { config: { ...cfg, form: [{ key: 'medio', label: 'Medio', type: 'list', required: false, options: [] }] } })
   assert.equal(bad.json.error.code, 'config')
@@ -1887,6 +1887,9 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
   assert.equal((await save('active')).status, 200)
   const ivr2 = (await own.post(`${pd}/v1/cc/ivrs`, { name: 'Otro' })).json.id
   assert.equal((await save('active', config, ivr2)).json.error.code, 'default', 'dos IVR no pueden atender todos los números')
+  assert.match((await save('active', { ...config, numbers: ['+525500000077'] }, ivr2)).text, /no está dado de alta/, 'solo números del inventario')
+  const [{ id: ccRow }] = await ccsOf(t.json.id)
+  assert.equal((await admin.post(`/admin/v1/tenants/${t.json.id}/contact-centers/${ccRow}/numbers`, { number: '55 0000 0077', can_in: true, can_out: false })).status, 200)
   assert.equal((await save('active', { ...config, numbers: ['+525500000077'] }, ivr2)).status, 200)
   assert.equal((await own.del(`${pd}/v1/cc/ivrs/${ivr2}`)).status, 400, 'activo no se borra')
 
@@ -2568,6 +2571,180 @@ test('contact center v22: formulario ligado al contacto, versiones, borrador y c
   assert.equal((await own.cc('GET', `people/${person}`)).json.props.edad, '32', 'sin «actualizar» la ficha no cambia')
   const h = (await own.cc('GET', `people/${person}/history`)).json.items.filter((x) => x.type === 'disposition')
   assert.deepEqual(h.map((x) => x.form), [[{ label: 'Años cumplidos', value: '50' }, { label: '¿Le interesa?', value: 'Sí' }], [{ label: 'Edad', value: '32' }, { label: '¿Le interesa?', value: 'Sí' }]])
+})
+
+test('números, reintentos y agendas v23: zona horaria, prioridad y reglas por resultado (unidad)', async () => {
+  const m = await unit("export * from './worker/src/lib/tz.ts'; export { campaignConfigSchema } from './worker/src/lib/cc-campaign.ts'; export { retryRuleOf } from './worker/src/telephony/dialer.ts'")
+  assert.equal(new Date(m.localToUtc('2026-12-24T17:00', 'America/Mexico_City')).toISOString(), '2026-12-24T23:00:00.000Z')
+  assert.equal(new Date(m.localToUtc('2026-07-01T17:00', 'America/Tijuana')).toISOString(), '2026-07-02T00:00:00.000Z', 'con horario de verano')
+  assert.equal(m.localToUtc('mañana', 'America/Mexico_City'), null)
+  assert.equal(m.validTz('America/Nada'), false)
+  // Una campaña de antes, sin reglas: todo se reintenta con la espera general, salvo la fallida
+  const cfg = m.campaignConfigSchema.parse({ dialer: { retry_gap_min: 30, retry_rules: { busy: { gap_min: 5 } } } })
+  assert.deepEqual(['no_answer', 'busy', 'machine', 'failed', 'abandoned'].map((k) => m.retryRuleOf(cfg, k)), [{ retry: true, gap: 30 }, { retry: true, gap: 5 }, { retry: true, gap: 30 }, { retry: false, gap: 30 }, { retry: true, gap: 30 }])
+  assert.deepEqual([cfg.dialer.redial.enabled, cfg.agenda.action, cfg.dialer.out_pick], [false, 'notify', 'rotate'])
+})
+
+test('contact center v23: números con un solo destino, rotación de salida, agotado, remarcado y agendas', async () => {
+  const { own, ag1, ag2, sup, tenantId, ccId } = await ccTeam('num', [['ag1', 'agent'], ['ag2', 'agent'], ['sup', 'supervisor']])
+  const nums = `/admin/v1/tenants/${tenantId}/contact-centers/${ccId}/numbers`
+  const last = String(run).replace(/\D/g, '').slice(-4).padStart(4, '0')
+  const [IN, OUT1, OUT2] = ['71', '72', '73'].map((x) => `+5255${x}00${last}`)
+
+  // ---- Solo Zentekia da de alta números ----
+  assert.equal((await own.post(nums, { number: IN, can_in: true, can_out: false })).status, 401)
+  assert.equal((await admin.post(nums, { number: IN, can_in: false, can_out: false })).status, 400)
+  const mk = async (number, can_in, can_out) => (await admin.post(nums, { number, can_in, can_out })).json.id
+  const inId = await mk(IN, true, true)
+  const out1 = await mk(OUT1, false, true)
+  await mk(OUT2, false, true)
+  assert.equal((await admin.post(nums, { number: IN, can_in: true, can_out: false })).status, 409, 'repetido')
+  const other = await ccTeam('numb', [['ag1', 'agent']])
+  assert.match((await admin.post(`/admin/v1/tenants/${other.tenantId}/contact-centers/${other.ccId}/numbers`, { number: IN, can_in: true, can_out: false })).text, /ya recibe llamadas en el Contact Center/)
+
+  // ---- Entrada: una campaña o un IVR, nunca dos ----
+  const { id: camp, config } = await ccCampaign(own, 'Ventas', {}, { out_numbers: [OUT1, OUT2, IN], retries: 2, daily_max: 10 })
+  const { id: camp2 } = await ccCampaign(own, 'Cobranza', {}, { out_numbers: [OUT1] })
+  const route = (type, id) => own.cc('PUT', `numbers/${inId}/route`, { type, id })
+  assert.equal((await ag1.cc('GET', 'numbers')).status, 403)
+  assert.equal((await route('campaign', camp)).status, 200)
+  const dup = await route('campaign', camp2)
+  assert.equal(dup.status, 409)
+  assert.match(dup.text, /ya entra a la campaña «Ventas»/)
+  assert.equal((await own.cc('PUT', `numbers/${out1}/route`, { type: 'campaign', id: camp })).status, 400, 'solo de salida')
+  const list = (await own.cc('GET', 'numbers')).json.items
+  assert.deepEqual(list.find((n) => n.number === OUT1).out.sort(), ['Cobranza', 'Ventas'], 'un número sale en varias campañas')
+  assert.match((await admin.del(`${nums}/${inId}`)).text, /Todavía entra a la campaña «Ventas»/)
+  assert.match((await admin.put(`${nums}/${out1}`, { can_in: true, can_out: false })).text, /número de salida de/)
+  const put = (dialer, patch = {}) => own.cc('PUT', `campaigns/${camp}`, { config: { ...config, ...patch, dialer: { ...config.dialer, ...dialer } } })
+  assert.match((await put({ out_numbers: ['+525599999999'] })).text, /no está habilitado para llamadas de salida/)
+
+  // La llamada entra directo a la cola de la campaña, sin IVR
+  const hook = async (path, params) => {
+    const p = `/v1/tel/twilio/${path}`
+    const sig = createHmac('sha1', 'tw_test_token').update(BASE + p + Object.keys(params).sort().map((k) => k + params[k]).join('')).digest('base64')
+    return (await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Twilio-Signature': sig }, body: new URLSearchParams(params) })).text()
+  }
+  const inbound = { CallSid: `CA${run}n1`, From: '+525533330000', To: IN }
+  const xml = await hook(`inbound/${tenantId}/${ccId}`, inbound)
+  const callId = xml.match(/cc-([0-9a-f-]{36})<\/Conference>/)?.[1]
+  assert.ok(callId, xml)
+  assert.match(await hook(`hold/${callId}`, { CallSid: inbound.CallSid }), /hold\.mp3/)
+  await ag1.cc('PUT', 'state', { state: 'available' })
+  await ag1.cc('POST', 'dialer/join', { campaign_id: camp })
+  const got = await until(async () => {
+    const s = (await ag1.cc('GET', `dialer/session?campaign=${camp}`)).json
+    return s.call?.id === callId ? s : null
+  }, 8000)
+  assert.ok(got?.inbound.ivr, 'no le llegó al asesor de la campaña')
+  await hook('inbound-status', { CallSid: inbound.CallSid, CallStatus: 'completed' })
+  const s0 = (await ag1.cc('GET', `dialer/session?campaign=${camp}`)).json
+  if (s0.contact) assert.equal((await ag1.cc('POST', `dialer/contacts/${s0.contact.id}/result`, { code: 'contacto_efectivo/venta', form: {} })).status, 200)
+  await ag1.cc('POST', 'dialer/leave', { campaign_id: camp })
+
+  // ---- Salida: rota entre sus números; reintentos hasta «agotado» ----
+  assert.equal((await put({ retry_rules: { ...config.dialer.retry_rules, no_answer: { retry: true, gap_min: 0 } } })).status, 200)
+  const add = async (phone, name) => (await own.cc('POST', `campaigns/${camp}/contacts`, { phone, name })).json.person.id
+  const ana = await add('5511117701', 'Ana') // termina en 1: no contesta
+  const from = []
+  for (let i = 0; i < 2; i++) {
+    const k = (await ag1.cc('POST', 'dialer/next', { campaign_id: camp })).json.contact
+    assert.equal(k?.name, 'Ana')
+    const c = (await ag1.cc('POST', 'calls/manual', { contact_id: k.id })).json.call
+    // La primera no contesta y se tipifica sola; en la segunda el asesor cuelga y tipifica
+    if (i) await ag1.cc('POST', `calls/${c.id}/hangup`)
+    else await until(async () => (await ag1.cc('GET', `dialer/session?campaign=${camp}`)).json.contact === null)
+    from.push((await own.cc('GET', `call-log?campaign=${camp}`)).json.items.find((x) => x.id === c.id)?.line)
+    if (i) assert.equal((await ag1.cc('POST', 'calls/manual', { contact_id: k.id })).json.error.code, 'exhausted')
+    if (i) assert.equal((await ag1.cc('POST', `dialer/contacts/${k.id}/result`, { code: 'no_contacto/no_contesta', form: {} })).status, 200)
+  }
+  const status = async (person) => (await own.cc('GET', `people/${person}`)).json.campaigns.find((c) => c.campaign_id === camp).status
+  assert.equal(await status(ana), 'exhausted')
+  assert.equal((await own.cc('GET', `campaigns/${camp}/lists`)).json.stats.exhausted, 1)
+
+  // ---- Remarcado: apagado no se puede; pide número; respeta intentos, exclusión y horario ----
+  const redial = (b, br = ag1) => br.cc('POST', 'redial', { campaign_id: camp, ...b })
+  assert.equal((await redial({ phone: '5511117705' })).json.error.code, 'redial_off')
+  assert.match((await put({ redial: { enabled: true, number: '' } })).text, /elige el número/)
+  assert.equal((await put({ redial: { enabled: true, number: OUT2 } })).status, 200)
+  assert.equal((await redial({ person_id: ana }, sup)).json.error.code, 'exhausted')
+  await own.cc('POST', 'exclusions', { phones: ['5511117715'] })
+  assert.equal((await redial({ phone: '5511117715' })).json.error.code, 'excluded')
+  // Dos asesores al mismo número nuevo a la vez: un solo contacto y una sola llamada
+  const both = await Promise.all([redial({ phone: '55 1111 7705' }), redial({ phone: '+525511117705' }, ag2)])
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], both.map((r) => r.text).join())
+  const winner = both[0].status === 200 ? ag1 : ag2
+  const luis = both.find((r) => r.status === 200).json
+  assert.equal((await own.cc('GET', 'people?q=5511117705')).json.total, 1)
+  const w = await until(async () => {
+    const s = (await winner.cc('GET', `dialer/session?campaign=${camp}`)).json
+    return s.call?.status === 'bridged' && s.contact ? s : null
+  })
+  assert.equal(w.contact.person_id, luis.person_id)
+  assert.equal((await redial({ phone: '5511117706' }, winner)).status, 409, 'una llamada a la vez')
+  await winner.cc('POST', `calls/${luis.call.id}/hangup`)
+
+  // ---- Agenda: se crea al tipificar, avisa a su hora, la ve supervisión si se vence ----
+  const soon = new Date(Date.now() + 3 * 3600_000 - 6 * 3600_000).toISOString().slice(0, 16)
+  const result = (agenda) => winner.cc('POST', `dialer/contacts/${w.contact.id}/result`, { code: 'volver_a_llamar', form: {}, note: 'por la tarde', agenda })
+  assert.equal((await result({ at: '2020-01-01T10:00', tz: 'America/Mexico_City', user_id: null })).json.error.code, 'past')
+  const saved = await result({ at: soon, tz: 'Etc/GMT+6', user_id: null })
+  assert.equal(saved.status, 200, saved.text)
+  assert.equal(await status(luis.person_id), 'scheduled')
+  let [item] = (await ag1.cc('GET', 'agenda')).json.items
+  assert.deepEqual([item.person.id, item.user_id, item.note, item.due], [luis.person_id, null, 'por la tarde', false])
+  assert.ok(Math.abs(item.due_at - Date.now() - 3 * 3600_000) < 61_000)
+  assert.equal((await ag1.cc('GET', 'agenda?view=all')).status, 403)
+  // Un asesor no le agenda a otro; supervisión sí. La nueva reemplaza a la anterior
+  const a1 = (await sup.cc('GET', 'agenda?view=all')).json.team.find((u) => u.name === 'AG1').id
+  const plan = { person_id: luis.person_id, campaign_id: camp, at: soon, tz: 'Etc/GMT+6', user_id: a1 }
+  assert.equal((await winner.cc('POST', 'agenda', { ...plan, user_id: 'otra-persona' })).status, 403)
+  assert.equal((await sup.cc('POST', 'agenda', plan)).status, 200)
+  const all = (await sup.cc('GET', 'agenda?view=all')).json.items
+  assert.deepEqual(all.map((a) => a.user_id), [a1])
+  assert.equal((await ag2.cc('GET', 'agenda')).json.items.length, 0, 'la de otro no se ve')
+  assert.equal((await ag2.cc('POST', `agenda/${all[0].id}/call`)).status, 404)
+  sql(`UPDATE cc_agenda SET due_at = ${Date.now() - 6 * 60_000} WHERE id = '${all[0].id}'`)
+  ;[item] = (await ag1.cc('GET', 'agenda')).json.items
+  assert.deepEqual([item.due, item.overdue], [true, true])
+  assert.deepEqual((await sup.cc('GET', 'live')).json.agenda_overdue.map((a) => a.id), [item.id])
+  // Llamar desde la agenda: una sola vez aunque den clic dos
+  const twice = await Promise.all([ag1.cc('POST', `agenda/${item.id}/call`), sup.cc('POST', `agenda/${item.id}/call`)])
+  assert.equal(twice.filter((r) => r.status === 200).length, 1, twice.map((r) => r.text).join())
+  assert.equal((await ag1.cc('GET', 'agenda')).json.items.length, 0)
+  const caller = twice[0].status === 200 ? ag1 : sup
+  const cs = await until(async () => {
+    const s = (await caller.cc('GET', `dialer/session?campaign=${camp}`)).json
+    return s.call?.status === 'bridged' ? s : null
+  })
+  await caller.cc('POST', `calls/${cs.call.id}/hangup`)
+  await caller.cc('POST', `dialer/contacts/${cs.contact.id}/result`, { code: 'contacto_efectivo/venta', form: {} })
+  const hist = (await own.cc('GET', `people/${luis.person_id}/history`)).json.items.filter((x) => x.type === 'agenda')
+  assert.deepEqual(hist.map((x) => x.status), ['done', 'canceled'])
+
+  // ---- La campaña puede marcar sola a la hora ----
+  assert.equal((await put({ redial: { enabled: true, number: OUT2 } }, { agenda: { action: 'dial' } })).status, 200)
+  await ag1.cc('PUT', 'state', { state: 'available' })
+  assert.equal((await sup.cc('POST', 'agenda', plan)).status, 200)
+  sql(`UPDATE cc_agenda SET due_at = ${Date.now() - 1000} WHERE tenant_id = '${tenantId}' AND status = 'pending'`)
+  assert.equal((await ag1.cc('GET', 'agenda')).json.items.length, 0, 'se marcó sola')
+  const auto = (await ag1.cc('GET', `dialer/session?campaign=${camp}`)).json
+  assert.equal(auto.contact.person_id, luis.person_id)
+  // Fuera del horario permitido no se llama ni a mano
+  await until(async () => (await ag1.cc('GET', `dialer/session?campaign=${camp}`)).json.call?.status === 'bridged')
+  await ag1.cc('POST', `calls/${auto.call.id}/hangup`)
+  await ag1.cc('POST', `dialer/contacts/${auto.contact.id}/result`, { code: 'contacto_efectivo/venta', form: {} })
+  const h = new Date(Date.now() - 6 * 3600_000).getUTCHours()
+  const shut = h < 12 ? { from: '22:00', to: '23:00' } : { from: '01:00', to: '02:00' }
+  assert.equal((await put({ redial: { enabled: true, number: OUT2 }, legal_hours: { enabled: true, weekdays: shut, weekend: shut } })).status, 200)
+  assert.equal((await redial({ phone: '5511117708' })).json.error.code, 'hours')
+
+  // Salió con números distintos y todo quedó en auditoría
+  assert.equal(new Set(from).size, 2, from.join())
+  assert.equal((await route(null, '')).status, 200)
+  assert.equal((await route('campaign', camp2)).status, 200, 'liberado, ya se puede asignar')
+  const audit = (await admin.get(`/admin/v1/tenants/${tenantId}`)).json.audit.map((a) => a.action)
+  assert.ok(audit.includes('tenant.number_added') && audit.includes('cc.number_routed'))
 })
 
 /** Cambia algo directo en la base local de la prueba (p. ej. envejecer un registro) */

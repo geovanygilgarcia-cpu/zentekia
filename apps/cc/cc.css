@@ -358,3 +358,17 @@
 @media (max-width: 760px) {
   .cc-fb-if, .cc-fb-map label { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------- Números y agenda (v23) ---------- */
+.cc-route { display: inline-flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.cc-outnum { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0; }
+.cc-retry { display: grid; gap: 8px; }
+.cc-retry > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 36px; }
+.cc-retry-gap input { width: 84px; padding: 6px 8px; font: inherit; }
+.cc-dialnum { margin-left: auto; }
+.cc-dialnum input { width: 190px; }
+.cc-pick { display: grid; gap: 8px; }
+.cc-due { border-color: var(--warn, #d97706); }
+@media (max-width: 640px) {
+  .cc-dialnum { margin-left: 0; width: 100%; }
+}

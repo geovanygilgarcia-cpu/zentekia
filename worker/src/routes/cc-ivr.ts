@@ -18,7 +18,7 @@ import { fail, json, readJson } from '../lib/http'
 import { match } from '../lib/router'
 import { campaignConfig } from '../lib/cc-campaign'
 import { Dialer, type CallRow } from '../telephony/dialer'
-import { phoneKey } from '../db/cc-ops-repo'
+import { NumbersRepo } from '../db/numbers-repo'
 import { checkIvr, IvrEngine, ivrConfig, ivrConfigSchema, partyNumber, sampleIvr, type IvrResult, type IvrRow } from '../telephony/ivr'
 import { publicCall, type TelCtx } from './cc-tel'
 
@@ -71,10 +71,15 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
           const c = ivrConfig(o)
           if (!c) continue
           if (!c.numbers.length && !b.config.numbers.length) fail(400, 'default', `«${o.name}» ya atiende todos los números. Ponle números a uno de los dos.`)
-          const dup = b.config.numbers.find((n) => c.numbers.some((k) => phoneKey(k) === phoneKey(n)))
-          if (dup) fail(400, 'number', `El número ${dup} ya lo atiende «${o.name}».`)
         }
       }
+      // Cada número del inventario entra a un solo lugar: se revisan todos antes de mover alguno
+      const nums = new NumbersRepo(env.DB, tenant.id, cc.id)
+      const inv = await nums.list()
+      const want = b.config.numbers.map((n) => inv.find((i) => i.number === n && i.can_in) ?? fail(400, 'number', `El número ${n} no está dado de alta para recibir llamadas en este Contact Center. Pide a Zentekia que lo agregue.`))
+      for (const n of want) if (n.dest_id && n.dest_id !== r.id) fail(409, 'number', `El número ${n.number} ya entra a ${(await nums.destName(n)) ?? 'otro destino'}. Libéralo ahí antes de asignarlo.`)
+      for (const n of want) if (!(await nums.assign(n.id, 'ivr', r.id))) fail(409, 'number', `El número ${n.number} se acaba de asignar a otro destino. Recarga la página.`)
+      for (const n of inv) if (n.dest_type === 'ivr' && n.dest_id === r.id && !want.includes(n)) await nums.release(n.id)
       await q('UPDATE cc_ivrs SET name = ?, status = ?, config_json = ?, updated_at = ? WHERE tenant_id = ? AND id = ?', b.name, b.status, JSON.stringify(b.config), Date.now(), tenant.id, r.id).run()
       await x.audit('cc.ivr_saved', { ivr_id: r.id, status: b.status })
       return json({ ok: true, problem })
@@ -82,6 +87,7 @@ export async function ccIvrRoutes(x: TelCtx, sub: string): Promise<Response | nu
     if (m === 'DELETE') {
       if (r.status === 'active') fail(400, 'active', 'Pausa el IVR antes de borrarlo.')
       await q('DELETE FROM cc_ivrs WHERE tenant_id = ? AND id = ?', tenant.id, r.id).run()
+      await new NumbersRepo(env.DB, tenant.id, cc.id).releaseOf('ivr', r.id)
       await x.audit('cc.ivr_deleted', { ivr_id: r.id })
       return json({ ok: true })
     }
