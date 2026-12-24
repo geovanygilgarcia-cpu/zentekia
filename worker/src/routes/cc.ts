@@ -4,6 +4,7 @@
     POST cc/channels          { name, welcome_message?, ai? } → crea un chat web nuevo
                               ai = true solo en Contact Centers «con IA»: la IA contesta primero y pasa a un
                               asesor cuando el cliente lo pide (o al llegar al máximo de respuestas)
+    PUT  cc/chat              { enabled } → enciende o apaga el canal de chat (chat web y WhatsApp) y la Bandeja
     PUT  cc/channels/:id      { name?, welcome_message?, instructions? }
   Por dentro cada canal es un «asistente» (agents.cc_id = Contact Center): así reutiliza el widget, la instalación,
   la conexión de WhatsApp, los webhooks y la bandeja sin código aparte. Sin IA: config.mode = 'human'.
@@ -21,6 +22,7 @@ import { createCcChannel } from '../lib/provision'
 import { productsOf } from '../lib/products'
 import { match } from '../lib/router'
 import { currentCc } from '../lib/cc'
+import { ccChat, ccHasWhatsApp, setCcChat } from '../lib/cc-chat'
 import { ContactCenterRepo, publicCc } from '../db/cc-repo'
 import { ccOpsRoutes } from './cc-ops'
 
@@ -47,6 +49,7 @@ export async function ccRoutes(env: Env, request: Request, url: URL, tenant: Ten
     return json({
       chat_origin: chatOrigin(env, url),
       cc: cc ? publicCc(cc) : null,
+      chat: cc ? await ccChat(env, cc) : null,
       items: agents.map((a) => {
         const w = widgets.find((x) => x.agent_id === a.id)
         const c = wa.find((x) => x.agent_id === a.id)
@@ -77,8 +80,21 @@ export async function ccRoutes(env: Env, request: Request, url: URL, tenant: Ten
     const ai = Boolean(b.ai)
     const id = await createCcChannel(env, tenant, cc!, b.name, ai)
     if (b.welcome_message) await repo.updateAgent(id, { welcome_message: b.welcome_message })
+    // Crear un canal de chat es usarlo: lo enciende
+    await setCcChat(env, cc!, true)
     await audit('cc.channel_created', { agent_id: id, name: b.name, cc: cc!.name, ai })
     return json({ id })
+  }
+
+  if (sub === 'chat' && m === 'PUT') {
+    guard(request, env, auth, { roles: ['owner', 'editor'] })
+    if (!cc) fail(400, 'no_cc', 'Elige un Contact Center.')
+    const b = await readJson(request, z.object({ enabled: z.boolean() }))
+    // Los mensajes de WhatsApp siguen llegando aunque se apague: primero hay que desconectar el número
+    if (!b.enabled && (await ccHasWhatsApp(env, cc!))) fail(400, 'whatsapp', 'Este Contact Center tiene WhatsApp conectado. Desconéctalo antes de apagar el chat.')
+    await setCcChat(env, cc!, b.enabled)
+    await audit('cc.chat_toggled', { cc: cc!.name, enabled: b.enabled })
+    return json({ chat: await ccChat(env, (await new ContactCenterRepo(env.DB).byId(tenant.id, cc!.id))!) })
   }
 
   if ((p = match('channels/:id', sub)) && m === 'PUT') {

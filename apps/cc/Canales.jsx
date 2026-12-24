@@ -106,7 +106,31 @@ function PhoneChannels({ phone }) {
   )
 }
 
-export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
+/** Enciende o apaga el chat del Contact Center; de eso depende que la Bandeja salga en el menú */
+function ChatSwitch({ api, chat, canEdit, onDone }) {
+  const [busy, run] = useAction()
+  const set = async (e) => {
+    const el = e.currentTarget
+    const enabled = el.checked
+    if (await run(() => api.put('cc/chat', { enabled }), enabled ? 'Chat encendido: la Bandeja ya está en el menú' : 'Chat apagado')) onDone()
+    else el.checked = chat.enabled
+  }
+  const text = chat.enabled
+    ? 'Encendido: la Bandeja está en el menú de quienes atienden.'
+    : chat.open
+      ? `Apagado: no entran chats nuevos. La Bandeja sigue visible hasta cerrar ${chat.open === 1 ? 'la conversación abierta' : `las ${chat.open} conversaciones abiertas`}.`
+      : chat.chosen
+        ? 'Apagado: la burbuja no se muestra en tu sitio y la Bandeja no sale en el menú.'
+        : 'Sin usar: la Bandeja no sale en el menú. Enciéndelo aquí, o aparece sola con el primer mensaje.'
+  return (
+    <div class="cc-chat-sw">
+      <span class="switch"><input type="checkbox" id="cc-chat-on" checked={chat.enabled} disabled={busy || !canEdit} onChange={set} /><i /></span>
+      <label for="cc-chat-on"><b>Canal de chat</b><span class="small muted">{text}</span></label>
+    </div>
+  )
+}
+
+export default function Canales({ api, me, readOnly, go, channelId, tab, cc, onChat }) {
   const { data, error, reload } = useLoad(() => api.get('cc/channels'))
   const { data: phone } = useLoad(() => Promise.all([api.get('cc/ivrs'), api.get('cc/numbers')]).then(([i, n]) => ({ ivrs: i.items, numbers: n.items })))
   const [kind, setKind] = useState('chat')
@@ -140,7 +164,7 @@ export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
         )}
         {t.id === 'ia' && <AiTab api={api} ch={ch} readOnly={readOnly} reload={reload} />}
         {t.id === 'instalacion' && <Instalacion api={api} agent={agent} agentId={ch.id} me={me} go={(id) => go(id === 'seguridad' ? 'seguridad' : id)} />}
-        {t.id === 'whatsapp' && <WhatsApp api={api} agent={agent} me={me} readOnly={readOnly} reload={reload} />}
+        {t.id === 'whatsapp' && <WhatsApp api={api} agent={agent} me={me} readOnly={readOnly} reload={() => { reload(); onChat?.() }} />}
       </>
     )
   }
@@ -156,6 +180,7 @@ export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
     if (r) {
       setName('')
       reload()
+      onChat?.()
       location.hash = `#/canales/${r.id}/widget`
     }
   }
@@ -165,6 +190,7 @@ export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
       <PageHead title="Canales" sub="Por dónde te escriben y te llaman tus clientes. Los chats y WhatsApp llegan a la Bandeja; las llamadas, al Marcador." />
       <div class="cols">
         <div class="col-main">
+          {data.chat && <ChatSwitch api={api} chat={data.chat} canEdit={admin} onDone={() => { reload(); onChat?.() }} />}
           {data.items.length === 0 ? (
             <div class="card"><p style="margin:0">Todavía no hay canales de chat. Crea el primero.</p></div>
           ) : (

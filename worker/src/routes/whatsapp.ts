@@ -21,6 +21,8 @@ import { chatOrigin } from '../lib/hosts'
 import { clientIp, fail, json, randomToken, readJson } from '../lib/http'
 import { match } from '../lib/router'
 import { channelCreds } from '../channels/outbound'
+import { ContactCenterRepo } from '../db/cc-repo'
+import { setCcChat } from '../lib/cc-chat'
 import { connectorFor, digits, WA_PROVIDERS, WaError, type WaProvider } from '../channels/whatsapp'
 
 const PROVIDERS = [
@@ -108,6 +110,9 @@ export async function whatsappRoutes(env: Env, request: Request, url: URL, tenan
       if (String(e).includes('UNIQUE')) fail(400, 'phone_taken', 'Ese número ya está conectado a otro asistente.')
       throw e
     }
+    // Con WhatsApp conectado el chat del Contact Center queda encendido
+    const cc = agent.cc_id ? await new ContactCenterRepo(env.DB).byId(tenant.id, agent.cc_id) : null
+    if (cc) await setCcChat(env, cc, true)
     await audit('whatsapp.connected', { agent_id: agent.id, provider: b.provider, phone: num!.phone, last4: b.api_key.slice(-4) })
     return json({ channel: publicChannel((await channels.get(id))!) })
   }

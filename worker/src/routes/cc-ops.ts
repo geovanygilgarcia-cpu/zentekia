@@ -470,7 +470,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   if ((p = match('campaigns/:id', sub)) && m === 'PUT') {
     need('campaigns.manage')
     const c = await campaignOr404(p.id!)
-    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80).optional(), config: campaignConfigSchema.optional(), project_id: z.string().max(64).nullable().optional() }))
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80).optional(), config: campaignConfigSchema.optional(), project_id: z.string().max(64).nullable().optional(), in_numbers: z.array(z.string().max(64)).max(100).optional() }))
     if (b.project_id) await projectOr404(b.project_id)
     if (b.config) {
       const err = await validateCampaign(env, tenant, cc, b.config, c.id, await ownConfig())
@@ -480,10 +480,16 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       const t = await team()
       if (b.config.user_ids.some((id) => !t.some((u) => u.id === id))) fail(400, 'config', 'Una de las personas no es de este Contact Center.')
     }
+    // Números de entrada (ids del inventario): viven en cc_numbers, no en la configuración
+    if (b.in_numbers) {
+      if (c.status === 'archived') fail(400, 'archived', 'La campaña está archivada.')
+      const problem = await new NumbersRepo(env.DB, tenant.id, cc.id).setCampaignInbound(c.id, b.in_numbers)
+      if (problem) fail(409, 'number', problem)
+    }
     await ops.updateCampaign(cc.id, c.id, { name: b.name, config_json: b.config ? JSON.stringify(b.config) : undefined, project_id: b.project_id === undefined ? undefined : b.project_id || null })
     if (b.config && JSON.stringify(b.config.form) !== JSON.stringify(campaignConfig(c).form)) await ops.newFormVersion(c.id, b.config.form, me.id)
     if (b.config && c.status === 'active') await applyCampaign(env, tenant, repo, b.config)
-    await audit('cc.campaign_updated', { campaign_id: c.id })
+    await audit('cc.campaign_updated', { campaign_id: c.id, in_numbers: b.in_numbers })
     return json({ ok: true })
   }
   if ((p = match('campaigns/:id/status', sub)) && m === 'POST') {

@@ -361,6 +361,16 @@
 
 /* ---------- Números y agenda (v23) ---------- */
 .cc-route { display: inline-flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+/* Teléfono de la campaña: dirección y números */
+.cc-telnums { display: grid; gap: 16px; margin: 4px 0 14px 28px; padding: 14px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--surface); }
+.cc-dirs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; }
+.cc-dir { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+.cc-dir.on { border-color: var(--accent); background: var(--accent-soft); }
+.cc-dir.off { cursor: default; }
+.cc-dir input { margin-top: 3px; flex: none; }
+.cc-dir b { display: block; color: var(--strong); }
+.cc-warn { color: var(--warn); margin: 4px 0 0; }
+@media (max-width: 640px) { .cc-telnums { margin-left: 0; } }
 .cc-outnum { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0; }
 .cc-retry { display: grid; gap: 8px; }
 .cc-retry > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 36px; }
@@ -374,6 +384,9 @@
 }
 
 /* Canales: chat y telefonía */
+.cc-chat-sw { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.cc-chat-sw label { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; }
+.cc-chat-sw b { color: var(--strong); }
 .cc-channels-t { font: 700 15px var(--display); color: var(--strong); margin: 0 0 10px; }
 .cc-channels + .cc-channels-t, .card + .cc-channels-t { margin-top: 24px; }
 .cc-channel .cc-tag, .cc-channel .cc-pill { align-self: flex-start; }

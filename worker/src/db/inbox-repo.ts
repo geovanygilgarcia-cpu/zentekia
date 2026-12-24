@@ -164,6 +164,18 @@ export class InboxRepo {
   }
 
   /** Contadores para las pestañas */
+  /** Conversaciones en espera o con una persona, de cualquier cola */
+  async openCount(): Promise<number> {
+    const [ccw, ccv] = this.ccConv('c')
+    const r = await this.q(`SELECT COUNT(*) AS n FROM conversations c WHERE c.tenant_id = ? AND c.${OPEN} AND ${ccw}`, this.tenantId, ...ccv).first<{ n: number }>()
+    return r?.n ?? 0
+  }
+  /** ¿Alguna vez hubo un chat (web o WhatsApp)? */
+  async hasConversations(): Promise<boolean> {
+    const [ccw, ccv] = this.ccConv('c')
+    return Boolean(await this.q(`SELECT 1 AS x FROM conversations c WHERE c.tenant_id = ? AND (c.channel IS NULL OR c.channel <> 'voice') AND ${ccw} LIMIT 1`, this.tenantId, ...ccv).first())
+  }
+
   async counts(userId: string, queues: string[] | null) {
     const where = ['c.tenant_id = ?']
     const vals: unknown[] = [this.tenantId]

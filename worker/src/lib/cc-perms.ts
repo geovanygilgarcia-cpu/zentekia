@@ -15,6 +15,7 @@
     alerts          umbrales de alerta de supervisión: espera en cola (s), postllamada larga (min),
                     atención larga (min) y ocupación alta (%); null = regla por defecto
     recording_days  días que se conservan las grabaciones de llamadas (90 por defecto)
+    chat_enabled    canal de chat (chat web y WhatsApp) encendido o apagado por el administrador; sin valor = según el uso (lib/cc-chat.ts)
 */
 import type { ContactCenterRow, UserRow } from '../db/types'
 import { parseJson } from '../db/types'
@@ -84,6 +85,7 @@ export interface CcSettings {
   limits: Record<string, number>
   alerts: CcAlerts
   recording_days: number
+  chat_enabled: boolean | null
 }
 
 export const RECORDING_DAYS = { default: 90, min: 1, max: 3650 }
@@ -123,6 +125,7 @@ export function ccSettings(cc: Pick<ContactCenterRow, 'settings_json'> | null | 
       occupancy_max: intOrNull(a.occupancy_max, 10, 100),
     },
     recording_days: intOrNull(s.recording_days, RECORDING_DAYS.min, RECORDING_DAYS.max) ?? RECORDING_DAYS.default,
+    chat_enabled: typeof s.chat_enabled === 'boolean' ? s.chat_enabled : null,
   }
 }
 
