@@ -1,6 +1,7 @@
 /*
-  Canales del Contact Center: chat web y WhatsApp que entran directo a la cola de personas (sin IA).
-  Cada canal reutiliza el editor del widget, la instalación y la conexión de WhatsApp del portal.
+  Canales del Contact Center: chat web, WhatsApp y teléfono (IVR y números directos a una campaña).
+  Los de teléfono solo se muestran y se crean aquí; se configuran en «IVR» y «Números».
+  Cada canal de chat reutiliza el editor del widget, la instalación y la conexión de WhatsApp del portal.
 */
 import { useState } from 'preact/hooks'
 import { date } from '../shared/api.js'
@@ -63,8 +64,52 @@ function AiTab({ api, ch, readOnly, reload }) {
   )
 }
 
+/** Canales de teléfono: cada IVR, y cada campaña que recibe llamadas directo en su número */
+function PhoneChannels({ phone }) {
+  const { ivrs, numbers } = phone
+  const direct = new Map()
+  for (const n of numbers) if (n.dest?.type === 'campaign') direct.set(n.dest.id, { name: n.dest.name, numbers: [...(direct.get(n.dest.id)?.numbers || []), n.number] })
+  return (
+    <>
+      {ivrs.map((i) => (
+        <a key={i.id} class="card cc-channel" href={`#/ivr/${i.id}`}>
+          <div class="cc-channel-top">
+            <b>{i.name}</b>
+            <span class="cc-tag">IVR</span>
+            <span class={'cc-pill ' + (i.status === 'active' ? 'st-ok' : 'st-off')}>{i.status === 'active' ? 'Activo' : 'En pausa'}</span>
+          </div>
+          <div class="cc-channel-chs">
+            {i.numbers.length ? i.numbers.map((n) => <span key={n} class="cc-pill on"><Icon name="phone" size={14} /> {n}</span>) : <span class="cc-pill on"><Icon name="phone" size={14} /> Todos los números sin otro destino</span>}
+          </div>
+          <span class="link small cc-channel-go">Configurar IVR</span>
+        </a>
+      ))}
+      {[...direct].map(([id, c]) => (
+        <a key={id} class="card cc-channel" href="#/numeros">
+          <div class="cc-channel-top">
+            <b>{c.name}</b>
+            <span class="cc-tag">Directo a campaña</span>
+          </div>
+          <div class="cc-channel-chs">{c.numbers.map((n) => <span key={n} class="cc-pill on"><Icon name="phone" size={14} /> {n}</span>)}</div>
+          <span class="link small cc-channel-go">Cambiar en Números</span>
+        </a>
+      ))}
+      {!ivrs.length && !direct.size && (
+        <a class="card cc-channel" href="#/ivr">
+          <div class="cc-channel-top"><b>Telefonía</b></div>
+          <div class="cc-channel-chs"><span class="cc-pill"><Icon name="phone" size={14} /> Sin IVR</span></div>
+          <span class="small muted">Las llamadas entran directo al primer asesor libre.</span>
+          <span class="link small cc-channel-go">Configurar IVR</span>
+        </a>
+      )}
+    </>
+  )
+}
+
 export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
   const { data, error, reload } = useLoad(() => api.get('cc/channels'))
+  const { data: phone } = useLoad(() => Promise.all([api.get('cc/ivrs'), api.get('cc/numbers')]).then(([i, n]) => ({ ivrs: i.items, numbers: n.items })))
+  const [kind, setKind] = useState('chat')
   const [name, setName] = useState('')
   const [ai, setAi] = useState(Boolean(cc?.ai))
   const [busy, run] = useAction()
@@ -102,6 +147,11 @@ export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
 
   const create = async (e) => {
     e.preventDefault()
+    if (kind === 'phone') {
+      const ivr = await run(() => api.post('cc/ivrs', { name }), 'IVR creado, en pausa')
+      if (ivr) location.hash = `#/ivr/${ivr.id}`
+      return
+    }
     const r = await run(() => api.post('cc/channels', { name, ai: Boolean(cc?.ai && ai) }), 'Canal creado')
     if (r) {
       setName('')
@@ -112,13 +162,15 @@ export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
   const admin = ['owner', 'editor'].includes(me.user.role) && !readOnly
   return (
     <>
-      <PageHead title="Canales" sub="Por dónde te escriben tus clientes. Cada canal tiene su chat web y puede tener un número de WhatsApp; todo llega a la Bandeja y lo atienden personas." />
+      <PageHead title="Canales" sub="Por dónde te escriben y te llaman tus clientes. Los chats y WhatsApp llegan a la Bandeja; las llamadas, al Marcador." />
       <div class="cols">
         <div class="col-main">
           {data.items.length === 0 ? (
-            <div class="card"><p style="margin:0">Todavía no hay canales. Crea el primero.</p></div>
+            <div class="card"><p style="margin:0">Todavía no hay canales de chat. Crea el primero.</p></div>
           ) : (
-            <div class="cc-channels">
+            <>
+              <h2 class="cc-channels-t">Chat web y WhatsApp</h2>
+              <div class="cc-channels">
               {data.items.map((c) => (
                 <a key={c.id} class="card cc-channel" href={`#/canales/${c.id}/widget`}>
                   <div class="cc-channel-top">
@@ -136,6 +188,13 @@ export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
                 </a>
               ))}
             </div>
+            </>
+          )}
+          {phone && (
+            <>
+              <h2 class="cc-channels-t">Telefonía</h2>
+              <div class="cc-channels"><PhoneChannels phone={phone} /></div>
+            </>
           )}
         </div>
         {admin && (
@@ -143,8 +202,16 @@ export default function Canales({ api, me, readOnly, go, channelId, tab, cc }) {
             <form class="card" onSubmit={create}>
               <div class="card-title">Nuevo canal</div>
               <p class="small muted" style="margin-top:0">Por ejemplo uno por marca, sucursal o área (Ventas, Soporte).</p>
-              <Field label="Nombre"><input value={name} maxLength={80} required onInput={(e) => setName(e.target.value)} placeholder="Soporte" /></Field>
-              {cc?.ai ? (
+              <Field label="Tipo">
+                <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                  <option value="chat">Chat web y WhatsApp</option>
+                  <option value="phone">Telefonía (IVR)</option>
+                </select>
+              </Field>
+              <Field label="Nombre"><input value={name} maxLength={80} required onInput={(e) => setName(e.target.value)} placeholder={kind === 'phone' ? 'Línea principal' : 'Soporte'} /></Field>
+              {kind === 'phone' ? (
+                <p class="small muted" style="margin:8px 0 0">Se crea en pausa con un menú de ejemplo. Ahí eliges su número y lo activas.</p>
+              ) : cc?.ai ? (
                 <div style="margin-top:10px">
                   <label class="check"><input type="radio" name="chai" checked={ai} onChange={() => setAi(true)} /> <span><b>Con IA</b>: la IA contesta y pasa a un asesor cuando el cliente lo pide</span></label>
                   <label class="check"><input type="radio" name="chai" checked={!ai} onChange={() => setAi(false)} /> <span><b>Sin IA</b>: directo a los asesores</span></label>
