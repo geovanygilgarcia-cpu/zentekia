@@ -1422,6 +1422,15 @@ test('contact center v13: campañas, tipificación, postllamada, supervisión, r
   assert.equal((await sup.post(`${pd}/v1/cc/reports/schedules`, { emails: ['jefe@example.com'], frequency: 'daily', campaign_id: camp.json.id })).status, 200)
 
   // ---------- v14: proyectos (Contact Center → Proyectos → Campañas) ----------
+  // Ventana «Nueva campaña»: descripción, zona horaria y horario desde el alta
+  const alta = (schedule) => own.post(`${pd}/v1/cc/campaigns`, { name: 'Con horario', description: ' Pedidos por teléfono ', schedule })
+  assert.equal((await alta({ tz: 'America/Mexico_City', days: [{ d: 1, from: '19:00', to: '09:00' }] })).status, 400)
+  assert.equal((await alta({ tz: 'No/Existe', days: [] })).status, 400)
+  const conH = (await alta({ tz: 'America/Cancun', days: [{ d: 1, from: '08:00', to: '15:00' }] })).json.id
+  const conCfg = (await own.get(`${pd}/v1/cc/campaigns/${conH}`)).json.config
+  assert.deepEqual([conCfg.description, conCfg.schedule.tz, conCfg.schedule.days, conCfg.schedule.off_hours], ['Pedidos por teléfono', 'America/Cancun', [{ d: 1, from: '08:00', to: '15:00' }], 'message'])
+  assert.equal((await own.get(`${pd}/v1/cc/campaigns`)).json.items.find((c) => c.id === conH).description, 'Pedidos por teléfono')
+  assert.equal((await own.post(`${pd}/v1/cc/campaigns/${conH}/status`, { status: 'archived' })).status, 200)
   assert.equal((await ag1.post(`${pd}/v1/cc/projects`, { name: 'No puedo' })).status, 403, 'un agente no crea proyectos')
   const pj = await own.post(`${pd}/v1/cc/projects`, { name: 'Banco Norte', description: 'Cobranza y retención' })
   assert.equal(pj.status, 200, pj.text)
@@ -1795,7 +1804,7 @@ test('ivr v16: números de la troncal, elección de IVR, revisión de la configu
   const { build } = await import('esbuild')
   const root = fileURLToPath(new URL('..', import.meta.url))
   const r = await build({
-    stdin: { contents: "export { checkIvr, ivrConfigSchema, partyNumber, pickIvr, sampleIvr } from './worker/src/telephony/ivr.ts'; export { renderSteps, holdLoop } from './worker/src/telephony/twiml.ts'", resolveDir: root, loader: 'ts' },
+    stdin: { contents: "export { addCampaign, checkIvr, ivrCampaigns, ivrConfigSchema, nextKey, partyNumber, pickIvr, sampleIvr } from './worker/src/telephony/ivr.ts'; export { renderSteps, holdLoop } from './worker/src/telephony/twiml.ts'", resolveDir: root, loader: 'ts' },
     bundle: true, format: 'esm', platform: 'neutral', mainFields: ['module', 'main'], external: ['cloudflare:workers'], write: false, logLevel: 'silent',
   })
   const m = await import(`data:text/javascript;base64,${Buffer.from(r.outputFiles[0].text.replace(/import .* from "cloudflare:workers";?/g, 'class DurableObject {}')).toString('base64')}`)
@@ -1814,6 +1823,31 @@ test('ivr v16: números de la troncal, elección de IVR, revisión de la configu
   assert.match(m.checkIvr(withMenu([ok, ok]), new Set(['c1', 'c2'])), /tecla 1 está repetida/)
   assert.match(m.checkIvr(withMenu([]), new Set(['c1'])), /no tiene opciones/)
   assert.match(m.checkIvr({ ...cfg, on_fail: { type: 'menu', menu_id: 'principal' } }, new Set(['c1', 'c2'])), /dando vueltas/)
+
+  // Asociar una campaña: primera tecla libre y su frase; el de ejemplo sin campañas se reemplaza
+  const plus = m.addCampaign(cfg, { id: 'c3', name: 'Cobranza' })
+  assert.equal(plus.digit, '3')
+  assert.match(plus.config.menus[0].prompt.text, /Para Ventas, marque 1\. .*Para Cobranza, marque 3\.$/)
+  assert.deepEqual(m.ivrCampaigns(plus.config), [{ id: 'c1', via: ['tecla 1', 'si no marca nada'] }, { id: 'c2', via: ['tecla 2'] }, { id: 'c3', via: ['tecla 3'] }])
+  const first = m.addCampaign(m.sampleIvr('Acme', []), { id: 'c1', name: 'V'.repeat(80) })
+  assert.equal(first.config.menus[0].options.length, 1)
+  assert.equal(m.checkIvr(m.ivrConfigSchema.parse(first.config), new Set(['c1'])), null)
+  assert.deepEqual(m.ivrCampaigns(first.config), [{ id: 'c1', via: ['tecla 1', 'si no marca nada'] }])
+  assert.equal(m.addCampaign(withMenu([...'1234567890'].map((digit) => ({ ...ok, digit }))), { id: 'c3', name: 'X' }), null, 'sin teclas libres')
+
+  // Mapa: cajas, líneas y lo que se marca en rojo
+  const { ivrGraph, stepEdge } = await import('../apps/cc/ivr-graph.js')
+  const camps = [{ id: 'c1', name: 'Ventas', status: 'active' }, { id: 'c2', name: 'Soporte', status: 'active' }]
+  const mapa = ivrGraph(cfg, camps)
+  assert.deepEqual(mapa.issues, [])
+  assert.deepEqual(mapa.edges.map((e) => [e.id, e.to]), [['in|0', 'm:principal'], ['m:principal|0', 'c:c1'], ['m:principal|1', 'c:c2'], ['in|1', 'c:c1']])
+  const suelto = { id: 'menu_2', name: 'Suelto', prompt: { text: 'Volver, 9.', audio_url: '' }, options: [{ digit: '9', label: 'Volver', action: { type: 'menu', menu_id: 'principal' } }] }
+  const mal = ivrGraph({ ...cfg, menus: [{ ...cfg.menus[0], options: [ok, { ...ok, digit: '2', action: { type: 'campaign', campaign_id: 'archivada' } }] }, suelto] }, [{ ...camps[0], status: 'paused' }])
+  for (const re of [/Ventas» no está activa/, /tecla 2: falta elegir/, /«Suelto» no llega ninguna tecla/]) assert.ok(mal.issues.some((i) => re.test(i.text)), String(re))
+  const step = (status, ivr_path = '') => ({ call: { status, ivr_path } })
+  assert.equal(stepEdge(cfg, 'principal', '2', step('waiting')), 'm:principal|1')
+  assert.equal(stepEdge(cfg, 'principal', '2', step('ivr')), null, 'campaña no disponible: se repite el menú')
+  assert.equal(stepEdge(cfg, 'principal', null, step('completed', 'Sin opción válida')), 'in|1')
 
   const row = (id, numbers) => ({ id, config_json: JSON.stringify({ ...cfg, numbers }) })
   const rows = [row('todos', []), row('propio', ['+525500000001'])]
@@ -1892,6 +1926,20 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
   assert.equal((await admin.post(`/admin/v1/tenants/${t.json.id}/contact-centers/${ccRow}/numbers`, { number: '55 0000 0077', can_in: true, can_out: false })).status, 200)
   assert.equal((await save('active', { ...config, numbers: ['+525500000077'] }, ivr2)).status, 200)
   assert.equal((await own.del(`${pd}/v1/cc/ivrs/${ivr2}`)).status, 400, 'activo no se borra')
+
+  // Campaña desde la lista: al crear y con «Asociar campaña»
+  assert.equal((await own.post(`${pd}/v1/cc/ivrs`, { name: 'Pedidos', campaign_id: 'no-existe' })).status, 404)
+  const ivr3 = (await own.post(`${pd}/v1/cc/ivrs`, { name: 'Pedidos', campaign_id: soporte })).json.id
+  const link = (br, campaign_id) => br.post(`${pd}/v1/cc/ivrs/${ivr3}/campaigns`, { campaign_id })
+  assert.equal((await link(ag1, ventas)).status, 403)
+  assert.equal((await link(own, 'no-existe')).status, 404)
+  assert.equal((await link(own, ventas)).json.digit, '2')
+  assert.equal((await link(own, ventas)).json.error.code, 'exists')
+  const li = (await own.get(`${pd}/v1/cc/ivrs`)).json.items.find((i) => i.id === ivr3)
+  assert.deepEqual(li.campaigns.map((c) => [c.name, c.via]), [['Soporte', ['tecla 1', 'si no marca nada']], ['Ventas', ['tecla 2']]])
+  assert.equal(li.status, 'paused')
+  assert.equal(li.next_key, '3')
+  assert.equal((await own.del(`${pd}/v1/cc/ivrs/${ivr3}`)).status, 200)
 
   // ---- Prueba sin teléfono: submenú → Soporte → cola → Ana ----
   const start = await own.post(`${pd}/v1/cc/ivrs/${ivr}/test`, { from: '55 1111 2222' })

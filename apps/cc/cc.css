@@ -378,3 +378,81 @@
 .cc-channels + .cc-channels-t, .card + .cc-channels-t { margin-top: 24px; }
 .cc-channel .cc-tag, .cc-channel .cc-pill { align-self: flex-start; }
 .cc-channel-go { display: inline-block; margin-top: 8px; }
+
+/* ---------- Proyectos y campañas: buscar, crear y modos en cualquier ancho ---------- */
+.cc-page-acts { display: flex; flex-wrap: wrap; gap: 10px; }
+.cc-find { display: flex; gap: 10px; margin-bottom: 16px; }
+.cc-find input { flex: 1; min-width: 0; max-width: 420px; }
+.cc-find select { width: 240px; min-width: 0; }
+.cc-project-head > div:first-child { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.cc-help summary { cursor: pointer; font: 700 14px var(--display); color: var(--ink-2); }
+.cc-help summary:hover { color: var(--ink); }
+.cc-desc-input { display: block; width: 100%; max-width: 760px; margin: -6px 0 14px -8px; padding: 4px 8px; border-color: transparent; background: transparent; font-size: 13px; color: var(--muted); }
+.cc-hours { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 10px; }
+.cc-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.cc-days button { min-width: 42px; padding: 8px 6px; border: 1px solid var(--line-2); border-radius: 9px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.cc-days button.on { background: var(--accent-soft); border-color: var(--accent-bright); color: var(--accent-ink); }
+.cc-hours-t { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+.l .cc-hours-t input[type=time] { width: 124px; margin: 0; }
+@media (max-width: 1180px) {
+  .cc-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); } /* 2 y 2, sin una tarjeta suelta */
+}
+@media (max-width: 640px) {
+  .cc-modes { grid-template-columns: minmax(0, 1fr); }
+  .cc-page-acts { width: 100%; }
+  .cc-page-acts .b { flex: 1 1 auto; }
+  .cc-find { flex-direction: column; }
+  .cc-find input, .cc-find select { flex: none; width: 100%; max-width: none; font-size: 16px; } /* evita el zoom automático de iPhone */
+  .cc-days, .cc-hours-t { width: 100%; }
+  .l .cc-hours-t input[type=time] { flex: 1; width: auto; min-width: 0; padding: 10px 8px; }
+  .cc-days button { flex: 1; min-width: 0; padding: 8px 2px; }
+  .cc-project-actions { gap: 20px; }
+  .cc-project-actions .link { padding: 8px 0; }
+}
+
+/* IVR: campañas a las que manda cada uno */
+.cc-ivr-camps { display: inline-grid; gap: 4px; justify-items: start; }
+@media (max-width: 600px) { .cc-ivr-camps { justify-items: end; max-width: 65%; } }
+
+/* ---------- Mapa del IVR ---------- */
+.cc-im-view { margin-bottom: 14px; }
+.cc-im-bar { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.cc-im-bar select { width: 170px; padding: 7px 12px; font-size: 13px; font-weight: 600; }
+.cc-im-issues { list-style: none; margin: 0 0 12px; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 6px 20px; border: 1px solid rgba(248, 113, 113, 0.3); border-radius: 12px; background: var(--danger-soft); }
+.cc-im-issues .link { text-align: left; }
+.cc-im { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
+.cc-im > .cc-im-canvas { margin: 0; height: auto; overflow: auto; min-height: 420px; max-height: max(460px, calc(100vh - 260px)); }
+.cc-im-side { display: grid; gap: 14px; min-width: 0; }
+.cc-im-side > .card, .cc-im-more > .card { margin: 0; }
+.cc-im-side .cc-ivr-opt { grid-template-columns: 58px minmax(0, 1fr) 34px; }
+.cc-im-side .cc-ivr-opt .cc-ivr-action { grid-column: 1 / -1; grid-row: 2; }
+.cc-im-side .cc-grid2 { align-items: end; }
+.cc-im-more { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; align-items: start; margin-top: 14px; }
+.cc-im .dragging { cursor: grabbing; user-select: none; }
+.cc-im-node .cc-node-head { height: 30px; cursor: pointer; touch-action: auto; }
+.cc-im-node .cc-node-title { padding: 6px 10px 0; }
+.cc-im-in { border-left: 3px solid var(--ok); }
+.cc-im-campaign .cc-node-head { color: var(--ok-ink); }
+.cc-im-message .cc-node-head { color: var(--warn-ink); }
+.cc-im-node.bad { border-color: var(--danger); }
+.cc-im-node.lit { border-color: var(--ok); box-shadow: 0 0 0 2px var(--ok-soft), 0 0 18px -4px var(--ok); }
+.cc-im-node.drop { box-shadow: 0 0 0 3px var(--accent-bright); }
+.cc-im-warn { display: grid; place-items: center; width: 16px; height: 16px; margin-left: auto; border-radius: 50%; background: var(--danger); color: #fff; }
+.cc-im-exit { position: relative; display: flex; align-items: center; gap: 7px; padding: 0 16px 0 10px; color: var(--muted); }
+.cc-im-exit span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-im-exit kbd { flex: none; min-width: 18px; padding: 1px 4px; border: 1px solid var(--line-2); border-radius: 5px; font: 600 11px var(--mono); text-align: center; color: var(--ink); }
+.cc-im-exit.bad, .cc-im-exit.bad kbd { color: var(--danger-ink); border-color: var(--danger); }
+/* El punto se ve chico pero se agarra fácil, también con el dedo */
+.cc-im-dot { position: absolute; right: -13px; top: 0; width: 26px; height: 26px; display: grid; place-items: center; cursor: grab; touch-action: none; z-index: 1; }
+.cc-im-dot::before { content: ''; width: 11px; height: 11px; border-radius: 50%; background: var(--accent-bright); border: 2px solid var(--surface-solid); transition: transform 0.15s; }
+.cc-im-dot:hover::before { transform: scale(1.35); }
+.cc-im-exit.bad .cc-im-dot::before { background: var(--danger); }
+.cc-flow-edge.back { stroke-dasharray: 5 4; opacity: 0.5; }
+.cc-flow-edge.near { opacity: 1; stroke-width: 2.2; }
+.cc-flow-edge.lit { stroke: var(--ok); stroke-width: 3; opacity: 1; stroke-dasharray: none; }
+.cc-flow-edge.moving { opacity: 0.15; }
+@media (max-width: 1180px) {
+  .cc-im { grid-template-columns: minmax(0, 1fr); }
+  .cc-im > .cc-im-canvas { max-height: 62vh; min-height: 280px; }
+}
+@media (max-width: 360px) { .cc-hours-t input::-webkit-calendar-picker-indicator { display: none; } } /* que quepa a. m. / p. m. */

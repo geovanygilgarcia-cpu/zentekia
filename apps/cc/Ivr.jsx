@@ -3,14 +3,16 @@
   contestan asesores conectados en «Marcador». Incluye los datos para conectar la troncal, un simulador que corre
   el mismo motor que las llamadas reales y la bitácora de entrantes.
     #/ivr          lista, troncal y últimas llamadas
-    #/ivr/<id>     editor y prueba
+    #/ivr/<id>     editor (mapa o lista) y prueba
 */
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { date, serverNow } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
-import { clock } from './lib.jsx'
+import { IvrMap } from './IvrMapa.jsx'
+import { stepEdge } from './ivr-graph.js'
+import { Modal, clock } from './lib.jsx'
 
 const DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '*', '#']
@@ -44,36 +46,39 @@ function NumberPicker({ api, ivrId, value, ro, onChange }) {
 }
 
 function List({ api, readOnly }) {
-  const { data, error } = useLoad(() => api.get('cc/ivrs'))
+  const { data, error, reload } = useLoad(() => api.get('cc/ivrs'))
   const { data: tel } = useLoad(() => api.get('cc/tel/status'))
-  const [name, setName] = useState('')
-  const [busy, run] = useAction()
+  const [link, setLink] = useState(null)
+  const [creating, setCreating] = useState(false)
   if (!data) return <Loading error={error} />
-  const create = async (e) => {
-    e.preventDefault()
-    const r = await run(() => api.post('cc/ivrs', { name }), 'IVR creado')
-    if (r) location.hash = `#/ivr/${r.id}`
-  }
   return (
     <>
-      <PageHead title="IVR" sub="El menú que oye quien llama. Cada tecla lleva a una campaña y ahí contesta un asesor." />
-      {!readOnly && (
-        <form class="card cc-row-form" onSubmit={create}>
-          <input value={name} maxLength={80} required placeholder="Nombre del IVR (p. ej. Línea principal)" onInput={(e) => setName(e.target.value)} />
-          <button class="b b-primary" disabled={busy || !name.trim()}><Icon name="plus" size={14} /> Crear IVR</button>
-        </form>
-      )}
+      <PageHead title="IVR" sub="El menú que oye quien llama. Cada tecla lleva a una campaña y ahí contesta un asesor.">
+        {!readOnly && <div class="cc-page-acts"><button type="button" class="b b-primary" onClick={() => setCreating(true)}><Icon name="plus" size={14} /> Nuevo IVR</button></div>}
+      </PageHead>
       <div class="card">
         <div class="card-title">IVR de este Contact Center</div>
         {data.items.length === 0 ? (
           <p class="small muted">Sin IVR todavía. Mientras no haya uno activo, las llamadas entran directo al primer asesor libre.</p>
         ) : (
           <table class="tbl">
-            <thead><tr><th>IVR</th><th>Números</th><th>Menús</th><th>Estado</th></tr></thead>
+            <thead><tr><th>IVR</th><th>Campañas</th><th>Números</th><th>Menús</th><th>Estado</th></tr></thead>
             <tbody>
               {data.items.map((i) => (
                 <tr key={i.id}>
                   <td><a href={`#/ivr/${i.id}`}><b>{i.name}</b></a><div class="small muted">{date(i.updated_at)}</div></td>
+                  <td>
+                    <div class="cc-ivr-camps">
+                      {i.campaigns.map((c) => (
+                        <div key={c.id}>
+                          {c.name ? <a href={`#/campanas/${c.id}`}>{c.name}</a> : <span class="cc-bad">Campaña archivada</span>}
+                          <span class="small muted"> · {c.via.join(' · ')}{c.name && c.status !== 'active' ? ' · no activa' : ''}</span>
+                        </div>
+                      ))}
+                      {!i.campaigns.length && <span class="small muted">Ninguna todavía</span>}
+                      {!readOnly && <button type="button" class="link small" onClick={() => setLink(i)}>+ Asociar campaña</button>}
+                    </div>
+                  </td>
                   <td class="mono">{i.numbers.length ? i.numbers.join(', ') : 'Todos'}</td>
                   <td>{i.menus}</td>
                   <td><span class={'cc-pill ' + (i.status === 'active' ? 'st-ok' : 'st-off')}>{i.status === 'active' ? 'Activo' : 'En pausa'}</span></td>
@@ -85,7 +90,83 @@ function List({ api, readOnly }) {
       </div>
       {tel && <Trunk tel={tel} />}
       <Calls api={api} />
+      {creating && <NewIvr api={api} campaigns={data.campaigns} onClose={() => setCreating(false)} />}
+      {link && <LinkCampaign api={api} ivr={link} campaigns={data.campaigns} onClose={() => setLink(null)} onSaved={() => { setLink(null); reload() }} />}
     </>
+  )
+}
+
+function NewIvr({ api, campaigns, onClose }) {
+  const [name, setName] = useState('')
+  const [camp, setCamp] = useState('')
+  const [busy, run] = useAction()
+  const save = async (e) => {
+    e.preventDefault()
+    const r = await run(() => api.post('cc/ivrs', { name, campaign_id: camp || null }), 'IVR creado, en pausa')
+    if (r) location.hash = `#/ivr/${r.id}`
+  }
+  return (
+    <Modal title="Nuevo IVR" onClose={onClose}>
+      <form onSubmit={save}>
+        <Field label="Nombre"><input value={name} maxLength={80} required autoFocus placeholder="p. ej. Línea principal" onInput={(e) => setName(e.target.value)} /></Field>
+        {campaigns.length ? (
+          <Field label="Campaña que contesta" hint="Queda en la tecla 1. Después puedes agregar más.">
+            <select value={camp} required onChange={(e) => setCamp(e.target.value)}>
+              <option value="">Elige la campaña…</option>
+              {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}{c.status === 'active' ? '' : ' (no activa)'}</option>)}
+            </select>
+          </Field>
+        ) : (
+          <p class="small muted">Todavía no hay campañas. Puedes crear el IVR y asociarle una después, o <a href="#/campanas">crear la campaña primero</a>.</p>
+        )}
+        <div class="cc-modal-foot">
+          <button type="button" class="b b-outline" onClick={onClose}>Cancelar</button>
+          <button class="b b-primary" disabled={busy || !name.trim() || (campaigns.length > 0 && !camp)}>Crear IVR</button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/** Agrega una campaña al menú principal del IVR sin abrir el editor */
+function LinkCampaign({ api, ivr, campaigns, onClose, onSaved }) {
+  // Las que ya tienen tecla en el menú principal no se repiten
+  const free = campaigns.filter((c) => !ivr.campaigns.some((x) => x.id === c.id && x.via.some((v) => v.startsWith('tecla '))))
+  const [camp, setCamp] = useState('')
+  const [busy, run] = useAction()
+  const name = free.find((c) => c.id === camp)?.name
+  const save = async (e) => {
+    e.preventDefault()
+    const r = await run(() => api.post(`cc/ivrs/${ivr.id}/campaigns`, { campaign_id: camp }))
+    if (!r) return
+    toast(`${name}: tecla ${r.digit}`)
+    onSaved()
+  }
+  const key = ivr.next_key
+  return (
+    <Modal title={`Asociar campaña a «${ivr.name}»`} onClose={onClose}>
+      {!key ? (
+        <p>El menú principal ya no tiene teclas libres. <a href={`#/ivr/${ivr.id}`}>Abre el IVR</a> y agrega un submenú.</p>
+      ) : !free.length ? (
+        <p>{campaigns.length ? 'Todas tus campañas ya están en este IVR.' : 'Todavía no hay campañas.'} <a href="#/campanas">Crear una campaña</a></p>
+      ) : (
+        <form onSubmit={save}>
+          <Field label="Campaña que contesta">
+            <select value={camp} required onChange={(e) => setCamp(e.target.value)}>
+              <option value="">Elige la campaña…</option>
+              {free.map((c) => <option key={c.id} value={c.id}>{c.name}{c.status === 'active' ? '' : ' (no activa)'}</option>)}
+            </select>
+          </Field>
+          {name && <p class="small">Le toca la <b>tecla {key}</b>. Al menú se agrega: «Para {name}, marque {key}.»</p>}
+          {ivr.audio && <div class="alert alert-warn small">El menú principal usa un audio grabado, que no va a decir la opción nueva. Cámbialo en el <a href={`#/ivr/${ivr.id}`}>editor</a>.</div>}
+          {ivr.status === 'active' && <p class="small muted">Este IVR está activo: el cambio se oye desde la próxima llamada.</p>}
+          <div class="cc-modal-foot">
+            <button type="button" class="b b-outline" onClick={onClose}>Cancelar</button>
+            <button class="b b-primary" disabled={busy || !camp}>Asociar campaña</button>
+          </div>
+        </form>
+      )}
+    </Modal>
   )
 }
 
@@ -156,7 +237,18 @@ function Calls({ api }) {
   )
 }
 
+const VIEW = 'zk_ivr_view'
+const firstView = () => {
+  try {
+    const v = localStorage.getItem(VIEW)
+    if (v) return v
+  } catch {}
+  return matchMedia('(max-width: 640px)').matches ? 'list' : 'map' // en celular la lista se lee mejor
+}
+
 function Editor({ api, id, readOnly: ro }) {
+  const [view, setView] = useState(firstView)
+  const [trail, setTrail] = useState([])
   const [d, setD] = useState(null)
   const [cfg, setCfg] = useState(null)
   const [name, setName] = useState('')
@@ -196,12 +288,108 @@ function Editor({ api, id, readOnly: ro }) {
     let n = cfg.menus.length + 1
     while (cfg.menus.some((m) => m.id === `menu_${n}`)) n++
     up({ menus: [...cfg.menus, { id: `menu_${n}`, name: `Submenú ${n - 1}`, prompt: { text: '', audio_url: '' }, options: [] }] })
+    return `menu_${n}`
   }
   const active = d.status === 'active'
   const q = cfg.queue
   const sch = cfg.schedule
   const setQ = (patch) => up({ queue: { ...q, ...patch } })
   const setSch = (patch) => up({ schedule: { ...sch, ...patch } })
+  const pickView = (v) => {
+    setView(v)
+    setTrail([])
+    try {
+      localStorage.setItem(VIEW, v)
+    } catch {}
+  }
+  // Destino de una línea del mapa: la tecla n de un menú, o lo que pasa si no marca nada
+  const setAction = (from, n, action) => (from === 'in' ? up({ on_fail: action }) : up({ menus: cfg.menus.map((m) => (`m:${m.id}` === from ? { ...m, options: m.options.map((o, k) => (k === n ? { ...o, action } : o)) } : m)) }))
+  // Las mismas tarjetas se usan en el mapa y en la lista
+  const greeting = (
+    <div class="card">
+      <div class="card-title">Bienvenida</div>
+      <Prompt label="Saludo" hint="Se oye una sola vez, antes del menú." value={cfg.greeting} ro={ro} onChange={(greeting) => up({ greeting })} />
+    </div>
+  )
+  const onFail = (
+    <div class="card" style="margin-top:14px">
+      <div class="card-title">Si no marca una opción válida</div>
+      <div class="cc-grid2">
+        <Field label="Segundos para marcar"><input type="number" min="2" max="20" value={cfg.timeout_sec} disabled={ro} onInput={(e) => up({ timeout_sec: Number(e.target.value) })} /></Field>
+        <Field label="Intentos"><input type="number" min="1" max="5" value={cfg.max_tries} disabled={ro} onInput={(e) => up({ max_tries: Number(e.target.value) })} /></Field>
+      </div>
+      <Field label="Mensaje de opción inválida"><input value={cfg.invalid_message} maxLength={300} disabled={ro} onInput={(e) => up({ invalid_message: e.target.value })} /></Field>
+      <div class="l">Después del último intento<ActionEdit a={cfg.on_fail} campaigns={d.campaigns} menus={[]} ro={ro} onChange={(on_fail) => up({ on_fail })} /></div>
+    </div>
+  )
+  const menuCard = (m, i, after) => (
+    <MenuCard key={m.id} m={m} main={i === 0} menus={cfg.menus} campaigns={d.campaigns} ro={ro} set={(patch) => setMenu(i, patch)} remove={() => { up({ menus: cfg.menus.filter((_, k) => k !== i) }); after?.() }} />
+  )
+  const settings = (
+    <>
+      <div class="card">
+        <div class="card-title">Números que atiende</div>
+        <NumberPicker api={api} ivrId={id} value={cfg.numbers} ro={ro} onChange={(numbers) => up({ numbers })} />
+      </div>
+      <div class="card">
+        <div class="card-title">Cola de espera</div>
+        <Field label="Mensaje mientras espera" hint="Se repite cada vez que termina la música."><textarea rows="2" maxLength={500} value={q.message} disabled={ro} onInput={(e) => setQ({ message: e.target.value })} /></Field>
+        <label class="check small"><input type="checkbox" checked={q.announce_position} disabled={ro} onChange={(e) => setQ({ announce_position: e.target.checked })} /> Decir su lugar en la fila</label>
+        <Field label="Música" hint="URL https de un MP3 corto (20 a 40 segundos); se repite solo. Vacío = la incluida."><input type="url" value={q.music_url} placeholder="https://…" disabled={ro} onInput={(e) => setQ({ music_url: e.target.value.trim() })} /></Field>
+        <Field label="Espera máxima (segundos)"><input type="number" min="15" max="3600" value={q.max_wait_sec} disabled={ro} onInput={(e) => setQ({ max_wait_sec: Number(e.target.value) })} /></Field>
+        <Field label="Mensaje si se cumple la espera"><textarea rows="2" maxLength={500} value={q.timeout_message} disabled={ro} onInput={(e) => setQ({ timeout_message: e.target.value })} /></Field>
+      </div>
+      <div class="card">
+        <div class="card-title">Horario de atención</div>
+        <p class="small muted" style="margin-top:0">{sch.days.length ? 'Fuera de este horario se oye el mensaje y se cuelga.' : 'Sin horario: siempre contesta.'} Además se respeta el horario de cada campaña.</p>
+        {sch.days.map((x, i) => {
+          const setDay = (patch) => setSch({ days: sch.days.map((y, k) => (k === i ? { ...y, ...patch } : y)) })
+          return (
+            <div key={i} class="cc-day">
+              <select value={x.d} disabled={ro} onChange={(e) => setDay({ d: Number(e.target.value) })} aria-label="Día">{DAYS.map((n, k) => <option key={k} value={k}>{n}</option>)}</select>
+              <input type="time" value={x.from} disabled={ro} onInput={(e) => setDay({ from: e.target.value })} aria-label="Desde" />
+              <input type="time" value={x.to} disabled={ro} onInput={(e) => setDay({ to: e.target.value })} aria-label="Hasta" />
+              {!ro && <button type="button" class="icon-x" aria-label="Quitar" onClick={() => setSch({ days: sch.days.filter((_, k) => k !== i) })}>✕</button>}
+            </div>
+          )
+        })}
+        {!ro && (
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="b b-outline b-sm" onClick={() => setSch({ days: [...sch.days, { d: 1, from: '09:00', to: '18:00' }] })}>Agregar día</button>
+            {!sch.days.length && <button type="button" class="b b-outline b-sm" onClick={() => setSch({ days: [1, 2, 3, 4, 5].map((n) => ({ d: n, from: '09:00', to: '18:00' })) })}>Lunes a viernes, 9 a 18</button>}
+          </div>
+        )}
+        {sch.days.length > 0 && (
+          <>
+            <Field label="Zona horaria"><input value={sch.tz} disabled={ro} onInput={(e) => setSch({ tz: e.target.value })} /></Field>
+            <Field label="Mensaje fuera de horario"><textarea rows="2" maxLength={500} value={sch.closed_message} disabled={ro} onInput={(e) => setSch({ closed_message: e.target.value })} /></Field>
+          </>
+        )}
+      </div>
+    </>
+  )
+  const tester = <Tester api={api} id={id} cfg={cfg} dirty={dirty} ro={ro} onTrail={setTrail} />
+  const panel = (n, close) => {
+    if (n.kind === 'in') return <>{greeting}{onFail}</>
+    if (n.kind === 'menu') return menuCard(cfg.menus.find((m) => `m:${m.id}` === n.id), cfg.menus.findIndex((m) => `m:${m.id}` === n.id), close)
+    if (n.kind === 'campaign')
+      return (
+        <div class="card">
+          <div class="card-title">{n.title}</div>
+          <p class="small muted">{n.campaign.status === 'active' ? 'Activa: contestan sus asesores conectados en «Marcador».' : 'No está activa: quien la elija oye que la opción no está disponible.'}</p>
+          <a class="small" href={`#/campanas/${n.campaign.id}`}>Abrir la campaña</a>
+        </div>
+      )
+    // t:<menú>:<n> o t:fail
+    const [, menuId, k] = n.id.split(':')
+    const a = menuId === 'fail' ? cfg.on_fail : cfg.menus.find((m) => m.id === menuId).options[k].action
+    return (
+      <div class="card">
+        <div class="card-title">Mensaje y colgar</div>
+        <Field label="Qué se le dice antes de colgar"><textarea rows="3" maxLength={1000} value={a.text} disabled={ro} onInput={(e) => setAction(menuId === 'fail' ? 'in' : `m:${menuId}`, Number(k), { type: 'message', text: e.target.value })} /></Field>
+      </div>
+    )
+  }
   return (
     <>
       <div class="crumbs" style="margin-bottom:10px"><a href="#/ivr">IVR</a> / <span>{d.name}</span></div>
@@ -219,69 +407,28 @@ function Editor({ api, id, readOnly: ro }) {
         )}
       </div>
       {problem && <div class="alert alert-warn small" style="margin-bottom:12px">Guardado, pero falta algo para activarlo: {problem}</div>}
-      <div class="cols">
-        <div class="col-main">
-          <div class="card">
-            <div class="card-title">Bienvenida</div>
-            <Prompt label="Saludo" hint="Se oye una sola vez, antes del menú." value={cfg.greeting} ro={ro} onChange={(greeting) => up({ greeting })} />
-          </div>
-          {cfg.menus.map((m, i) => (
-            <MenuCard key={m.id} m={m} main={i === 0} menus={cfg.menus} campaigns={d.campaigns} ro={ro} set={(patch) => setMenu(i, patch)} remove={() => up({ menus: cfg.menus.filter((_, k) => k !== i) })} />
-          ))}
-          {!ro && cfg.menus.length < 20 && <button type="button" class="b b-outline" style="margin-top:14px" onClick={addMenu}><Icon name="plus" size={14} /> Agregar submenú</button>}
-          <div class="card" style="margin-top:14px">
-            <div class="card-title">Si no marca una opción válida</div>
-            <div class="cc-grid2">
-              <Field label="Segundos para marcar"><input type="number" min="2" max="20" value={cfg.timeout_sec} disabled={ro} onInput={(e) => up({ timeout_sec: Number(e.target.value) })} /></Field>
-              <Field label="Intentos"><input type="number" min="1" max="5" value={cfg.max_tries} disabled={ro} onInput={(e) => up({ max_tries: Number(e.target.value) })} /></Field>
-            </div>
-            <Field label="Mensaje de opción inválida"><input value={cfg.invalid_message} maxLength={300} disabled={ro} onInput={(e) => up({ invalid_message: e.target.value })} /></Field>
-            <div class="l">Después del último intento<ActionEdit a={cfg.on_fail} campaigns={d.campaigns} menus={[]} ro={ro} onChange={(on_fail) => up({ on_fail })} /></div>
-          </div>
-        </div>
-        <div class="col-side">
-          <Tester api={api} id={id} dirty={dirty} ro={ro} />
-          <div class="card">
-            <div class="card-title">Números que atiende</div>
-            <NumberPicker api={api} ivrId={id} value={cfg.numbers} ro={ro} onChange={(numbers) => up({ numbers })} />
-          </div>
-          <div class="card">
-            <div class="card-title">Cola de espera</div>
-            <Field label="Mensaje mientras espera" hint="Se repite cada vez que termina la música."><textarea rows="2" maxLength={500} value={q.message} disabled={ro} onInput={(e) => setQ({ message: e.target.value })} /></Field>
-            <label class="check small"><input type="checkbox" checked={q.announce_position} disabled={ro} onChange={(e) => setQ({ announce_position: e.target.checked })} /> Decir su lugar en la fila</label>
-            <Field label="Música" hint="URL https de un MP3 corto (20 a 40 segundos); se repite solo. Vacío = la incluida."><input type="url" value={q.music_url} placeholder="https://…" disabled={ro} onInput={(e) => setQ({ music_url: e.target.value.trim() })} /></Field>
-            <Field label="Espera máxima (segundos)"><input type="number" min="15" max="3600" value={q.max_wait_sec} disabled={ro} onInput={(e) => setQ({ max_wait_sec: Number(e.target.value) })} /></Field>
-            <Field label="Mensaje si se cumple la espera"><textarea rows="2" maxLength={500} value={q.timeout_message} disabled={ro} onInput={(e) => setQ({ timeout_message: e.target.value })} /></Field>
-          </div>
-          <div class="card">
-            <div class="card-title">Horario de atención</div>
-            <p class="small muted" style="margin-top:0">{sch.days.length ? 'Fuera de este horario se oye el mensaje y se cuelga.' : 'Sin horario: siempre contesta.'} Además se respeta el horario de cada campaña.</p>
-            {sch.days.map((x, i) => {
-              const setDay = (patch) => setSch({ days: sch.days.map((y, k) => (k === i ? { ...y, ...patch } : y)) })
-              return (
-                <div key={i} class="cc-day">
-                  <select value={x.d} disabled={ro} onChange={(e) => setDay({ d: Number(e.target.value) })} aria-label="Día">{DAYS.map((n, k) => <option key={k} value={k}>{n}</option>)}</select>
-                  <input type="time" value={x.from} disabled={ro} onInput={(e) => setDay({ from: e.target.value })} aria-label="Desde" />
-                  <input type="time" value={x.to} disabled={ro} onInput={(e) => setDay({ to: e.target.value })} aria-label="Hasta" />
-                  {!ro && <button type="button" class="icon-x" aria-label="Quitar" onClick={() => setSch({ days: sch.days.filter((_, k) => k !== i) })}>✕</button>}
-                </div>
-              )
-            })}
-            {!ro && (
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" class="b b-outline b-sm" onClick={() => setSch({ days: [...sch.days, { d: 1, from: '09:00', to: '18:00' }] })}>Agregar día</button>
-                {!sch.days.length && <button type="button" class="b b-outline b-sm" onClick={() => setSch({ days: [1, 2, 3, 4, 5].map((n) => ({ d: n, from: '09:00', to: '18:00' })) })}>Lunes a viernes, 9 a 18</button>}
-              </div>
-            )}
-            {sch.days.length > 0 && (
-              <>
-                <Field label="Zona horaria"><input value={sch.tz} disabled={ro} onInput={(e) => setSch({ tz: e.target.value })} /></Field>
-                <Field label="Mensaje fuera de horario"><textarea rows="2" maxLength={500} value={sch.closed_message} disabled={ro} onInput={(e) => setSch({ closed_message: e.target.value })} /></Field>
-              </>
-            )}
-          </div>
-        </div>
+      <div class="seg cc-im-view" role="group" aria-label="Cómo ver el IVR">
+        {[['map', 'Mapa'], ['list', 'Lista']].map(([v, t]) => <button key={v} type="button" class={'b' + (view === v ? ' on' : '')} aria-pressed={view === v} onClick={() => pickView(v)}>{t}</button>)}
       </div>
+      {view === 'map' ? (
+        <>
+          <IvrMap cfg={cfg} campaigns={d.campaigns} ro={ro} trail={trail} setAction={setAction} addMenu={addMenu} renderPanel={panel} tester={tester} />
+          <div class="cc-im-more">{settings}</div>
+        </>
+      ) : (
+        <div class="cols">
+          <div class="col-main">
+            {greeting}
+            {cfg.menus.map((m, i) => menuCard(m, i))}
+            {!ro && cfg.menus.length < 20 && <button type="button" class="b b-outline" style="margin-top:14px" onClick={addMenu}><Icon name="plus" size={14} /> Agregar submenú</button>}
+            {onFail}
+          </div>
+          <div class="col-side">
+            {tester}
+            {settings}
+          </div>
+        </div>
+      )}
     </>
   )
 }
@@ -342,7 +489,7 @@ function MenuCard({ m, main, menus, campaigns, ro, set, remove }) {
 }
 
 /** Teléfono de prueba: corre la última versión guardada con el mismo motor que las llamadas reales */
-function Tester({ api, id, dirty, ro }) {
+function Tester({ api, id, cfg, dirty, ro, onTrail }) {
   const [log, setLog] = useState([])
   const [s, setS] = useState(null)
   const [from, setFrom] = useState('')
@@ -366,9 +513,17 @@ function Tester({ api, id, dirty, ro }) {
   useEffect(() => () => void (cur.current && api.post(`cc/ivr-test/${cur.current}/hangup`).catch(() => null)), [])
   const start = async () => {
     setLog([])
-    apply(await run(() => api.post(`cc/ivrs/${id}/test`, { from })))
+    onTrail([])
+    const r = await run(() => api.post(`cc/ivrs/${id}/test`, { from }))
+    apply(r)
+    if (r?.call.status === 'ivr') onTrail(['in|0'])
   }
-  const key = async (digit) => apply(await run(() => api.post(`cc/ivr-test/${s.call.id}/key`, { digit })), digit ? `Marcó ${digit}` : 'No marcó nada')
+  const key = async (digit) => {
+    const r = await run(() => api.post(`cc/ivr-test/${s.call.id}/key`, { digit }))
+    apply(r, digit ? `Marcó ${digit}` : 'No marcó nada')
+    const e = r && stepEdge(cfg, s.menu, digit, r)
+    if (e) onTrail((t) => [...t, e])
+  }
   const hangup = async () => apply(await run(() => api.post(`cc/ivr-test/${s.call.id}/hangup`)), 'Colgó')
   if (ro) return null
   const status = !s ? null : s.call.status === 'waiting' ? `En la cola de ${s.campaign}, lugar ${s.position}. Conecta a un asesor en «Marcador» para que conteste.` : s.call.status === 'bridged' ? `Contestó ${s.agent} (${s.campaign}).` : !live ? (s.dry && s.campaign ? `Llegó a ${s.campaign}. Con Twilio conectado la prueba termina aquí; para oírla completa, llama al número.` : `${s.call.label}.`) : null

@@ -1,6 +1,6 @@
 /* Piezas compartidas del Contact Center: estados del agente, KPIs, tiempos, modales y gráficas simples */
 import { createContext } from 'preact'
-import { useContext, useEffect, useState } from 'preact/hooks'
+import { useContext, useEffect, useRef, useState } from 'preact/hooks'
 import { serverNow } from '../shared/api.js'
 import { useAction } from '../portal/sections/common.jsx'
 
@@ -114,14 +114,17 @@ export const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, 
 export const phoneText = (p) => (!p ? '' : p.startsWith('+') || p.length <= 10 ? p : `+${p}`)
 
 export function Modal({ title, onClose, children, wide }) {
+  const box = useRef(null)
   useEffect(() => {
+    // El navegador solo respeta autofocus al cargar la página, no en una ventana que se abre después
+    box.current.querySelector('[autofocus]')?.focus()
     const k = (e) => e.key === 'Escape' && onClose()
     document.addEventListener('keydown', k)
     return () => document.removeEventListener('keydown', k)
   }, [])
   return (
     <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class={'modal' + (wide ? ' cc-modal-wide' : '')} role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={box} class={'modal' + (wide ? ' cc-modal-wide' : '')} role="dialog" aria-modal="true" aria-label={title}>
         <div class="cc-modal-head">
           <h3>{title}</h3>
           <button type="button" class="icon-x" onClick={onClose} aria-label="Cerrar">✕</button>

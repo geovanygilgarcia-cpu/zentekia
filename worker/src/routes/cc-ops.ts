@@ -68,6 +68,7 @@ import {
   cleanForm,
   contactFields,
   defaultCampaignConfig,
+  scheduleProblem,
   findDisposition,
   inSchedule,
   personPatch,
@@ -437,7 +438,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     return json({
       items: list.map((c) => {
         const cfg = campaignConfig(c)
-        return { id: c.id, name: c.name, status: c.status, project_id: c.project_id && projects.some((x) => x.id === c.project_id) ? c.project_id : null, updated_at: c.updated_at, channels: cfg.channel_ids.length, modes: cfg.modes, open: inSchedule(cfg), dialer: cfg.dialer.mode, users: cfg.user_ids.length }
+        return { id: c.id, name: c.name, description: cfg.description, status: c.status, project_id: c.project_id && projects.some((x) => x.id === c.project_id) ? c.project_id : null, updated_at: c.updated_at, channels: cfg.channel_ids.length, modes: cfg.modes, open: inSchedule(cfg), dialer: cfg.dialer.mode, users: cfg.user_ids.length }
       }),
       projects: projects.map((x) => ({ id: x.id, name: x.name })),
       channels: agents.filter((a) => a.cc_id === cc.id).map((a) => ({ id: a.id, name: a.name, whatsapp: wa.some((w) => w.agent_id === a.id), ai_ready: Boolean(a.system_prompt?.trim()) })),
@@ -449,10 +450,15 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
   }
   if (sub === 'campaigns' && m === 'POST') {
     need('campaigns.manage')
-    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80), project_id: z.string().max(64).nullable().optional() }))
+    const b = await readJson(request, z.object({ name: z.string().trim().min(1).max(80), project_id: z.string().max(64).nullable().optional(), description: campaignConfigSchema.shape.description, schedule: campaignConfigSchema.shape.schedule.optional() }))
+    const cfg = defaultCampaignConfig()
+    cfg.description = b.description
+    if (b.schedule) cfg.schedule = b.schedule
+    const problem = scheduleProblem(cfg.schedule)
+    if (problem) fail(400, 'config', problem)
     if ((await ops.campaigns(cc.id)).length >= 50) fail(400, 'limit', 'Máximo 50 campañas por Contact Center.')
     if (b.project_id) await projectOr404(b.project_id)
-    const id = await ops.createCampaign(cc.id, b.name, JSON.stringify(defaultCampaignConfig()), b.project_id || null)
+    const id = await ops.createCampaign(cc.id, b.name, JSON.stringify(cfg), b.project_id || null)
     await audit('cc.campaign_created', { campaign_id: id, name: b.name, project_id: b.project_id || null })
     return json({ id })
   }
