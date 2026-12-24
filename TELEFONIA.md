@@ -101,6 +101,7 @@ Llamada → IVR del número → horario → menú / submenús → campaña → c
 - Cada tecla lleva a una **campaña**, a otro **menú** o a un **mensaje** y colgar. Se respeta el horario del IVR y el de la campaña (si la campaña dice «cola» fuera de horario, entra a la cola).
 - **Cola**: mensaje, lugar en la fila, música (la incluida o una URL) y espera máxima. Se reparte en orden de llegada.
 - El asesor se conecta a la campaña en *Marcador* con estado «Disponible». Sigue conectado aunque cambie de sección (una barra le muestra la llamada, la espera o lo que falta tipificar) y sale con «Salir del marcador», al cerrar sesión o la pestaña. Para campañas que no marcan está el modo **Solo entrantes** (*Campañas → Marcador*). Al colgar, tipifica: quien llamó queda como contacto en la lista «Llamadas entrantes».
+- El formulario se abre con el número de quien llama en su campo de teléfono (el que se llame «Teléfono», «Celular»… o, si no hay, el primero de tipo Teléfono). Si ese número ya se atendió en la misma campaña, también trae lo último que se guardó; el asesor lo puede corregir.
 - Si el softphone del asesor no entra en 20 s, el cliente regresa a la cola y ese asesor sale del marcador.
 - **Sin IVR activo**, la llamada va directo al primer asesor libre, como antes.
 - **Probar sin teléfono**: en el editor del IVR. Corre el mismo motor que las llamadas reales.

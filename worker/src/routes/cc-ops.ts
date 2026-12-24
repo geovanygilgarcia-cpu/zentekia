@@ -59,9 +59,11 @@ import {
   campaignConfigSchema,
   channelRoute,
   cleanForm,
+  contactFields,
   defaultCampaignConfig,
   findDisposition,
   inSchedule,
+  prefillForm,
   validateCampaign,
   validateForm,
   type CampaignConfig,
@@ -526,6 +528,16 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     const contact = await ops.claimNext(c.id, me.id, cfg.dialer.retries)
     return json({ contact: contact ? publicContact(contact) : null, campaign: { id: c.id, name: c.name, dispositions: cfg.dispositions, form: cfg.form, dialer: cfg.dialer, wrap_sec: cfg.wrap_sec }, stats: await ops.contactStats(c.id) })
   }
+  if ((p = match('dialer/contacts/:id/form', sub)) && m === 'GET') {
+    need('workspace')
+    const contact = await ops.contact(p.id!)
+    if (!contact || contact.assigned_user_id !== me.id || contact.status !== 'in_progress') fail(404, 'not_found', 'Ese contacto no lo tienes en curso.')
+    const cfg = campaignConfig(await campaignOr404(contact!.campaign_id))
+    const last = await ops.lastForm(contact!.campaign_id, contact!.phone)
+    const form = prefillForm(cfg, contact!, parseJson<Record<string, unknown>>(last?.form_json, {}))
+    const key = contactFields(cfg).name
+    return json({ form, name: contact!.name || (key && form[key]) || null, saved_at: last?.created_at ?? null })
+  }
   if ((p = match('dialer/contacts/:id/result', sub)) && m === 'POST') {
     need('workspace')
     const contact = await ops.contact(p.id!)
@@ -539,7 +551,10 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       const err = validateForm(cfg, b.form)
       if (err) fail(400, 'form', err)
     }
-    await ops.addDisposition({ cc_id: cc.id, campaign_id: c.id, conversation_id: null, contact_id: contact!.id, user_id: me.id, code: d!.code, label: d!.label, outcome: d!.outcome, form_json: JSON.stringify(cleanForm(cfg, b.form)), note: b.note || null })
+    const form = cleanForm(cfg, b.form)
+    await ops.addDisposition({ cc_id: cc.id, campaign_id: c.id, conversation_id: null, contact_id: contact!.id, user_id: me.id, code: d!.code, label: d!.label, outcome: d!.outcome, form_json: JSON.stringify(form), note: b.note || null })
+    const keys = contactFields(cfg)
+    await ops.contactIdentity(contact!, { name: (keys.name && form[keys.name]?.slice(0, 200)) || null, email: (keys.email && form[keys.email]?.slice(0, 200)) || null })
     // Reintentos: no contacto vuelve a la lista después del tiempo mínimo; volver a llamar, a la hora acordada
     const attemptsLeft = contact!.attempts < cfg.dialer.retries
     const now = Date.now()

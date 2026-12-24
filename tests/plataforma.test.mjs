@@ -2005,6 +2005,53 @@ test('contact center v16: IVR de entrada sin IA (menú, submenú, campaña, cola
   assert.equal((await ag1.post(`${pd}/v1/cc/dialer/contacts/${a2.contact.id}/result`, { code: 'volver_a_llamar', form: {} })).json.status, 'pending')
   await ag1.post(`${pd}/v1/cc/dialer/leave`, { campaign_id: ventas })
 
+  // ---- El formulario ya conoce a quien llama ----
+  const field = (key, label, type = 'text', options = []) => ({ key, label, type, required: false, options })
+  const setFormOf = async (id, form) => {
+    const c = (await own.get(`${pd}/v1/cc/campaigns/${id}`)).json.config
+    assert.equal((await own.put(`${pd}/v1/cc/campaigns/${id}`, { config: { ...c, form } })).status, 200)
+  }
+  // Como los arma la gente: «Teléfono» de tipo texto y antes otro campo de tipo teléfono
+  const fields = [field('nombre', 'Nombre'), field('emial', 'Emial'), field('contacto_2', 'Contacto 2', 'phone'), field('telefono', 'Teléfono'), field('plan', 'Plan', 'list', ['Básico', 'Pro'])]
+  await setFormOf(ventas, fields)
+  const attend = async (br, sid, from, digit, camp) => {
+    await br.put(`${pd}/v1/cc/state`, { state: 'available' })
+    assert.equal((await br.post(`${pd}/v1/cc/dialer/join`, { campaign_id: camp })).status, 200)
+    const id = idIn((await hook(inboundPath, { CallSid: sid, From: from, To: '+525500000001' })).text)
+    await hook(`ivr/${id}`, { CallSid: sid, Digits: digit })
+    const s = await until(async () => {
+      const x = (await br.get(`${pd}/v1/cc/dialer/session?campaign=${camp}`)).json
+      return x.call?.id === id && x.contact ? x : null
+    }, 8000)
+    assert.ok(s, `no llegó la llamada ${sid}`)
+    const known = await br.get(`${pd}/v1/cc/dialer/contacts/${s.contact.id}/form`)
+    assert.equal(known.status, 200, known.text)
+    return { id, contact: s.contact, known: known.json, done: async (form) => {
+      await br.post(`${pd}/v1/cc/calls/${id}/hangup`)
+      assert.equal((await br.post(`${pd}/v1/cc/dialer/contacts/${s.contact.id}/result`, { code: 'contacto_efectivo/resuelto', form })).status, 200)
+      await br.post(`${pd}/v1/cc/dialer/leave`, { campaign_id: camp })
+    } }
+  }
+  const k1 = await attend(ag1, 'CAk1', '+525533339999', '1', ventas)
+  assert.deepEqual(k1.known, { form: { telefono: '+525533339999' }, name: null, saved_at: null }, 'primera vez: solo el número')
+  assert.equal((await ag2.get(`${pd}/v1/cc/dialer/contacts/${k1.contact.id}/form`)).status, 404, 'solo quien lo atiende')
+  await k1.done({ nombre: 'Rosa Díaz', emial: 'rosa@correo.mx', telefono: '5511112222', plan: 'Pro' })
+  // Vuelve a llamar y la atiende otra persona
+  const k2 = await attend(ag2, 'CAk2', '+525533339999', '1', ventas)
+  assert.deepEqual(k2.known.form, { nombre: 'Rosa Díaz', emial: 'rosa@correo.mx', telefono: '+525533339999', plan: 'Pro' })
+  assert.ok(k2.known.saved_at)
+  assert.deepEqual([k2.contact.id, k2.contact.name], [k1.contact.id, 'Rosa Díaz'], 'el contacto ya tiene nombre')
+  await k2.done({ ...k2.known.form, nombre: 'Rosa Díaz Luna', emial: '' })
+  // La opción ya no existe: no se arrastra. Lo que se corrigió o se borró, tampoco
+  await setFormOf(ventas, fields.map((x) => (x.key === 'plan' ? { ...x, options: ['Básico'] } : x)))
+  const k3 = await attend(ag1, 'CAk3', '+525533339999', '1', ventas)
+  assert.deepEqual([k3.known.form, k3.contact.name], [{ nombre: 'Rosa Díaz Luna', telefono: '+525533339999' }, 'Rosa Díaz Luna'])
+  await k3.done({})
+  // Otro número no ve nada de ella
+  const k4 = await attend(ag1, 'CAk4', '+525533330000', '1', ventas)
+  assert.deepEqual(k4.known.form, { telefono: '+525533330000' })
+  await k4.done({})
+
   // Cuelga en el menú · espera máxima cumplida sin nadie conectado
   const id3 = idIn((await hook(inboundPath, { CallSid: 'CA3', From: '+525533336666', To: '+525500000001' })).text)
   await hook('inbound-status', { CallSid: 'CA3', CallStatus: 'completed' })

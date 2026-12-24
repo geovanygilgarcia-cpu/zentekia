@@ -518,6 +518,25 @@ export class CcOpsRepo {
       f.status, f.next_at, f.code, f.conversation_id ?? null, this.tenantId, id,
     ).run()
   }
+  /** Último formulario que un asesor guardó de este teléfono en la campaña (aunque haya sido con otro contacto) */
+  lastForm(campaignId: string, phone: string | null) {
+    const key = phoneKey(phone)
+    if (key.length < 8) return Promise.resolve(null)
+    return this.q(
+      `SELECT d.form_json, d.created_at FROM cc_contacts k JOIN cc_dispositions d ON d.tenant_id = k.tenant_id AND d.contact_id = k.id
+       WHERE k.tenant_id = ? AND k.campaign_id = ? AND substr(k.phone, -10) = ? AND d.campaign_id = k.campaign_id AND d.form_json IS NOT NULL AND d.form_json <> '{}'
+       ORDER BY d.created_at DESC LIMIT 1`,
+      this.tenantId, campaignId, key,
+    ).first<{ form_json: string; created_at: number }>()
+  }
+  /** Nombre y correo que dio en la llamada. En un contacto importado solo llena lo que venía vacío. */
+  async contactIdentity(c: ContactRow, f: { name: string | null; email: string | null }) {
+    if (!f.name && !f.email) return
+    const own = c.list_id === `in-${c.campaign_id}`
+    const name = own ? f.name || c.name : c.name || f.name
+    const email = own ? f.email || c.email : c.email || f.email
+    if (name !== c.name || email !== c.email) await this.q('UPDATE cc_contacts SET name = ?, email = ? WHERE tenant_id = ? AND id = ?', name, email, this.tenantId, c.id).run()
+  }
   /** Contactos de WhatsApp pendientes para un envío masivo de plantilla */
   pendingForBlast(campaignId: string, listId: string | null, limit: number) {
     const extra = listId ? ' AND list_id = ?' : ''

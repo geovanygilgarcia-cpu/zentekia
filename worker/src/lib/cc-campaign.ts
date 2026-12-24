@@ -303,3 +303,37 @@ export function cleanForm(cfg: CampaignConfig, values: Record<string, unknown>):
   }
   return out
 }
+
+/* ---------- datos del contacto dentro del formulario ---------- */
+const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
+const PHONE_LABEL = /^((numero|no|num)( de)? )?(telefono|tel|celular|cel|movil|phone)( (celular|movil|principal|de contacto|del cliente))?$/
+const NAME_LABEL = /^(nombre|nombre completo|nombre y apellidos?|nombre del (cliente|contacto)|cliente|name)$/
+const EMAIL_LABEL = /^(e ?mail|mail|correo( electronico)?)$/
+/** Otro teléfono u otro correo del cliente: no es el número desde el que llama */
+const SECONDARY = /\b([2-9]|dos|tres|segundo|secundari[oa]|altern[oa]|alternativ[oa]|adicional|referencia|otro|aval|trabajo|oficina)\b/
+
+/**
+ * Qué campos del formulario son el teléfono, el nombre y el correo del contacto. Los formularios son libres: manda la
+ * etiqueta («Teléfono», aunque su tipo sea texto) y, si ninguna coincide, el primer campo de ese tipo.
+ */
+export function contactFields(cfg: Pick<CampaignConfig, 'form'>): { phone: string | null; name: string | null; email: string | null } {
+  const find = (label: RegExp, types: string[], type?: string) =>
+    (cfg.form.find((f) => types.includes(f.type) && label.test(plain(f.label))) ?? cfg.form.find((f) => f.type === type && !SECONDARY.test(plain(f.label))))?.key ?? null
+  return {
+    phone: find(PHONE_LABEL, ['phone', 'text', 'number'], 'phone'),
+    name: find(NAME_LABEL, ['text']),
+    email: find(EMAIL_LABEL, ['email', 'text'], 'email'),
+  }
+}
+
+/** Formulario con el que se abre un contacto: lo último que se guardó de ese teléfono, sus datos y el número actual */
+export function prefillForm(cfg: CampaignConfig, contact: { phone: string | null; name: string | null; email: string | null }, saved: Record<string, unknown>): Record<string, string> {
+  const out = cleanForm(cfg, saved)
+  // La lista pudo cambiar desde entonces: una opción que ya no existe no se puede mostrar ni guardar
+  for (const f of cfg.form) if (f.type === 'list' && out[f.key] && !f.options.includes(out[f.key]!)) delete out[f.key]
+  const k = contactFields(cfg)
+  if (k.name && contact.name && contact.phone) out[k.name] ||= contact.name
+  if (k.email && contact.email) out[k.email] ||= contact.email
+  if (k.phone && contact.phone) out[k.phone] = contact.phone.length > 10 && cfg.form.find((f) => f.key === k.phone)?.type !== 'number' ? `+${contact.phone}` : contact.phone
+  return out
+}
