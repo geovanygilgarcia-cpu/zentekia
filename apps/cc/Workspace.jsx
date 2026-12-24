@@ -11,6 +11,7 @@ import { Modal, can } from './lib.jsx'
 import { AgendaDialog } from './Agenda.jsx'
 import { PersonPanel } from './Contactos.jsx'
 import { FormFields } from './FormFields.jsx'
+import { BrandMark } from './Marca.jsx'
 import { DraftNote, useDraft } from './draft.jsx'
 import { formValues } from '../../worker/src/lib/form-rules.ts'
 
@@ -107,6 +108,7 @@ export function WorkPanel({ api, me, agenda, d, reload, readOnly }) {
       {camp ? (
         <div class="cc-work-camp">
           <span class="lead-sec-t" style="margin:0">Campaña</span>
+          {camp.logo && <BrandMark src={`${api.base}/${camp.logo}`} name={camp.name} size={28} wide />}
           <b>{camp.name}</b>
           {w.ai_mode && <span class="cc-tag ai">{w.ai_mode}</span>}
         </div>

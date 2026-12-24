@@ -102,7 +102,7 @@ export const BLUEPRINTS: Blueprint[] = [
     name: 'Citas',
     description: 'Consultorios, clínicas, estéticas y talleres: agendar, confirmar y cancelar.',
     includes: ['Campaña con citas y motivos de cancelación', 'IVR para agendar, cambiar y ubicación', 'Buzón si nadie contesta'],
-    todo: ['Escribe tu dirección en la tecla 3 del IVR', 'Cambia la lista de servicios del formulario'],
+    todo: ['Escribe tu dirección en la tecla 3 del IVR', 'Cambia la lista de servicios en Formularios'],
     campaigns: [
       {
         key: 'citas', name: 'Citas',

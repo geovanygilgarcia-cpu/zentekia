@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '25'
+const SCHEMA_VERSION = '26'
 
 let ready: Promise<void> | null = null
 
@@ -308,6 +308,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV23(db)
       await migrateV24(db)
       await migrateV25(db)
+      await migrateV26(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -1245,6 +1246,32 @@ async function migrateV25(db: D1Database) {
   )
   await addColumns(db, 'cc_calls', [['ivr_data', 'TEXT'], ['ivr_secret', 'TEXT'], ['voicemail', 'TEXT'], ['missed_wa', 'TEXT']])
   await addColumns(db, 'cc_agenda', [['source', 'TEXT'], ['voice_call_id', 'TEXT']])
+}
+
+/**
+ * v26: formularios compartidos (routes/cc-forms.ts). La campaña apunta a uno con form_id; config_json.form es la copia
+ * con la que trabaja, y se actualiza sola al guardar el formulario (CcOpsRepo.applyForm).
+ * cc_owner_logos: logo de una campaña o de un proyecto (lib/cc-logos.ts).
+ * Los que vivían dentro de cada campaña pasan a ser formularios con el nombre de su campaña.
+ */
+async function migrateV26(db: D1Database) {
+  await addColumns(db, 'cc_campaigns', [['form_id', 'TEXT']])
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_forms (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, cc_id TEXT NOT NULL, name TEXT NOT NULL, form_json TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS cc_owner_logos (
+        tenant_id TEXT NOT NULL, cc_id TEXT NOT NULL, owner_id TEXT NOT NULL, data_url TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, cc_id, owner_id))`,
+      'CREATE INDEX IF NOT EXISTS ix_forms_cc ON cc_forms(tenant_id, cc_id)',
+      'CREATE INDEX IF NOT EXISTS ix_campaigns_form ON cc_campaigns(tenant_id, form_id)',
+      `INSERT OR IGNORE INTO cc_forms (id, tenant_id, cc_id, name, form_json, created_at, updated_at)
+       SELECT 'f-' || id, tenant_id, cc_id, name, json_extract(config_json, '$.form'), created_at, updated_at FROM cc_campaigns
+        WHERE form_id IS NULL AND status <> 'archived' AND json_array_length(config_json, '$.form') > 0`,
+      "UPDATE cc_campaigns SET form_id = 'f-' || id WHERE form_id IS NULL AND status <> 'archived' AND json_array_length(config_json, '$.form') > 0",
+    ].map((s) => db.prepare(s)),
+  )
 }
 
 async function seedModels(db: D1Database) {

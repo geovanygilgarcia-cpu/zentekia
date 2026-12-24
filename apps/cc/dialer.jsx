@@ -53,7 +53,7 @@ export function useDialer({ api, campaigns, enabled, viewing, storageKey, sp }) 
   }
   const load = () => {
     const id = now.current.camp
-    return id ? api.get(`cc/dialer/session?campaign=${id}`).then((r) => apply(r, id)).catch(() => null) : Promise.resolve()
+    return id ? api.get(`cc/dialer/session?slim=1&campaign=${id}`).then((r) => apply(r, id)).catch(() => null) : Promise.resolve()
   }
 
   // Recargó la página estando conectado: vuelve a entrar

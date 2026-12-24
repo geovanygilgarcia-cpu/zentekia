@@ -7,7 +7,7 @@
     DELETE api-conns/:id          solo si ningún IVR la usa                         (propietario y administradores)
     POST   api-conns/:id/test     { method, path, body_type, body, vars }  «Probar»: la respuesta, sin hacer una llamada
     GET    blueprints             plantillas por giro
-    POST   blueprints/:id         { name? }  crea sus campañas (activas) y su IVR (en pausa)
+    POST   blueprints/:id         { name? }  crea sus formularios, sus campañas (activas) y su IVR (en pausa)
 
   Quién llama a dónde y con qué reglas: lib/cc-api.ts.
 */
@@ -135,9 +135,13 @@ export async function ccApiRoutes(x: TelCtx, sub: string): Promise<Response | nu
       return n
     }
     const ids: Record<string, string> = {}
+    const forms = (await ops.formNames(cc.id)).map((f) => f.name)
     for (const c of bp.campaigns) {
-      ids[c.key] = await ops.createCampaign(cc.id, free(c.name, camps.map((y) => y.name)), JSON.stringify(c.config()), null)
-      await ops.updateCampaign(cc.id, ids[c.key]!, { status: 'active' })
+      const { form, ...config } = c.config()
+      const formId = await ops.createForm(cc.id, free(c.name, forms), form)
+      const id = (ids[c.key] = await ops.createCampaign(cc.id, free(c.name, camps.map((y) => y.name)), JSON.stringify(config), null))
+      await ops.updateCampaign(cc.id, id, { status: 'active', form_id: formId })
+      await ops.applyForm(id, x.me.id)
     }
     const ivrId = crypto.randomUUID()
     const t = Date.now()

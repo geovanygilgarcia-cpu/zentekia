@@ -20,6 +20,7 @@ const EYEBROW = {
   Canales: 'Contact Center · Entradas',
   Campañas: 'Contact Center · Operación',
   'Proyectos y campañas': 'Contact Center · Operación',
+  Formularios: 'Contact Center · Captura',
   Números: 'Contact Center · Telefonía',
   Flujos: 'Contact Center · Automatización',
   IVR: 'Contact Center · Entrantes',
