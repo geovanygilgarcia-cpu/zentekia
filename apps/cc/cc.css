@@ -372,3 +372,9 @@
 @media (max-width: 640px) {
   .cc-dialnum { margin-left: 0; width: 100%; }
 }
+
+/* Canales: chat y telefonía */
+.cc-channels-t { font: 700 15px var(--display); color: var(--strong); margin: 0 0 10px; }
+.cc-channels + .cc-channels-t, .card + .cc-channels-t { margin-top: 24px; }
+.cc-channel .cc-tag, .cc-channel .cc-pill { align-self: flex-start; }
+.cc-channel-go { display: inline-block; margin-top: 8px; }
