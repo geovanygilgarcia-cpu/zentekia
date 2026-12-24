@@ -104,7 +104,7 @@ function List({ api, me, readOnly }) {
             ) : (
               <div class="tbl-wrap">
                 <table class="tbl">
-                  <thead><tr><th>Campaña</th><th>Estado</th><th>Entra por</th><th>Llamadas de hoy</th><th>Asesores en el Marcador</th><th>Horario</th></tr></thead>
+                  <thead><tr><th>Campaña</th><th>Estado</th><th>Entra por</th><th>Llamadas de hoy</th><th>Asesores conectados</th><th>Horario</th></tr></thead>
                   <tbody>
                     {g.items.map((c) => (
                       <tr key={c.id} class="cc-click" onClick={() => (location.hash = `#/campanas/${c.id}`)}>

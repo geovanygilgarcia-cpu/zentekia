@@ -39,7 +39,7 @@ import { ContactCenterRepo, publicCc } from '../db/cc-repo'
 import { currentCc } from '../lib/cc'
 import { ccChat } from '../lib/cc-chat'
 import { logPresence } from '../inbox/cc-runtime'
-import { channelRoute } from '../lib/cc-campaign'
+import { campaignConfig, channelRoute } from '../lib/cc-campaign'
 import { CcOpsRepo } from '../db/cc-ops-repo'
 
 const INBOX_ROLES = ['owner', 'editor', 'supervisor', 'agent', 'backoffice'] as const
@@ -146,7 +146,12 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
     const v = url.searchParams.get('view') as InboxView
     const view: InboxView = VIEWS.includes(v) ? v : 'mine'
     const q = await scope(c)
-    const items = await inbox.list({ view, userId: c.user.id, queues: q, queueId: url.searchParams.get('queue') || undefined, agentId: url.searchParams.get('agent') || undefined, limit: 100 })
+    // Chats de una campaña («Mis campañas»); sin ella, todos
+    const campId = url.searchParams.get('campaign')
+    const row = campId ? await new CcOpsRepo(env.DB, tenant.id).campaign(cc?.id ?? null, campId) : null
+    if (campId && !row) fail(404, 'not_found', 'Campaña no encontrada.')
+    const campaign = row ? { id: row.id, channelIds: campaignConfig(row).channel_ids } : null
+    const items = await inbox.list({ campaign, view, userId: c.user.id, queues: q, queueId: url.searchParams.get('queue') || undefined, agentId: url.searchParams.get('agent') || undefined, limit: 100 })
     return json({
       items: items.map((x) => ({
         id: x.id,
@@ -168,7 +173,7 @@ export async function inboxRoutes(env: Env, request: Request, url: URL, tenant: 
         escalation_reason: x.escalation_reason,
         channel: x.channel === 'whatsapp' ? 'whatsapp' : 'web',
       })),
-      counts: await inbox.counts(c.user.id, q),
+      counts: await inbox.counts(c.user.id, q, campaign),
     })
   }
 

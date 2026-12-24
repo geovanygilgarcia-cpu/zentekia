@@ -86,6 +86,7 @@ import { ccApiRoutes } from './cc-api'
 import { ccRecordingRoutes } from './cc-recordings'
 import { ccPeopleRoutes } from './cc-people'
 import { campaignsToday, ccHomeRoutes } from './cc-home'
+import { campaignUses } from '../lib/cc-my-campaigns'
 import { Dialer, dayStartIn, retryRuleOf } from '../telephony/dialer'
 import { inboundCheck } from '../telephony/inbound-check'
 import { AGENT_STATES, copilotSuggest, setAgentState, stateLabel, stateOf, statesFor, type AnyState } from '../inbox/cc-runtime'
@@ -193,6 +194,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     guard(request, env, auth)
     const pres = await env.DB.prepare('SELECT status, aux, aux_until FROM agent_presence WHERE tenant_id = ? AND user_id = ?').bind(tenant.id, me.id).first<{ status: string; aux: string | null; aux_until: number | null }>()
     const [camps, projects] = await Promise.all([ops.campaigns(cc.id), ops.projects(cc.id)])
+    const uses = perms.has('workspace') ? await campaignUses(env.DB, tenant.id, cc.id, camps.filter((c) => c.status === 'active')) : null
     return json({
       perms: [...perms],
       perm_labels: PERM_LABEL,
@@ -200,7 +202,11 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
       state: stateOf(pres),
       wrap_until: pres?.aux === 'wrap' ? pres.aux_until ?? null : null,
       cc: { ...publicCc(cc), settings, ai_capable: aiCapable(tenant, cc) },
-      campaigns: camps.map((c) => ({ id: c.id, name: c.name, status: c.status, project_id: c.project_id ?? null, dialer: campaignConfig(c).dialer.mode })),
+      campaigns: camps.map((c) => {
+        const cfg = campaignConfig(c)
+        // access: puede atenderla (es de su equipo, no tiene equipo o supervisa); use: sus canales, si está activa
+        return { id: c.id, name: c.name, description: cfg.description, status: c.status, project_id: c.project_id ?? null, dialer: cfg.dialer.mode, access: !cfg.user_ids.length || cfg.user_ids.includes(me.id) || perms.has('supervision.view'), use: uses?.get(c.id) ?? null }
+      }),
       projects: projects.map((x) => ({ id: x.id, name: x.name })),
       modes: MODE_LABEL,
     })

@@ -37,7 +37,7 @@ export interface CampaignToday {
   ivrs: Array<{ id: string; name: string; status: string }>
   calls: number
   lost: number
-  /** Asesores conectados al Marcador en esta campaña */
+  /** Asesores conectados a esta campaña */
   connected: number
 }
 
@@ -185,7 +185,7 @@ export async function ccHomeRoutes(x: TelCtx & { team: () => Promise<Array<{ id:
         const viaIvr = t.ivrs.some((i) => i.status === 'active')
         if (c.status !== 'active') {
           if (t.numbers.length || viaIvr) out.push({ level: 'danger', text: `Entran llamadas a «${c.name}», pero la campaña no está activa.`, fix: page })
-        } else if ((t.numbers.length || viaIvr) && !t.connected && inSchedule(campaignConfig(c))) out.push({ level: 'warn', text: `Nadie está conectado al Marcador en «${c.name}»: sus llamadas se quedan esperando.`, fix: page })
+        } else if ((t.numbers.length || viaIvr) && !t.connected && inSchedule(campaignConfig(c))) out.push({ level: 'warn', text: `Nadie está conectado a «${c.name}»: sus llamadas se quedan esperando.`, fix: page })
       }
       if (overdue.length) out.push({ level: 'warn', text: overdue.length === 1 ? 'Hay 1 llamada agendada vencida.' : `Hay ${overdue.length} llamadas agendadas vencidas.`, fix: { label: 'Ver Agenda', href: '#/agenda' } })
       return out
@@ -202,7 +202,7 @@ export async function ccHomeRoutes(x: TelCtx & { team: () => Promise<Array<{ id:
         { key: 'campaign', done: active.length > 0, title: 'Tu campaña', text: active.length ? `Activa: ${active.map((c) => c.name).slice(0, 3).join(', ')}` : draft ? `«${draft.name}» todavía no está activa. Ábrela y pulsa «Activar campaña».` : 'Es donde se define qué se atiende, quién y en qué horario.', action: active.length || !draft ? 'Ir a campañas' : 'Abrir campaña', href: !active.length && draft ? `#/campanas/${draft.id}` : '#/campanas' },
         { key: 'ivr', done: Boolean(ivr) || direct, title: 'Tu menú de voz (IVR)', text: ivr ? `«${ivr.name}» está activo.` : direct ? 'Tu número entra directo a la campaña, sin menú.' : day.ivrs[0] ? `«${day.ivrs[0].name}» está en pausa. Ábrelo, actívalo y guarda.` : 'El saludo y las opciones que oye quien llama. Si no quieres menú, manda el número directo a la campaña.', action: ivr || direct || !day.ivrs[0] ? 'Ir al IVR' : 'Abrir IVR', href: !ivr && !direct && day.ivrs[0] ? `#/ivr/${day.ivrs[0].id}` : '#/ivr' },
         { key: 'agents', done: staff.length > 0, title: 'Tus asesores', text: staff.length ? (staff.length === 1 ? '1 persona puede contestar.' : `${staff.length} personas pueden contestar.`) : 'Crea sus usuarios para que entren a contestar.', action: 'Agregar asesores', href: '#/acceso' },
-        { key: 'test', done: Boolean(everBridged), title: 'Llamada de prueba', text: everBridged ? 'Ya hubo una llamada contestada por un asesor.' : 'Un asesor abre el Marcador, se conecta y se pone «Disponible». Luego llama a tu número.', action: 'Ir al Marcador', href: '#/marcador' },
+        { key: 'test', done: Boolean(everBridged), title: 'Llamada de prueba', text: everBridged ? 'Ya hubo una llamada contestada por un asesor.' : 'Un asesor abre la campaña en su menú, se conecta y se pone «Disponible». Luego llama a tu número.', action: 'Ir a Mis campañas', href: '#/mis-campanas' },
       ]
     }
   }

@@ -12,7 +12,7 @@ Todo el marcador ya está construido. Sin credenciales corre en **modo simulado*
 | Webhooks TwiML con validación de firma | `worker/src/routes/telephony.ts` → `/v1/tel/twilio/...` |
 | API del Contact Center (sesión del asesor, click-to-call, arrancar/pausar, escuchar/susurrar/intervenir) | `worker/src/routes/cc-tel.ts` |
 | Softphone del navegador (Twilio Voice SDK, se carga solo con Twilio) | `apps/cc/Softphone.jsx`, `apps/softphone/softphone.js` |
-| Pantallas | Marcador (asesor), Campañas → Marcador (configuración), Supervisión → «Marcador y llamadas» |
+| Pantallas | Mis campañas (asesor), Campañas → Marcador (configuración), Supervisión → «Marcador y llamadas» |
 
 ### Modos
 
@@ -95,7 +95,7 @@ npx wrangler secret put TELEPHONY_PUBLIC_URL --config worker/wrangler.toml --env
 - **Alta**: solo el Super Admin, en el panel de Zentekia (*cliente → Contact Centers → Números*). Con Twilio conectado se consulta (solo lectura) si el número está en la cuenta; para hacer llamadas debe estar ahí o verificado. No se compra ni se cambia nada en Twilio.
 - **Entrada**: en *Contact Center → Números* cada número entra a **una** campaña o a **un** IVR. Para moverlo primero se libera; asignar uno ocupado se rechaza y dice quién lo tiene. Directo a una campaña no hay menú: entra a su cola.
 - **Salida**: cada campaña elige los suyos en *Canales → Telefonía*, rotando o por prioridad; un número puede servir a varias campañas. Sin elegir, sale con `TWILIO_CALLER_ID`.
-- **Remarcado**: se activa por campaña con un número obligatorio. Aparece «Llamar» en la ficha del contacto y «Llamar a un número» en Marcador; el contacto se busca o se crea por teléfono.
+- **Remarcado**: se activa por campaña con un número obligatorio. Aparece «Llamar» en la ficha del contacto y «Llamar a un número» en la campaña (*Mis campañas*); el contacto se busca o se crea por teléfono.
 - **Agendas**: al tipificar «volver a llamar» con fecha, o con «Agendar» en la ficha y en la bandeja. Son de un asesor o de la cola de la campaña. A la hora se avisa (por defecto) o se marca sola si el asesor está libre, según la campaña. A los 5 minutos sin atenderse salen en Supervisión como vencidas. No las detiene el máximo de intentos en total.
 - Sin número de salida la llamada no sale: el asesor ve el motivo, la agenda sigue pendiente y el contacto no se le queda abierto. Igual en el remarcado.
 - Las revisan las pantallas de los asesores cada 20 s; sin nadie conectado, el cron cada 10 minutos.
@@ -108,7 +108,7 @@ npx wrangler secret put TELEPHONY_PUBLIC_URL --config worker/wrangler.toml --env
 
 ## «¿Por qué no entra mi llamada?»
 
-Botón de la campaña cuando recibe llamadas. Revisa, con lo guardado y en ese momento: campaña activa, telefonía conectada, horario, asesores conectados al Marcador y, por cada camino (número directo o IVR), si está activo, su horario contra el de la campaña y la URL del número en Twilio. Solo consulta: no cambia nada, tampoco en Twilio.
+Botón de la campaña cuando recibe llamadas. Revisa, con lo guardado y en ese momento: campaña activa, telefonía conectada, horario, asesores conectados a la campaña y, por cada camino (número directo o IVR), si está activo, su horario contra el de la campaña y la URL del número en Twilio. Solo consulta: no cambia nada, tampoco en Twilio.
 
 - Lo que no se puede comprobar (Twilio no contesta, número de otro proveedor) sale como «por confirmar», nunca en verde.
 - También dice cuándo llegó la última llamada real y en qué terminó.
@@ -127,9 +127,9 @@ Llamada → IVR del número → horario → menú / submenús → campaña → c
 - **Mapa** (*IVR → abrir uno → Mapa*): cada menú es una caja y cada tecla una línea a su destino; se arrastra el punto de la tecla para cambiarlo. En rojo, lo que falta. La prueba ilumina el recorrido. Mapa y lista editan la misma configuración.
 - Cada tecla lleva a una **campaña**, a otro **menú** o a un **mensaje** y colgar. Se respeta el horario del IVR y el de la campaña (si la campaña dice «cola» fuera de horario, entra a la cola).
 - **Cola**: mensaje, lugar en la fila, música (la incluida o una URL) y espera máxima. Se reparte en orden de llegada.
-- El asesor se conecta a la campaña en *Marcador* con estado «Disponible». Sigue conectado aunque cambie de sección (una barra le muestra la llamada, la espera o lo que falta tipificar) y sale con «Salir del marcador», al cerrar sesión o la pestaña. Para campañas que no marcan está el modo **Solo entrantes** (*Campañas → Marcador*). Al colgar, tipifica: quien llamó queda como contacto en la lista «Llamadas entrantes».
+- El asesor abre su campaña en el menú (*Mis campañas*) y se conecta con estado «Disponible». Sigue conectado aunque cambie de sección (una barra le muestra la llamada, la espera o lo que falta tipificar) y sale con «Salir de la campaña», al cerrar sesión o la pestaña. Para campañas que no marcan está el modo **Solo entrantes** (*Campañas → Marcador*). Al colgar, tipifica: quien llamó queda como contacto en la lista «Llamadas entrantes».
 - El formulario se abre con el número de quien llama en su campo de teléfono (el que se llame «Teléfono», «Celular»… o, si no hay, el primero de tipo Teléfono). Si ese número ya se atendió en la misma campaña, también trae lo último que se guardó; el asesor lo puede corregir.
-- Si el softphone del asesor no entra en 20 s, el cliente regresa a la cola y ese asesor sale del marcador.
+- Si el softphone del asesor no entra en 20 s, el cliente regresa a la cola y ese asesor sale de la campaña.
 - **Sin IVR activo**, la llamada va directo al primer asesor libre, como antes.
 - **Probar sin teléfono**: en el editor del IVR. Corre el mismo motor que las llamadas reales.
 
@@ -167,7 +167,7 @@ El IVR toma el número marcado y el de quien llama de las direcciones SIP. Twili
 
 ## Grabaciones e historial de llamadas (v20)
 
-Pantalla *Contact Center → Llamadas* («Mis llamadas» para el asesor) y «Llamadas con este contacto» en el *Marcador*.
+Pantalla *Contact Center → Llamadas* («Mis llamadas» para el asesor) y «Llamadas con este contacto» en *Mis campañas*.
 
 ```
 Termina la llamada → Twilio avisa a /recording/:id → copia a R2 → se borra de Twilio → a los 90 días se borra de R2
@@ -209,7 +209,7 @@ El dueño o administrador del Contact Center lo arma solo, sin que Zentekia prog
 
 Siempre existen `{telefono}` (10 dígitos), `{telefono_internacional}` y `{numero_marcado}`: sirven para reconocer a quien llama sin pedirle nada.
 
-- **El asesor ve los datos** (número de cliente, nombre, saldo) en el Marcador y en Llamadas, salvo los marcados como ocultos.
+- **El asesor ve los datos** (número de cliente, nombre, saldo) en su campaña y en Llamadas, salvo los marcados como ocultos.
 - **Datos privados (NIP)**: van aparte (`cc_calls.ivr_secret`), se borran cuando la llamada sale del menú y no se muestran ni se registran en Zentekia. Las teclas pasan por Twilio, que puede conservarlas en su propio registro: usa un NIP solo para el teléfono, no la contraseña del cliente.
 - **Seguridad**: solo `https` y dominios públicos (nada de localhost, IP ni redes internas), sin seguir redirecciones, con tope de tiempo y de tamaño. La llave se guarda cifrada y no se vuelve a mostrar. Pide al cliente una llave que solo consulte lo necesario.
 - **Límites**: la API debe responder JSON. Si tarda más de 7 segundos, la llamada sigue por «no responde». Ese camino debe terminar en un asesor o en el buzón.

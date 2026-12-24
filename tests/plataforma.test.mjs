@@ -3351,7 +3351,7 @@ test('contact center v24: inicio (llamadas de hoy, alertas y primeros pasos), li
   h = await home()
   assert.deepEqual(steps(h), ['number', 'campaign', 'ivr', 'agents'])
   assert.doesNotMatch(alerts(h), /en pausa/)
-  assert.match(alerts(h), /Nadie está conectado al Marcador en «Ventas»/)
+  assert.match(alerts(h), /Nadie está conectado a «Ventas»/)
 
   // Una que cuelga en el menú, una que espera y cuelga, y una que contesta el asesor
   const key = config.menus[0].options.find((o) => o.action.type === 'campaign').digit
@@ -3796,4 +3796,50 @@ test('contact center v25: plantillas por giro y todos los números en el panel d
   const mine = all.items.filter((x) => x.tenant.id === tenantId)
   assert.deepEqual(mine.map((x) => [x.number, x.dest?.name ?? null, x.out, x.free]), [[nums[0].number, 'Cobranza', [], false], [nums[1].number, null, ['Cobranza'], false], [nums[2].number, null, [], true]])
   assert.equal(mine[0].cc.id, ccId)
+})
+
+test('mis campañas: qué usa cada una (entrada, salida, chat), a quién le toca y los chats de cada campaña', async () => {
+  const { own, ag1, ag2, sup, pd, tenantId, ccId } = await ccTeam('mis', [['ag1', 'agent'], ['ag2', 'agent'], ['sup', 'supervisor']])
+  const mine = async (br) => Object.fromEntries((await br.cc('GET', 'me')).json.campaigns.map((c) => [c.name, c]))
+  const kinds = (c) => ['in', 'out', 'web', 'whatsapp'].filter((k) => c.use[k])
+  const ag1Id = (await ag1.get(`${pd}/v1/inbox/bootstrap`)).json.me.id
+  const channel = (await own.cc('GET', 'campaigns')).json.channels[0].id
+
+  // Progresiva con la que nace una campaña: sin número ni listas solo puede ser de salida; al recibir por IVR, solo de entrada
+  const pedidos = await ccCampaign(own, 'Pedidos', { user_ids: [ag1Id] }, { mode: 'progressive' })
+  assert.deepEqual(kinds((await mine(ag1)).Pedidos), ['out'])
+  assert.equal((await own.cc('POST', 'ivrs', { name: 'Línea', campaign_id: pedidos.id })).status, 200)
+  let c = (await mine(ag1)).Pedidos
+  assert.deepEqual([kinds(c), c.use.ivrs.map((i) => i.name)], [['in'], ['Línea']])
+  // Con una lista cargada, también marca
+  const imp = await own.cc('POST', `campaigns/${pedidos.id}/lists`, { name: 'Marzo', rows: [{ name: 'Eva', phone: '5510000001' }] })
+  assert.equal(imp.status, 200, imp.text)
+  assert.deepEqual(kinds((await mine(ag1)).Pedidos), ['in', 'out'])
+
+  // Número directo, y una campaña que es solo de chat
+  const soporte = await ccCampaign(own, 'Soporte', {}, { mode: 'inbound' })
+  const n = await admin.post(`/admin/v1/tenants/${tenantId}/contact-centers/${ccId}/numbers`, { number: `+525577${String(run).replace(/\D/g, '').slice(-6).padStart(6, '0')}`, can_in: true, can_out: false })
+  assert.equal((await own.cc('PUT', `numbers/${n.json.id}/route`, { type: 'campaign', id: soporte.id })).status, 200)
+  const chat = await ccCampaign(own, 'Chat', { voice: false, channel_ids: [channel] }, { mode: 'progressive' })
+  const all = await mine(ag1)
+  assert.deepEqual([kinds(all.Soporte), all.Soporte.use.numbers.length], [['in'], 1])
+  assert.deepEqual(kinds(all.Chat), ['web'])
+
+  // Con equipo, solo le toca a su equipo y a quien supervisa
+  assert.deepEqual([(await mine(ag1)).Pedidos.access, (await mine(ag2)).Pedidos.access, (await mine(sup)).Pedidos.access], [true, false, true])
+  assert.equal((await mine(ag2)).Soporte.access, true)
+
+  // En pausa ya no se atiende
+  await own.cc('POST', `campaigns/${soporte.id}/status`, { status: 'paused' })
+  assert.equal((await mine(ag1)).Soporte.use, null)
+
+  // Los chats se ven dentro de su campaña, no en las demás
+  const wk = (await own.cc('GET', 'channels')).json.items[0].widget_key
+  const v = await visitorChat(wk, new URL(BASE).origin, 'Hola, necesito ayuda')
+  const list = (id) => ag1.get(`${pd}/v1/inbox/conversations?view=waiting&campaign=${id}`)
+  const inChat = (await list(chat.id)).json
+  assert.deepEqual([inChat.items.map((x) => x.id), inChat.counts.waiting], [[v.conv], 1])
+  const inPedidos = (await list(pedidos.id)).json
+  assert.deepEqual([inPedidos.items, inPedidos.counts.waiting], [[], 0])
+  assert.equal((await list('no-existe')).status, 404)
 })

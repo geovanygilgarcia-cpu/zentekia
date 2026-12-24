@@ -1,6 +1,6 @@
 /*
   IVR de entrada (v16): qué oye quien llama, qué tecla lleva a qué campaña, horario y cola de espera. Sin IA:
-  contestan asesores conectados en «Marcador». Incluye los datos para conectar la troncal, un simulador que corre
+  contestan los asesores conectados a la campaña. Incluye los datos para conectar la troncal, un simulador que corre
   el mismo motor que las llamadas reales y la bitácora de entrantes. Los pasos que consultan la API del cliente
   están en IvrPasos.jsx y sus conexiones en Conexiones.jsx.
     #/ivr          lista, troncal y últimas llamadas
@@ -418,7 +418,7 @@ function Editor({ api, id, readOnly: ro }) {
       return (
         <div class="card">
           <div class="card-title">{n.title}</div>
-          <p class="small muted">{n.campaign.status === 'active' ? 'Activa: contestan sus asesores conectados en «Marcador».' : 'No está activa: quien la elija oye que la opción no está disponible.'}</p>
+          <p class="small muted">{n.campaign.status === 'active' ? 'Activa: contestan los asesores conectados a ella.' : 'No está activa: quien la elija oye que la opción no está disponible.'}</p>
           <a class="small" href={`#/campanas/${n.campaign.id}`}>Abrir la campaña</a>
         </div>
       )
@@ -556,7 +556,7 @@ function Tester({ api, id, cfg, dirty, ro, onTrail }) {
   }
   const hangup = async () => apply(await run(() => api.post(`cc/ivr-test/${s.call.id}/hangup`)), 'Colgó')
   if (ro) return null
-  const status = !s ? null : s.call.status === 'waiting' ? `En la cola de ${s.campaign}, lugar ${s.position}. Conecta a un asesor en «Marcador» para que conteste.` : s.call.status === 'bridged' ? `Contestó ${s.agent} (${s.campaign}).` : !live ? (s.dry && s.campaign ? `Llegó a ${s.campaign}. Con Twilio conectado la prueba termina aquí; para oírla completa, llama al número.` : `${s.call.label}.`) : null
+  const status = !s ? null : s.call.status === 'waiting' ? `En la cola de ${s.campaign}, lugar ${s.position}. Conecta a un asesor a esa campaña para que conteste.` : s.call.status === 'bridged' ? `Contestó ${s.agent} (${s.campaign}).` : !live ? (s.dry && s.campaign ? `Llegó a ${s.campaign}. Con Twilio conectado la prueba termina aquí; para oírla completa, llama al número.` : `${s.call.label}.`) : null
   return (
     <div class="card">
       <div class="card-title">Probar sin teléfono</div>

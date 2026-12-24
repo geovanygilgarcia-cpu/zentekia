@@ -140,6 +140,9 @@ Todo vive en `/cc/` y en la API `/v1/cc/…` (`worker/src/routes/cc-ops.ts`). Mi
   conversación de origen con el formulario.
 - **Calidad**: formularios con criterios ponderados (un criterio crítico en 0 deja la nota en 0), muestreo aleatorio de
   conversaciones cerradas por personas y evaluaciones con promedio por agente.
+- **Mis campañas** (`apps/cc/MisCampanas.jsx`): el asesor ve en su menú las campañas que le tocan, por nombre y con sus canales
+  (hasta 5; con más, una lista). Cada una abre solo lo que usa: espera de llamadas, marcación, chats o ambas en pestañas.
+  Qué usa cada campaña lo calcula `lib/cc-my-campaigns.ts`. Las ligas a `#/marcador` siguen funcionando.
 - **Marcador** (vista previa / progresivo): listas CSV por campaña, **lista de exclusión** (compara los últimos 10 dígitos),
   reintentos con tiempo mínimo, «volver a llamar» a una hora; dos agentes nunca reciben el mismo contacto. Envío de una
   **plantilla de WhatsApp** a los contactos pendientes (variables mapeadas a campos del contacto).
