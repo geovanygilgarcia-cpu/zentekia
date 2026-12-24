@@ -12,6 +12,7 @@
 */
 import { Fragment } from 'preact'
 import { useEffect, useState } from 'preact/hooks'
+import { date } from '../shared/api.js'
 import { toast } from '../shared/toast.jsx'
 import { Field, PageHead, useAction } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
@@ -252,6 +253,15 @@ function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after 
   const [busy, run] = useAction()
   useEffect(() => {
     if (f.id !== c.id) setF(blank)
+    // Ya se había llenado (volvió de otra sección): no se pisa lo que el asesor cambió o borró
+    if (draft.current?.id === c.id && draft.current.known) return
+    let on = true
+    api
+      .get(`cc/dialer/contacts/${c.id}/form`)
+      // Lo que alcanzó a escribir mientras cargaba manda sobre lo guardado
+      .then((known) => on && setF((x) => (draft.current = { ...(x.id === c.id ? x : blank), known, form: { ...known.form, ...(x.id === c.id ? x.form : {}) } })))
+      .catch(() => null)
+    return () => (on = false)
   }, [c.id])
   const outcome = code ? s.campaign.dispositions.find((d) => d.code === code.split('/')[0])?.outcome : null
   const save = async (e) => {
@@ -271,7 +281,7 @@ function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after 
         <div class="card">
           <div class="cc-dial-head">
             <div>
-              <div class="cc-dial-name">{c.name || 'Sin nombre'}</div>
+              <div class="cc-dial-name">{c.name || f.known?.name || 'Sin nombre'}</div>
               <div class="mono">{phone}{c.email ? ` · ${c.email}` : ''}</div>
               <div class="small muted">{s.call?.direction === 'in' && s.call.contact_id === c.id ? `Llamada entrante${s.call.ivr_path ? ` · eligió ${s.call.ivr_path}` : ''}` : `Intento ${c.attempts} de ${s.campaign.dialer.retries}`}{c.last_code ? ` · último: ${c.last_code}` : ''}</div>
             </div>
@@ -298,6 +308,7 @@ function ContactWork({ api, s, draft, reload, readOnly, onCall, callBusy, after 
       <div class="col-side">
         <form class="card" onSubmit={save}>
           <div class="card-title">Formulario y tipificación</div>
+          {f.known?.saved_at && <p class="small muted" style="margin:0 0 10px">Datos guardados el {date(f.known.saved_at)} · corrígelos si cambiaron</p>}
           <FormFields fields={s.campaign.form} values={form} set={setForm} disabled={readOnly} />
           <DispositionPicker tree={s.campaign.dispositions} value={code} onChange={(v) => set({ code: v })} disabled={readOnly} />
           {outcome === 'callback' && <Field label="Volver a llamar el"><input type="datetime-local" value={cb} onInput={(e) => set({ cb: e.target.value })} /></Field>}

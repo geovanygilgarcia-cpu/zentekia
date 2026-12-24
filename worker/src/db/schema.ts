@@ -267,7 +267,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '18'
+const SCHEMA_VERSION = '19'
 
 let ready: Promise<void> | null = null
 
@@ -301,6 +301,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await migrateV17(db)
       // v18: correo de recuperación de los administradores que entran con usuario (auth/recovery.ts)
       await addColumns(db, 'users', [['recovery_email', 'TEXT']])
+      await migrateV19(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -961,6 +962,16 @@ async function migrateV17(db: D1Database) {
       'CREATE INDEX IF NOT EXISTS ix_attempts_reset ON auth_attempts(reset_at)',
       // «¿esta persona ya entró desde esta IP?»
       "CREATE INDEX IF NOT EXISTS ix_audit_login ON audit_log(actor_id, ip, created_at) WHERE action = 'auth.login'",
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/** v19: buscar por teléfono lo último que se guardó de quien llama */
+async function migrateV19(db: D1Database) {
+  await db.batch(
+    [
+      'CREATE INDEX IF NOT EXISTS ix_contacts_phone ON cc_contacts(tenant_id, campaign_id, substr(phone, -10))',
+      'CREATE INDEX IF NOT EXISTS ix_disp_contact ON cc_dispositions(tenant_id, contact_id, created_at)',
     ].map((s) => db.prepare(s)),
   )
 }
