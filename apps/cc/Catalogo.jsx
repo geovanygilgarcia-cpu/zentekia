@@ -37,6 +37,11 @@ export function CatalogDialog({ form, field, blank, freeKey, onSave, onClose }) 
   const chain = field ? catalogChain(form, field) : []
   const [names, setNames] = useState(chain.length ? chain.map((f) => f.label) : ['Marca', 'Modelo', 'Año'])
   const [tree, setTree] = useState(() => treeOf(catalogRows(chain), chain.length || 3))
+  const [start] = useState({ names, tree })
+  const cancel = () => {
+    const changed = JSON.stringify({ names, tree }) !== JSON.stringify(start)
+    if (!changed || confirm('¿Salir sin guardar los cambios de estas listas?')) onClose()
+  }
   const [sel, setSel] = useState(() => (tree[0] ? [tree[0].v] : []))
   const [test, setTest] = useState({})
   const { levels, error } = buildCatalog(rowsOf(tree), names.length)
@@ -105,7 +110,7 @@ export function CatalogDialog({ form, field, blank, freeKey, onSave, onClose }) 
     } else setNames([...names, ''])
   }
   return (
-    <Modal title={chain.length ? `Opciones de ${names.join(', ')}` : 'Listas que dependen una de otra'} onClose={onClose} wide>
+    <Modal title={chain.length ? `Opciones de ${names.join(', ')}` : 'Listas que dependen una de otra'} onClose={cancel} wide>
       <p class="small muted" style="margin-top:0">Agrega una opción, dale clic y llena lo que le toca en la lista de al lado.</p>
       <div class="cc-cat-cols" style={`--n:${names.length}`}>
         {names.map((n, i) => {
@@ -148,7 +153,7 @@ export function CatalogDialog({ form, field, blank, freeKey, onSave, onClose }) 
       <Paste names={names} tree={tree} chain={chain} load={load} />
       {error && <p class="small cc-bad" role="status">{error}</p>}
       <div class="cc-modal-foot">
-        <button type="button" class="b b-outline" onClick={onClose}>Cancelar</button>
+        <button type="button" class="b b-outline" onClick={cancel}>Cancelar</button>
         <button type="button" class="b b-primary" disabled={Boolean(problem)} title={problem || undefined} onClick={save}>{chain.length ? 'Aplicar' : 'Agregar al formulario'}</button>
       </div>
     </Modal>

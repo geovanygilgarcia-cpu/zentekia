@@ -214,7 +214,7 @@ function PriceModal({ api, title, general, current, usage, path, onClose }) {
   }
 
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose(false)}>
+    <div class="modal-bg">
       <div class="modal price-modal" role="dialog" aria-modal="true" aria-labelledby="price-title">
         <div class="row" style="align-items:flex-start">
           <div class="grow">
