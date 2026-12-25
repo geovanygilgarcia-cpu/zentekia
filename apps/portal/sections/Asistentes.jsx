@@ -47,7 +47,7 @@ export function RequestModal({ api, onClose, preset }) {
     if (r) setSent(true)
   }
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal-bg">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="req-title">
         {sent ? (
           <div class="req-done">
@@ -137,7 +137,7 @@ function CreateModal({ api, onClose, onRequest }) {
     if (r?.id) onClose(r.id)
   }
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal-bg">
       <form class="modal" style="width:min(620px,100%)" role="dialog" aria-modal="true" aria-labelledby="new-title" onSubmit={submit}>
         <div class="row" style="align-items:flex-start">
           <div class="grow">

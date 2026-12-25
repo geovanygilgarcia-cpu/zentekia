@@ -134,17 +134,20 @@ export function resultLabel(tree, code) {
   return c ? `${p.label} · ${c.label}` : p.label
 }
 
+/** Un clic fuera no la cierra: se perdería lo capturado (también al seleccionar texto y soltar afuera). Se cierra con ✕, Cancelar o Escape */
 export function Modal({ title, onClose, children, wide }) {
   const box = useRef(null)
+  const close = useRef(onClose)
+  close.current = onClose
   useEffect(() => {
     // El navegador solo respeta autofocus al cargar la página, no en una ventana que se abre después
     box.current.querySelector('[autofocus]')?.focus()
-    const k = (e) => e.key === 'Escape' && onClose()
+    const k = (e) => e.key === 'Escape' && close.current()
     document.addEventListener('keydown', k)
     return () => document.removeEventListener('keydown', k)
   }, [])
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal-bg">
       <div ref={box} class={'modal' + (wide ? ' cc-modal-wide' : '')} role="dialog" aria-modal="true" aria-label={title}>
         <div class="cc-modal-head">
           <h3>{title}</h3>

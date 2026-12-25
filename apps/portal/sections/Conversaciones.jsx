@@ -449,7 +449,7 @@ function RulesModal({ api, agentId, canEdit, onClose }) {
     if (r) onClose()
   }
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal-bg">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rules-title" style="width:min(600px,100%)">
         <div class="row" style="align-items:flex-start">
           <div class="grow">

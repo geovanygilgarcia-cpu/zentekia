@@ -302,7 +302,7 @@ function RatesCard({ rates }) {
 function StatementModal({ s, onClose }) {
   const st = s.statement
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal-bg">
       <div class="modal" role="dialog" aria-label={`Estado de cuenta ${st.period}`}>
         <div class="row">
           <h2 class="grow">Estado de cuenta {st.period}</h2>

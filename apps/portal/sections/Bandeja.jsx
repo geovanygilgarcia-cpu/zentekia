@@ -546,7 +546,7 @@ function TransferDialog({ api, boot, c, assignOnly, onClose, done }) {
   }
   const people = boot.team.filter((u) => u.id !== c.assignee_user_id)
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal-bg">
       <form class="modal" role="dialog" aria-modal="true" aria-labelledby="ib-tr-t" onSubmit={go}>
         <h3 id="ib-tr-t">{assignOnly ? 'Asignar conversación' : 'Transferir conversación'}</h3>
         <Field label="¿A quién?">
@@ -756,7 +756,7 @@ function Queues({ api, boot, reloadBoot, readOnly }) {
         </ul>
       )}
       {edit && (
-        <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && setEdit(null)}>
+        <div class="modal-bg">
           <form class="modal" role="dialog" aria-modal="true" aria-labelledby="ib-q-t" onSubmit={save}>
             <h3 id="ib-q-t">{edit.id ? 'Editar cola' : 'Nueva cola'}</h3>
             <Field label="Nombre"><input value={edit.name} maxLength={60} required autoFocus onInput={(e) => setEdit({ ...edit, name: e.target.value })} placeholder="Ej.: Ventas" /></Field>

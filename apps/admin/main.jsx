@@ -180,7 +180,7 @@ function RatesModal({ id, name, models, onClose }) {
   }
 
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose(false)}>
+    <div class="modal-bg">
       <div class="modal rate-modal" role="dialog" aria-modal="true" aria-labelledby="rates-title">
         <div class="row" style="align-items:flex-start">
           <div class="grow">
@@ -803,7 +803,7 @@ function TenantModal({ id, health, models, onClose, onRates }) {
     return { ...rest, monthly_limit_usd: Number(f.monthly_limit_usd), products: productsBody(f) }
   }
   return (
-    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal-bg">
       <div class="modal" role="dialog" aria-label="Detalle del cliente" style="width:min(720px,100%)">
         {!data || !f ? <Loading error={error} /> : (
           <>
@@ -1049,7 +1049,7 @@ function Tarifas() {
       </div>
 
       {edit && (
-        <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && setEdit(null)}>
+        <div class="modal-bg">
           <form class="modal" onSubmit={async (e) => { e.preventDefault(); const r = await run(() => api.post(`models/${edit.m.id}/price`, { input_usd: Number(edit.input_usd), output_usd: Number(edit.output_usd), fee_input_usd: Number(edit.fee_input_usd), fee_output_usd: Number(edit.fee_output_usd) }), 'Nueva tarifa vigente desde ahora'); if (r) { setEdit(null); reload() } }}>
             <h2>Tarifa · {edit.m.display_name}</h2>
             <div class="small muted" style="margin-top:4px">USD por 1 millón de tokens. Aplica a partir de ahora.</div>
@@ -1071,7 +1071,7 @@ function Tarifas() {
         </div>
       )}
       {newModel && (
-        <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && setNewModel(null)}>
+        <div class="modal-bg">
           <form class="modal" onSubmit={async (e) => { e.preventDefault(); const { existing, id, price, history, sort, ...b } = newModel; const r = await run(() => api.put(`models/${id}`, { ...b, context_window: Number(b.context_window) }), 'Modelo guardado'); if (r) { setNewModel(null); reload() } }}>
             <h2>{newModel.existing ? 'Editar modelo' : 'Nuevo modelo'}</h2>
             <label class="l">Identificador<input class="mono" value={newModel.id} disabled={newModel.existing} onInput={(e) => setNewModel({ ...newModel, id: e.target.value })} pattern="[a-z0-9\-]{2,40}" placeholder="claude-opus" required /></label>

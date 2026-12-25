@@ -139,7 +139,7 @@ export function TestWidget({ widgetKey, title = 'Prueba del chat', onClose }) {
     }
   }, [])
   return (
-    <div class="modal-bg test-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal-bg test-bg">
       <div class="test-win" role="dialog" aria-modal="true" aria-label={title}>
         <div class="test-bar">
           <span class="test-dot" aria-hidden="true" />
