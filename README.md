@@ -183,7 +183,7 @@ Cada asistente puede tener un número de WhatsApp Business conectado con **360di
   tolerancia de 5 min; 360dialog: token propio en `X-Zentekia-Token` y, si se define `D360_PLATFORM_SECRET`,
   también `x-360dialog-signature`) y se responde 200 de inmediato.
 - **Procesamiento**: cada contacto se procesa en orden en su propio `ConversationDO` (en lugar de Cloudflare Queues,
-  que requiere plan de pago). Deduplicación por id de WhatsApp: los reintentos del BSP no duplican mensajes ni respuestas.
+  que cuando se hizo requería plan de pago). Deduplicación por id de WhatsApp: los reintentos del BSP no duplican mensajes ni respuestas.
 - **Mismo agente IA y misma bandeja**: el asistente contesta con su conocimiento y herramientas; el traspaso a personas,
   colas, notas y reportes funcionan igual que en el chat web.
 - **Ventana de 24 h** (`conversations.wa_window_expires_at`): cada mensaje del cliente la renueva. Fuera de ella la bandeja
@@ -191,6 +191,10 @@ Cada asistente puede tener un número de WhatsApp Business conectado con **360di
 - **Estados de entrega** (enviado, entregado, leído, fallido) en cada mensaje; solo avanzan.
 - **Adjuntos**: se guardan en R2 si el Worker tiene el binding `FILES` (hoy está comentado en `wrangler.toml`); sin R2 se
   muestra el tipo y el texto del adjunto.
+- **Envío masivo de plantilla** (campaña → Marcador): corre en el servidor con **Cloudflare Queues** (binding `WA_QUEUE`, cola
+  `zentekia-envios`), ahora o a una fecha y hora, con avance, pausa y cancelación. Reintenta solo lo que el proveedor rechaza por
+  saturación (1, 5 y 15 min) y nunca repite un mensaje del que no se sabe si salió. El workflow crea la cola si el token de
+  Cloudflare tiene «Queues: Edit»; sin ella avanza con el cron, más lento. Motor en `worker/src/lib/cc-wa-sends.ts`, migración v29.
 - Código: `worker/src/channels/` (conectores, envío y procesamiento), `worker/src/routes/whatsapp.ts`, migración v10.
 
 Pendiente: Embedded Signup propio / Integrated Onboarding de 360dialog (spec 8.1), plantillas con imagen o botones
@@ -278,7 +282,6 @@ apps/
 - **Límite de frecuencia**: hoy está en memoria en cada servidor. Los topes de gasto y de mensajes sí son globales.
   Para un límite global estricto falta moverlo a un Durable Object (fase 2).
 - **Ingesta**: los lotes corren con un límite de tiempo, y la tarea programada continúa lo pendiente.
-  Cloudflare Queues requiere el plan de pago.
 - **Embeddings**: hoy no se cobran.
 - **Pagos**: el cobro es manual (fase 1). Los estados de cuenta y el registro de consumo ya están listos para conectar Stripe o Mercado Pago.
 - **Voz**: queda fuera de esta fase, como dice el spec.

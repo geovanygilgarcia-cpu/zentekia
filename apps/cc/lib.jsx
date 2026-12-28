@@ -125,7 +125,7 @@ export function IvrData({ items, title }) {
 }
 
 /** Nombre de un resultado: «Contacto efectivo · Resuelto». Los que pone el sistema no están en el árbol */
-const SYSTEM_CODES = { agenda_cancelada: 'Agenda cancelada', reemplazado: 'Reemplazado por otra carga', plantilla_enviada: 'Plantilla enviada', envio_fallido: 'No se pudo enviar la plantilla' }
+const SYSTEM_CODES = { agenda_cancelada: 'Agenda cancelada', reemplazado: 'Reemplazado por otra carga', plantilla_enviada: 'Plantilla enviada', envio_fallido: 'No se pudo enviar la plantilla', envio_sin_confirmar: 'Envío sin confirmar', duplicado: 'Teléfono repetido' }
 export function resultLabel(tree, code) {
   const [a, b] = code.split('/')
   const p = tree.find((d) => d.code === a)

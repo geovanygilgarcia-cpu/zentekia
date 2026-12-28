@@ -778,3 +778,11 @@ button.cc-cat-v { cursor: pointer; }
   .cc-full-camp .main { height: auto; min-height: calc(100vh - 130px); }
   .cc-full-camp .main .ib { flex: none; height: calc(100vh - 150px); }
 }
+
+/* Envíos masivos de WhatsApp */
+.cc-wa-send { margin-top: 14px; padding-top: 14px; border-top: 1px solid rgb(var(--fg) / 0.1); }
+.cc-wa-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.cc-wa-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; }
+.cc-wa-errors { margin: 8px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.cc-wa-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.cc-wa form > .b { margin-top: 12px; }

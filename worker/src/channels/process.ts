@@ -22,6 +22,7 @@ import { aiAllowed, aiTurnsSinceEscalation, asksForHuman, closedElsewhere, conta
 import { json } from '../lib/http'
 import { channelCreds, sendTemplateToContact, sendTextToContact, webhookSecret } from './outbound'
 import { channelRoute } from '../lib/cc-campaign'
+import { waSendDelivery } from '../lib/cc-wa-sends'
 import { runChannelFlow } from '../inbox/cc-runtime'
 import { InboxRepo } from '../db/inbox-repo'
 import { connectorFor, digits, type WaInbound } from './whatsapp'
@@ -61,6 +62,7 @@ async function dispatchEvents(env: Env, ctx: ExecutionContext, ch: ChannelRow, e
       // Una cuenta de YCloud puede tener varios números: solo los de este canal
       if (ev.from && ev.from !== ch.phone) continue
       const hit = await repo.updateDelivery([ev.id, ev.altId ?? ''], ev.status)
+      if (hit) await waSendDelivery(env.DB, ch.tenant_id, hit.id, ev.status, ev.error)
       if (hit) await inboxEvent(env, ch.tenant_id, 'message.status', { conversation_id: hit.conversation_id, message_id: hit.id, status: ev.status })
       if (ev.status === 'failed' && ev.error) await repo.update(ch.id, { last_error: `Un mensaje no se entregó: ${ev.error}`.slice(0, 300) })
       continue

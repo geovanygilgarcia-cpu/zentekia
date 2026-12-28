@@ -1,5 +1,5 @@
 /*
-  Plantillas de WhatsApp de una campaña: la carga masiva (routes/cc-ops.ts, whatsapp-send) y el aviso automático a quien
+  Plantillas de WhatsApp de una campaña: el envío masivo (lib/cc-wa-sends.ts) y el aviso automático a quien
   llamó y no fue atendido (v25). Las dos abren la conversación con la campaña puesta: la respuesta llega a la Bandeja.
 */
 import type { Env } from '../env'
@@ -27,6 +27,8 @@ export interface TemplateSend {
   template: { name: string; language: string }
   params: string[]
   authorId: string | null
+  /** Id del mensaje, justo antes de mandarlo al proveedor */
+  onMessage?: (id: string) => Promise<void>
 }
 /** Manda la plantilla en la conversación abierta de ese número, o en una nueva. null = no se pudo abrir */
 export async function sendCampaignTemplate(env: Env, tenantId: string, o: TemplateSend): Promise<string | null> {
@@ -42,6 +44,7 @@ export async function sendCampaignTemplate(env: Env, tenantId: string, o: Templa
   if (!conv) return null
   await env.DB.prepare('UPDATE conversations SET campaign_id = ? WHERE tenant_id = ? AND id = ?').bind(o.campaignId, tenantId, conv.id).run()
   const msg = await new InboxRepo(env.DB, tenantId).insert({ conversation_id: conv.id, role: 'assistant', sender: 'system', author_id: o.authorId, kind: 'text', content: `📋 Plantilla «${o.template.name}»${o.params.length ? ` · ${o.params.join(' · ')}` : ''}` })
+  await o.onMessage?.(msg.id)
   await sendTemplateToContact(env, tenantId, { ...conv, channel: 'whatsapp', channel_id: o.channel.id }, msg.id, { ...o.template, params: o.params })
   return conv.id
 }

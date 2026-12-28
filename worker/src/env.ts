@@ -6,6 +6,9 @@ export interface Env {
   /** Grabaciones de llamadas. Sin él, el audio se queda en Twilio (telephony/recordings.ts) */
   RECORDINGS?: R2Bucket
 
+  /** Tandas de los envíos masivos de WhatsApp. Sin ella avanzan con el cron (lib/cc-wa-sends.ts) */
+  WA_QUEUE?: Queue<{ send_id: string }>
+
   BASE_DOMAIN?: string
   TOTP_OBLIGATORIO?: string
   ADMIN_EMAIL?: string

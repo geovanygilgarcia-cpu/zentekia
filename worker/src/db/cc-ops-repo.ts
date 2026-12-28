@@ -611,14 +611,6 @@ export class CcOpsRepo {
   async dropDraft(userId: string, ref: string) {
     await this.q('DELETE FROM cc_form_drafts WHERE tenant_id = ? AND user_id = ? AND ref = ?', this.tenantId, userId, ref).run()
   }
-  /** Contactos de WhatsApp pendientes para un envío masivo de plantilla */
-  pendingForBlast(campaignId: string, listId: string | null, limit: number) {
-    const extra = listId ? ' AND list_id = ?' : ''
-    return this.all<ContactRow>(
-      `SELECT * FROM cc_contacts WHERE tenant_id = ? AND campaign_id = ? AND status = 'pending' AND attempts = 0 AND phone IS NOT NULL${extra} ORDER BY created_at LIMIT ?`,
-      this.tenantId, campaignId, ...(listId ? [listId] : []), limit,
-    )
-  }
   async contactStats(campaignId: string) {
     const r = await this.q(
       `SELECT COUNT(*) AS total,

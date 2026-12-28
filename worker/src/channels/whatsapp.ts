@@ -128,6 +128,9 @@ export class WaError extends Error {
     message: string,
     public status = 502,
     public detail?: string,
+    /** Lo que respondió el proveedor: estado HTTP y código de Meta. Sin él no se sabe si el mensaje salió */
+    public upstream?: number,
+    public code?: number,
   ) {
     super(message)
   }
@@ -150,6 +153,8 @@ function sameText(a: string, b: string): boolean {
   return r === 0
 }
 
+const metaCode = (v: unknown) => (/^\d+$/.test(String(v ?? '')) ? Number(v) : undefined)
+
 async function call(url: string, init: RequestInit, label: string): Promise<unknown> {
   let r: Response
   try {
@@ -165,10 +170,11 @@ async function call(url: string, init: RequestInit, label: string): Promise<unkn
     /* respuesta no JSON */
   }
   if (!r.ok) {
-    const e = j as { error?: { message?: string; error_user_msg?: string } | string; message?: string; meta?: { developer_message?: string } } | null
+    const e = j as { error?: { message?: string; error_user_msg?: string; code?: number | string; whatsappApiError?: { code?: number | string } } | string; message?: string; meta?: { developer_message?: string } } | null
     const msg = (typeof e?.error === 'object' ? e?.error?.error_user_msg || e?.error?.message : e?.error) || e?.message || e?.meta?.developer_message || ''
-    if (r.status === 401 || r.status === 403) throw new WaError(`${label}: la API key no es válida o no tiene permiso.`, 400, msg)
-    throw new WaError(`${label}: el proveedor respondió ${r.status}${msg ? ` (${String(msg).slice(0, 200)})` : ''}.`, 502, msg)
+    const code = typeof e?.error === 'object' ? metaCode(e?.error?.whatsappApiError?.code ?? e?.error?.code) : undefined
+    if (r.status === 401 || r.status === 403) throw new WaError(`${label}: la API key no es válida o no tiene permiso.`, 400, msg, r.status, code)
+    throw new WaError(`${label}: el proveedor respondió ${r.status}${msg ? ` (${String(msg).slice(0, 200)})` : ''}.`, 502, msg, r.status, code)
   }
   return j
 }
@@ -403,7 +409,7 @@ export const ycloud: WaConnector = {
   },
   async sendTemplate(env, creds, to, t) {
     const j = (await call(`${ycBase(env)}/whatsapp/messages/sendDirectly`, { method: 'POST', headers: { 'X-API-Key': creds.apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: `+${creds.phone}`, to: `+${digits(to)}`, type: 'template', template: { name: t.name, language: { code: t.language, policy: 'deterministic' }, components: templateComponents(t.params) } }) }, 'YCloud')) as any
-    if (j?.status === 'failed') throw new WaError(`YCloud no pudo enviar la plantilla: ${j.errorMessage || j.errorCode || 'error'}.`)
+    if (j?.status === 'failed') throw new WaError(`YCloud no pudo enviar la plantilla: ${j.errorMessage || j.errorCode || 'error'}.`, 502, undefined, 400, metaCode(j.whatsappApiError?.code ?? j.errorCode))
     const id = j?.wamid || j?.id
     if (!id) throw new WaError('YCloud no devolvió el id del mensaje.')
     return String(id)

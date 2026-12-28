@@ -4,13 +4,13 @@
 */
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { date } from '../shared/api.js'
-import { toast } from '../shared/toast.jsx'
 import { Field, Loading, PageHead, useAction, useLoad } from '../portal/sections/common.jsx'
 import { Icon } from '../portal/sections/icons.jsx'
 import { FormTab } from './Formularios.jsx'
 import { ScriptEditor } from './Guion.jsx'
 import { AddContactDialog, DedupCard, ImportDialog } from './Importar.jsx'
 import { LogoPicker } from './Marca.jsx'
+import { WaSendCard } from './EnvioWhatsApp.jsx'
 import { CampaignPhone, DIR_LABEL, phoneUse, RedialAgenda, RetryRules } from './Numeros.jsx'
 import { InboundCheck } from './Revision.jsx'
 import { Modal, slug } from './lib.jsx'
@@ -448,7 +448,7 @@ function Editor({ api, id, tab, readOnly, me }) {
       {t.id === 'guion' && <ScriptEditor api={api} me={me} campaignId={id} others={meta.items} ro={ro} />}
       {t.id === 'metas' && <TabGoals cfg={cfg} up={up} ro={ro} />}
       {t.id === 'modos' && <TabModes cfg={cfg} up={up} meta={meta} ro={ro} />}
-      {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} phone={phone} setMode={setMode} />}
+      {t.id === 'marcador' && <TabDialer api={api} c={c} cfg={cfg} up={up} ro={ro} me={me} phone={phone} setMode={setMode} dirty={dirty} />}
     </>
   )
 }
@@ -695,7 +695,7 @@ function TabModes({ cfg, up, meta, ro }) {
   )
 }
 
-function TabDialer({ api, c, cfg, up, ro, me, phone, setMode }) {
+function TabDialer({ api, c, cfg, up, ro, me, phone, setMode, dirty }) {
   const d = cfg.dialer
   const set = (patch) => up({ dialer: { ...d, ...patch } })
   const { data: lists, reload: reloadLists } = useLoad(() => api.get(`cc/campaigns/${c.id}/lists`), [c.id])
@@ -708,18 +708,6 @@ function TabDialer({ api, c, cfg, up, ro, me, phone, setMode }) {
   const approved = approvedTemplates(tpls)
   const tpl = d.template
   const chosen = tpl && approved.find((t) => t.channel_id === tpl.channel_id && t.name === tpl.name && t.language === tpl.language)
-  const blast = async () => {
-    if (!confirm('Se enviará la plantilla a los contactos pendientes de WhatsApp, por tandas de 25. ¿Continuar?')) return
-    let total = 0
-    for (let i = 0; i < 40; i++) {
-      const r = await run(() => api.post(`cc/campaigns/${c.id}/whatsapp-send`, { limit: 25 }))
-      if (!r) break
-      total += r.sent
-      if (!r.remaining || r.sent + r.failed === 0) break
-    }
-    toast(`Plantilla enviada a ${total} contacto(s)`)
-    reloadLists()
-  }
   return (
     <div class="cols">
       <div class="col-main">
@@ -766,7 +754,7 @@ function TabDialer({ api, c, cfg, up, ro, me, phone, setMode }) {
         <RedialAgenda d={d} set={set} cfg={cfg} up={up} ro={ro} api={api} />
         <div class="card">
           <div class="card-title">Envío de plantilla de WhatsApp a la lista</div>
-          <p class="small muted" style="margin-top:0">Manda una plantilla aprobada a los contactos pendientes. Las respuestas entran a esta campaña (con o sin IA, según su modo).</p>
+          <p class="small muted" style="margin-top:0">Manda una plantilla aprobada a los contactos pendientes, sin dejar la página abierta. Las respuestas entran a esta campaña (con o sin IA, según su modo).</p>
           <Field label="Plantilla aprobada">
             <select value={chosen ? `${chosen.channel_id}|${chosen.name}|${chosen.language}` : ''} disabled={ro} onChange={(e) => {
               const [channel_id, name, language] = e.target.value.split('|')
@@ -781,13 +769,13 @@ function TabDialer({ api, c, cfg, up, ro, me, phone, setMode }) {
             <>
               <div class="ib-tpl-preview">{chosen.body}</div>
               {tpl.params.map((p, i) => (
-                <Field key={i} label={`Variable {{${i + 1}}} = campo del contacto`}>
+                <Field key={i} hint="Si un contacto no tiene ese dato, va «cliente» en el nombre y «-» en los demás." label={`Variable {{${i + 1}}} = campo del contacto`}>
                   <input value={p} disabled={ro} maxLength={60} onInput={(e) => set({ template: { ...tpl, params: tpl.params.map((x, k) => (k === i ? e.target.value.toLowerCase() : x)) } })} placeholder="nombre, telefono, monto…" />
                 </Field>
               ))}
-              {!ro && <button class="b b-primary b-sm" disabled={busy || c.status !== 'active'} onClick={blast}>{c.status === 'active' ? 'Enviar a pendientes' : 'Activa la campaña para enviar'}</button>}
             </>
           )}
+          {me.perms.includes('dialer.manage') && <WaSendCard api={api} c={c} lists={lists} dirty={dirty} ro={ro} ready={Boolean(chosen)} onChange={reloadLists} />}
         </div>
       </div>
       <div class="col-side">

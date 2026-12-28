@@ -709,7 +709,8 @@ test('bandeja: aislamiento entre clientes y colas', async () => {
 
 /* ---------- WhatsApp (fase 2): 360dialog y YCloud simulados en el puerto 8799 ---------- */
 
-const BSP = { sent: [], hooks: [], deleted: [] }
+// fail: últimos 10 dígitos → qué responde el proveedor a ese número ({ status, body } o 'corte' para tirar la conexión). delay: ms por mensaje
+const BSP = { sent: [], hooks: [], deleted: [], fail: new Map(), delay: 0 }
 const BSP_KEYS = { d360: 'd360_key_ok_123', yc: 'yc_key_ok_123' }
 const YC_SECRET = 'whsec_prueba_123'
 let bspServer = null
@@ -724,6 +725,11 @@ function startBsp() {
         res.end(JSON.stringify(j))
       }
       const b = body ? JSON.parse(body) : null
+      const accept = (m) => {
+        const id = `wamid.Y${++n}`
+        BSP.sent.push({ provider: 'ycloud', id, ...m })
+        send(200, { id: `yc_${n}`, wamid: id, status: 'accepted', from: m.from, to: m.to })
+      }
       const u = new URL(req.url, 'http://x')
       if (u.pathname.startsWith('/d360/')) {
         if (req.headers['d360-api-key'] !== BSP_KEYS.d360) return send(401, { error: { message: 'invalid key' } })
@@ -759,9 +765,11 @@ function startBsp() {
           return send(200, {})
         }
         if (p === '/whatsapp/messages/sendDirectly' && req.method === 'POST') {
-          const id = `wamid.Y${++n}`
-          BSP.sent.push({ provider: 'ycloud', id, ...b })
-          return send(200, { id: `yc_${n}`, wamid: id, status: 'accepted', from: b.from, to: b.to })
+          const f = BSP.fail.get(String(b.to).slice(-10))
+          if (f === 'corte') return void req.socket.destroy()
+          if (f) return send(f.status, f.body)
+          if (BSP.delay) return void setTimeout(() => accept(b), BSP.delay)
+          return accept(b)
         }
         if (p === '/whatsapp/templates')
           return send(200, {
@@ -4124,4 +4132,159 @@ test('mis campañas: qué usa cada una (entrada, salida, chat), a quién le toca
   const inPedidos = (await list(pedidos.id)).json
   assert.deepEqual([inPedidos.items, inPedidos.counts.waiting], [[], 0])
   assert.equal((await list('no-existe')).status, 404)
+})
+
+test('envíos de WhatsApp v29: qué se reintenta, qué pausa y qué no se repite; variables vacías (unidad)', async () => {
+  const m = await unit("export { classifyWaError, waParams } from './worker/src/lib/cc-wa-sends.ts'; export { WaError } from './worker/src/channels/whatsapp.ts'")
+  const kind = (upstream, code, status = 502) => m.classifyWaError(new m.WaError('x', status, undefined, upstream, code))
+  assert.deepEqual([kind(429), kind(503), kind(400, 130429)], ['retry', 'retry', 'retry'])
+  assert.deepEqual([kind(401), kind(400, 132015), kind(400, 131042), kind(undefined, undefined, 409)], ['pause', 'pause', 'pause', 'pause'])
+  assert.deepEqual([kind(400), kind(400, 131026)], ['fail', 'fail'])
+  // No se sabe si salió: no se repite
+  assert.deepEqual([kind(undefined), kind(504), kind(524), m.classifyWaError(new Error('D1'))], ['unknown', 'unknown', 'unknown', 'unknown'])
+  const ct = { name: null, phone: '525512345678', email: null, data_json: JSON.stringify({ monto: '1500' }) }
+  assert.deepEqual(m.waParams(ct, ['nombre', 'monto', 'plan']), ['cliente', '1500', '-'])
+})
+
+test('contact center v29: envío masivo de WhatsApp en segundo plano, programado, con pausa, reintentos y sin duplicados', async (t) => {
+  if (!bspServer?.listening) {
+    await startBsp()
+    t.after(() => bspServer.close())
+  }
+  t.after(() => {
+    BSP.fail.clear()
+    BSP.delay = 0
+  })
+  const { own, ag1, pd } = await ccTeam('masivo', [['ag1', 'agent']])
+  const ch = (await own.cc('GET', 'campaigns')).json.channels[0].id
+  const wa = await own.post(`${pd}/v1/whatsapp/${ch}`, { provider: 'ycloud', api_key: BSP_KEYS.yc, phone: '5215520000003' })
+  assert.equal(wa.status, 200, wa.text)
+  t.after(() => own.del(`${pd}/v1/whatsapp/${ch}`))
+  const template = { channel_id: wa.json.channel.id, name: 'seguimiento', language: 'es_MX', params: ['nombre', 'pedido'] }
+  const { id: camp } = await ccCampaign(own, 'Masiva', { voice: false, channel_ids: [ch] }, { template })
+  const load = async (name, phones) => {
+    const r = await own.cc('POST', `campaigns/${camp}/lists`, { name, rows: phones.map((phone, i) => ({ phone, name: i % 2 ? '' : `Persona ${i}` })) })
+    assert.equal(r.status, 200, r.text)
+    return r.json.id
+  }
+  const phones = (pre, n) => Array.from({ length: n }, (_, i) => `${pre}${String(i).padStart(4, '0')}`)
+  const sends = async () => (await own.cc('GET', `campaigns/${camp}/wa-sends`)).json.items
+  const get = async (id) => (await sends()).find((s) => s.id === id)
+  const waitFor = async (id, status, ms = 20_000) => {
+    const s = await until(async () => { const x = await get(id); return x.status === status ? x : null }, ms)
+    assert.ok(s, `no llegó a ${status}: ${JSON.stringify(await get(id))}`)
+    return s
+  }
+  const create = (b = {}) => own.cc('POST', `campaigns/${camp}/wa-sends`, b)
+  const act = (id, action) => own.cc('POST', `wa-sends/${id}/action`, { action })
+  const got = (phone) => BSP.sent.filter((s) => String(s.to).endsWith(phone)).length
+  const cron = async () => assert.equal((await fetch(`${BASE}/cdn-cgi/handler/scheduled`)).status, 200)
+
+  // ---- varias tandas, sin que nadie las empuje ----
+  assert.equal((await create()).json.error.code, 'empty')
+  assert.equal((await ag1.cc('POST', `campaigns/${camp}/wa-sends`, {})).status, 403)
+  assert.equal((await ag1.cc('GET', `campaigns/${camp}/wa-sends`)).status, 403)
+  const l1 = await load('Lista 1', phones('556100', 95))
+  const bad = '5561000003', cut = '5561000004', busy = '5561000005', out = '5561000006'
+  BSP.fail.set(bad, { status: 400, body: { error: { code: 'BAD', message: 'Recipient not on WhatsApp', whatsappApiError: { code: 131026 } } } })
+  BSP.fail.set(cut, 'corte')
+  BSP.fail.set(busy, { status: 503, body: { error: { message: 'busy' } } })
+  // Excluido después de importar, y un teléfono repetido
+  sql(`INSERT INTO cc_exclusions SELECT tenant_id, cc_id, '${out}', 1 FROM cc_campaigns WHERE id = '${camp}'; UPDATE cc_contacts SET phone = '525561000000' WHERE campaign_id = '${camp}' AND phone LIKE '%5561000007'`)
+  BSP.delay = 40
+  const [a, twice] = await Promise.all([create({ list_id: l1 }), create({ list_id: l1 })])
+  assert.deepEqual([a.status, twice.status].sort(), [200, 409], 'dos clics no hacen dos envíos')
+  const id = (a.json.id ?? twice.json.id)
+  // Sin consultar la pantalla: avanza solo hasta que solo falta el que espera su reintento
+  assert.ok(await until(() => BSP.sent.filter((s) => /556100\d{4}$/.test(s.to)).length >= 90, 30_000), 'no avanzó en segundo plano')
+  let s = await until(async () => { const x = await get(id); return x.pending === 1 ? x : null }, 10_000)
+  assert.ok(s, JSON.stringify(await get(id)))
+  assert.deepEqual([s.status, s.total, s.sent, s.failed, s.unconfirmed, s.skipped], ['running', 95, 90, 1, 1, 2])
+  assert.deepEqual([got(bad), got(cut), got(out), got('5561000000')], [0, 0, 0, 1])
+  assert.match(JSON.stringify(s.errors), /Recipient not on WhatsApp/)
+  const first = BSP.sent.find((x) => x.to.endsWith('5561000001'))
+  assert.deepEqual(first.template.components[0].parameters.map((x) => x.text), ['cliente', '-'], 'Meta rechaza variables vacías')
+
+  // El saturado sale en su reintento; el cron lo rescata si se perdió su tanda
+  BSP.fail.delete(busy)
+  sql(`UPDATE cc_wa_send_items SET next_at = 1 WHERE send_id = '${id}' AND status = 'pending'; UPDATE cc_wa_sends SET next_at = 1 WHERE id = '${id}'`)
+  await cron()
+  s = await waitFor(id, 'done')
+  assert.deepEqual([s.sent, got(busy)], [91, 1])
+  // Reintentar rechazados: solo ese, no el que quedó sin confirmar
+  BSP.fail.clear()
+  assert.equal((await act(id, 'retry')).status, 200)
+  s = await waitFor(id, 'done')
+  assert.deepEqual([s.sent, s.failed, s.unconfirmed, got(bad), got(cut)], [92, 0, 1, 1, 0])
+
+  // Avisos del proveedor: leído cuenta como entregado; rechazado por Meta después de aceptarlo
+  const status = (to, st, extra = {}) => ycHook(template.channel_id, { id: `evt_m${++evtN}`, type: 'whatsapp.message.updated', whatsappMessage: { wamid: BSP.sent.find((x) => x.to.endsWith(to)).id, status: st, from: '+5215520000003', ...extra } })
+  await status('5561000010', 'read')
+  await status('5561000010', 'delivered')
+  await status('5561000011', 'failed', { errorCode: 131049, errorMessage: 'ecosystem' })
+  s = await until(async () => { const x = await get(id); return x.read && x.undelivered ? x : null })
+  assert.deepEqual([s?.delivered, s?.read, s?.undelivered], [1, 1, 1])
+  assert.match(JSON.stringify(s.errors), /Meta no lo entregó: 131049/)
+
+  // ---- pausar, reanudar y cancelar ----
+  BSP.delay = 250
+  await load('Lista 2', phones('556200', 60))
+  const b = (await create()).json.id
+  await until(() => BSP.sent.some((x) => /556200/.test(x.to)))
+  assert.equal((await act(b, 'pause')).status, 200)
+  await sleep(1200)
+  const at = BSP.sent.length
+  await sleep(1000)
+  assert.equal(BSP.sent.length, at, 'en pausa no sale nada')
+  const paused = await get(b)
+  assert.ok(paused.status === 'paused' && paused.pending > 0)
+  assert.equal((await create()).json.error.code, 'busy')
+  BSP.delay = 0
+  assert.equal((await act(b, 'resume')).status, 200)
+  assert.equal((await waitFor(b, 'done')).sent, 60)
+  assert.ok(phones('556200', 60).every((x) => got(x) === 1), 'cada quien una vez')
+
+  // ---- programado ----
+  await load('Lista 3', phones('556300', 5))
+  assert.equal((await create({ start: { at: '2020-01-01T10:00', tz: 'UTC' } })).json.error.code, 'past')
+  const later = { at: new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 16), tz: 'UTC' }
+  const c = (await create({ start: later })).json.id
+  await cron()
+  await sleep(500)
+  assert.deepEqual([(await get(c)).status, got('5563000000')], ['scheduled', 0])
+  // Al llegar la hora lo arranca el cron, con quien esté pendiente en ese momento
+  await load('Lista 4', phones('556400', 2))
+  sql(`UPDATE cc_wa_sends SET start_at = ${Date.now() - 1000} WHERE id = '${c}'`)
+  await cron()
+  assert.equal((await waitFor(c, 'done')).sent, 7)
+
+  // Cancelar no toca a los contactos; «Enviar ahora» adelanta el programado
+  await load('Lista 5', phones('556500', 3))
+  const d = (await create({ start: later })).json.id
+  assert.equal((await act(d, 'cancel')).status, 200)
+  assert.equal((await act(d, 'resume')).status, 409)
+  const e = (await create({ start: later })).json.id
+  assert.equal((await act(e, 'now')).status, 200)
+  assert.equal((await waitFor(e, 'done')).sent, 3)
+
+  // ---- se pausa solo ----
+  const down = phones('556600', 30)
+  for (const x of down) BSP.fail.set(x, { status: 400, body: { error: { message: 'Template does not exist', whatsappApiError: { code: 132001 } } } })
+  await load('Lista 6', down)
+  const f = (await create()).json.id
+  s = await waitFor(f, 'paused')
+  assert.match(s.reason, /últimos 10 mensajes fueron rechazados.*Template does not exist/)
+  assert.deepEqual([s.failed, s.pending], [10, 20])
+  // Llave inválida: se pausa sin gastar contactos
+  for (const x of down) BSP.fail.set(x, { status: 401, body: { error: { message: 'invalid key' } } })
+  assert.equal((await act(f, 'retry')).status, 200)
+  s = await waitFor(f, 'paused')
+  assert.match(s.reason, /API key/)
+  assert.deepEqual([s.failed, s.pending], [0, 30])
+  // La campaña en pausa detiene el envío
+  BSP.fail.clear()
+  await own.cc('POST', `campaigns/${camp}/status`, { status: 'paused' })
+  assert.equal((await act(f, 'resume')).json.error.code, 'inactive')
+  assert.equal((await act(f, 'cancel')).status, 200)
+  assert.equal((await get(f)).pending, 0)
 })
