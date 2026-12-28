@@ -268,7 +268,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS ix_voice_pending ON voice_calls(status, created_at)`,
 ]
 
-const SCHEMA_VERSION = '28'
+const SCHEMA_VERSION = '29'
 
 let ready: Promise<void> | null = null
 
@@ -314,6 +314,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
       await addColumns(db, 'cc_calls', [['sip_code', 'INTEGER']])
       // v28: a los contactos sin nombre, el que ya se había capturado en el formulario
       await fillNames(db, (await db.prepare("SELECT id, tenant_id, config_json FROM cc_campaigns WHERE json_array_length(config_json, '$.form') > 0 ORDER BY updated_at DESC").all<{ id: string; tenant_id: string; config_json: string }>()).results)
+      await migrateV29(db)
       await seedModels(db)
       await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run()
     })().catch((e) => {
@@ -1275,6 +1276,31 @@ async function migrateV26(db: D1Database) {
        SELECT 'f-' || id, tenant_id, cc_id, name, json_extract(config_json, '$.form'), created_at, updated_at FROM cc_campaigns
         WHERE form_id IS NULL AND status <> 'archived' AND json_array_length(config_json, '$.form') > 0`,
       "UPDATE cc_campaigns SET form_id = 'f-' || id WHERE form_id IS NULL AND status <> 'archived' AND json_array_length(config_json, '$.form') > 0",
+    ].map((s) => db.prepare(s)),
+  )
+}
+
+/**
+ * v29: envíos masivos de WhatsApp en segundo plano (lib/cc-wa-sends.ts).
+ * cc_wa_sends: cada envío (plantilla copiada, hora, estado y turno de la tanda en curso).
+ * cc_wa_send_items: a quién le toca, qué pasó con su mensaje y si se entregó.
+ */
+async function migrateV29(db: D1Database) {
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS cc_wa_sends (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, cc_id TEXT NOT NULL, campaign_id TEXT NOT NULL, list_id TEXT,
+        status TEXT NOT NULL, template_json TEXT NOT NULL, start_at INTEGER NOT NULL, tz TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, reason TEXT,
+        lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT, created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER)`,
+      'CREATE INDEX IF NOT EXISTS ix_wa_sends_campaign ON cc_wa_sends(tenant_id, campaign_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ix_wa_sends_status ON cc_wa_sends(status, start_at)',
+      `CREATE TABLE IF NOT EXISTS cc_wa_send_items (
+        send_id TEXT NOT NULL, contact_id TEXT NOT NULL, tenant_id TEXT NOT NULL, status TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER NOT NULL DEFAULT 0, message_id TEXT, delivery TEXT, error TEXT, updated_at INTEGER,
+        PRIMARY KEY (send_id, contact_id))`,
+      'CREATE INDEX IF NOT EXISTS ix_wa_items_next ON cc_wa_send_items(send_id, status, next_at)',
+      'CREATE INDEX IF NOT EXISTS ix_wa_items_message ON cc_wa_send_items(message_id)',
     ].map((s) => db.prepare(s)),
   )
 }

@@ -29,6 +29,7 @@ import { contactsApi } from './routes/cc-people'
 import { runAgendas, tickAllRunning } from './telephony/dialer'
 import { sweepRecordings } from './telephony/recordings'
 import { holdMusic } from './telephony/hold-music'
+import { sweepWaSends, tickWaSend, type WaQueueMessage } from './lib/cc-wa-sends'
 import { ccForgotApi, ccLoginApi, ccLoginExchange, ccLoginPage, ccLoginScript } from './routes/cc-login'
 import { ccDisplayName, productsOf } from './lib/products'
 import { asset } from './assets'
@@ -49,6 +50,20 @@ export default {
 
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(cron(env))
+  },
+
+  /** Cloudflare Queues: una tanda de un envío masivo de WhatsApp por mensaje */
+  async queue(batch: MessageBatch<WaQueueMessage>, env: Env) {
+    await ensureSchema(env.DB)
+    for (const msg of batch.messages) {
+      try {
+        await tickWaSend(env, msg.body.send_id)
+        msg.ack()
+      } catch (e) {
+        console.error('wa_send_tick', e)
+        msg.retry({ delaySeconds: 30 })
+      }
+    }
   },
 }
 
@@ -310,6 +325,8 @@ async function cron(env: Env) {
   await sendScheduledReports(env).catch((e) => console.error('cc_reports', e))
   // Contact Center: grabaciones (copiar a R2, borrar de Twilio y vencer las que pasaron su plazo)
   await sweepRecordings(env).catch((e) => console.error('recordings_sweep', e))
+  // Contact Center: envíos masivos de WhatsApp (arranca los programados y revive los detenidos)
+  await sweepWaSends(env).catch((e) => console.error('wa_sends', e))
   // Agendas a las que ya les toca (lo normal es que las disparen los asesores conectados, cada pocos segundos)
   await runAgendas(env, env.TELEPHONY_PUBLIC_URL || '').catch((e) => console.error('agenda_cron', e))
   // Marcador: un ciclo de las campañas con el marcador corriendo (el ritmo normal lo dan los asesores conectados)

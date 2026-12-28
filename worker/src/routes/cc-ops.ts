@@ -27,7 +27,7 @@
     GET campaigns/:id/inbound-check       «¿Por qué no entra mi llamada?»: ver telephony/inbound-check.ts
     Contactos (directorio, ficha, historial, propiedades y carga de listas): ver routes/cc-people.ts
     GET campaigns/:id/lists · DELETE campaigns/:id/lists/:lid · GET campaigns/:id/contacts
-    POST campaigns/:id/whatsapp-send      envío de plantilla a los contactos pendientes (por tandas)
+    Envío masivo de plantilla a los contactos pendientes, en segundo plano: ver routes/cc-wa-sends.ts
     GET|POST exclusions · DELETE exclusions/:phone
     GET|POST flows · GET|PUT|DELETE flows/:id · POST flows/:id/publish · POST flows/:id/test · PUT channels/:id/flow
     GET|POST templates                    plantillas de WhatsApp (HSM) con su estado en Meta
@@ -49,7 +49,7 @@ import { TenantRepo } from '../db/tenant-repo'
 import { InboxRepo, convCcSql, type InboxConversation } from '../db/inbox-repo'
 import { ChannelRepo } from '../db/channel-repo'
 import { ContactCenterRepo, publicCc } from '../db/cc-repo'
-import { CcOpsRepo, phoneKey, type CampaignRow, type ContactRow } from '../db/cc-ops-repo'
+import { CcOpsRepo, type CampaignRow, type ContactRow } from '../db/cc-ops-repo'
 import { NumbersRepo } from '../db/numbers-repo'
 import { AgendaRepo, OVERDUE_MS } from '../db/agenda-repo'
 import { ccNumberRoutes } from './cc-numbers'
@@ -101,7 +101,7 @@ import { checkFlow, flowSchema, sampleFlow, stepFlow, type FlowState } from '../
 import { channelCreds } from '../channels/outbound'
 import { connectorFor, digits, WaError } from '../channels/whatsapp'
 import { portalUrl } from '../lib/hosts'
-import { sendCampaignTemplate } from '../lib/cc-missed'
+import { ccWaSendRoutes } from './cc-wa-sends'
 import { LOGO_REQUEST, logoBody, logosOf, saveOwnerLogo } from '../lib/cc-logos'
 import { ccAiPrompt } from '../lib/provision'
 
@@ -585,7 +585,7 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
 
   /* ---------- telefonía: marcador, softphone y monitoreo (cc-tel.ts) · IVR de entrada (cc-ivr.ts) · llamadas y grabaciones (cc-recordings.ts) · contactos (cc-people.ts) ---------- */
   const telCtx = { env, request, url, tenant, me, cc, perms, need, isAdmin, check: () => void guard(request, env, auth), campaignOr404, audit }
-  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccApiRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccFormRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub)) ?? (await ccHomeRoutes({ ...telCtx, team }, sub))
+  const tel = (await ccTelRoutes(telCtx, sub)) ?? (await ccIvrRoutes(telCtx, sub)) ?? (await ccApiRoutes(telCtx, sub)) ?? (await ccRecordingRoutes({ ...telCtx, impersonating, team }, sub)) ?? (await ccPeopleRoutes({ ...telCtx, impersonating }, sub)) ?? (await ccNumberRoutes(telCtx, sub)) ?? (await ccFormRoutes(telCtx, sub)) ?? (await ccAgendaRoutes({ ...telCtx, team }, sub)) ?? (await ccHomeRoutes({ ...telCtx, team }, sub)) ?? (await ccWaSendRoutes(telCtx, sub, ctx))
   if (tel) return tel
 
   /* ---------- marcador: listas, contactos, exclusiones ---------- */
@@ -708,45 +708,6 @@ export async function ccOpsRoutes(env: Env, request: Request, url: URL, ctx: Exe
     // Marcador automático: la postllamada de la campaña antes de la siguiente llamada
     await new Dialer(env, tenant.id, url.origin).afterResult(c.id, me.id, cfg.wrap_sec)
     return json({ ok: true, status, next_at: next || null, wrap_sec: cfg.wrap_sec })
-  }
-
-  if ((p = match('campaigns/:id/whatsapp-send', sub)) && m === 'POST') {
-    need('dialer.manage')
-    const c = await campaignOr404(p.id!)
-    const cfg = campaignConfig(c)
-    if (c.status !== 'active') fail(400, 'inactive', 'Activa la campaña antes de enviar.')
-    const tpl = cfg.dialer.template
-    if (!tpl?.name || !tpl.channel_id) fail(400, 'template', 'Elige en la campaña el número de WhatsApp y la plantilla del envío.')
-    const b = await readJson(request, z.object({ list_id: z.string().max(64).nullable().optional(), limit: z.number().int().min(1).max(50).default(25) }))
-    const chRepo = new ChannelRepo(env.DB, tenant.id)
-    const ch = await chRepo.get(tpl!.channel_id)
-    const agent = ch ? await repo.agent(ch.agent_id) : null
-    if (!ch || !agent || agent.cc_id !== cc.id) fail(400, 'template', 'El número de WhatsApp del envío ya no está conectado a este Contact Center.')
-    const list = await ops.pendingForBlast(c.id, b.list_id ?? null, b.limit)
-    const excluded = await ops.exclusionSet(cc.id)
-    let sent = 0
-    let failed = 0
-    for (const ct of list) {
-      if (excluded.has(phoneKey(ct.phone))) {
-        await ops.contactResult(ct.id, { status: 'excluded', next_at: 0, code: 'excluido' })
-        continue
-      }
-      const vars: Record<string, string> = { nombre: ct.name ?? '', telefono: ct.phone ?? '', correo: ct.email ?? '', ...parseJson<Record<string, string>>(ct.data_json, {}) }
-      const params = tpl!.params.map((k) => vars[k] ?? '')
-      // Conversación nueva del contacto: su respuesta llega a la bandeja (o a la IA) con la campaña de este canal
-      try {
-        const convId = await sendCampaignTemplate(env, tenant.id, { campaignId: c.id, channel: ch!, agentId: agent!.id, phone: ct.phone!, name: ct.name, template: { name: tpl!.name, language: tpl!.language }, params, authorId: me.id })
-        if (!convId) continue
-        await env.DB.prepare("UPDATE cc_contacts SET attempts = attempts + 1, last_at = ?, status = 'done', last_code = 'plantilla_enviada', conversation_id = ? WHERE tenant_id = ? AND id = ?").bind(Date.now(), convId, tenant.id, ct.id).run()
-        sent++
-      } catch (e) {
-        await env.DB.prepare("UPDATE cc_contacts SET attempts = attempts + 1, last_at = ?, status = 'failed', last_code = 'envio_fallido' WHERE tenant_id = ? AND id = ?").bind(Date.now(), tenant.id, ct.id).run()
-        failed++
-        if (e instanceof WaError && e.status === 400) break
-      }
-    }
-    await audit('cc.whatsapp_blast', { campaign_id: c.id, sent, failed })
-    return json({ ok: true, sent, failed, remaining: (await ops.pendingForBlast(c.id, b.list_id ?? null, 1)).length > 0 })
   }
 
   /* ---------- flujos ---------- */

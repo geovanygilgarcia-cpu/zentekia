@@ -26,6 +26,16 @@ new_sqlite_classes = ["InboxHubDO", "ConversationDO"]
 binding = "RECORDINGS"
 bucket_name = "zc-test-grabaciones"
 
+# Envíos masivos de WhatsApp (cola local)
+[[queues.producers]]
+binding = "WA_QUEUE"
+queue = "zc-test-envios"
+
+[[queues.consumers]]
+queue = "zc-test-envios"
+max_batch_size = 1
+max_batch_timeout = 0
+
 [vars]
 BASE_DOMAIN = ""
 TOTP_OBLIGATORIO = "true"

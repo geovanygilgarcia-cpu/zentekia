@@ -57,6 +57,20 @@ binding = "RECORDINGS"
 bucket_name = "zentekia-grabaciones"
 # <<< r2-grabaciones prod
 
+# Envíos masivos de WhatsApp en segundo plano (lib/cc-wa-sends.ts). El workflow crea la cola si falta; si no puede, quita el
+# bloque de abajo al publicar y los envíos avanzan con el cron, más lento. No cambies las marcas.
+# >>> cola-envios prod
+[[queues.producers]]
+binding = "WA_QUEUE"
+queue = "zentekia-envios"
+
+[[queues.consumers]]
+queue = "zentekia-envios"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 5
+# <<< cola-envios prod
+
 [triggers]
 crons = ["*/10 * * * *"]
 
@@ -100,6 +114,20 @@ database_id = "DEV_D1_ID"
 binding = "RECORDINGS"
 bucket_name = "zentekia-grabaciones-dev"
 # <<< r2-grabaciones dev
+
+# Envíos masivos de WhatsApp en segundo plano (lib/cc-wa-sends.ts). El workflow crea la cola si falta; si no puede, quita el
+# bloque de abajo al publicar y los envíos avanzan con el cron, más lento. No cambies las marcas.
+# >>> cola-envios dev
+[[env.dev.queues.producers]]
+binding = "WA_QUEUE"
+queue = "zentekia-envios-dev"
+
+[[env.dev.queues.consumers]]
+queue = "zentekia-envios-dev"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 5
+# <<< cola-envios dev
 
 [[env.dev.vectorize]]
 binding = "VECTORIZE"
