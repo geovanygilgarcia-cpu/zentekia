@@ -3926,10 +3926,14 @@ test('contact center v25: buzón de voz, «te devolvemos la llamada» y WhatsApp
   const agenda = async (br = own) => (await br.cc('GET', br === own ? 'agenda?view=all' : 'agenda')).json.items
   const callOf = async (id) => (await own.cc('GET', 'calls?limit=300')).json.items.find((c) => c.id === id)
 
-  // Nadie conectado: directo al buzón; marca 1 y queda en la Agenda
+  // En el Marcador pero «Desconectado»: no hay quien conteste, no se queda oyendo música
+  await ag2.cc('POST', 'dialer/join', { campaign_id: camp })
+  await ag2.cc('PUT', 'state', { state: 'offline' })
+  // Nadie conectado: directo al buzón; marca 1 (también durante el aviso) y queda en la Agenda
   await save({ mailbox: { closed: true, busy: true } })
   const a = await ring('+525540000001')
-  assert.match(a.xml, /no podemos contestarle.*o marque 1 y le devolvemos la llamada/)
+  assert.match(a.xml, /<Gather[^>]*><Say[^>]*>En este momento no podemos contestarle.*o marque 1 y le devolvemos la llamada/)
+  await ag2.cc('POST', 'dialer/leave', { campaign_id: camp })
   assert.match(await twHook(`ivr/${a.id}`, { CallSid: a.s, Digits: '1' }), /Le devolvemos la llamada.*<Hangup\/>/)
   let items = await agenda()
   assert.deepEqual(items.map((x) => [x.person.phone, x.source, x.message]), [['+525540000001', 'callback', null]])
@@ -3942,7 +3946,7 @@ test('contact center v25: buzón de voz, «te devolvemos la llamada» y WhatsApp
 
   // Deja un mensaje, aunque el aviso de «colgó» llegue primero
   const b = await ring('+525540000002')
-  assert.match(await twHook(`ivr/${b.id}`, { CallSid: b.s }), /<Record maxLength="120"/)
+  assert.match(await twHook(`ivr/${b.id}`, { CallSid: b.s }), /<Record maxLength="120" timeout="5" finishOnKey="1#"/)
   await twHook('inbound-status', { CallSid: b.s, CallStatus: 'completed' })
   const rec = `RE${'ab12'.repeat(8)}`
   await twHook(`ivr/${b.id}`, { CallSid: b.s, Digits: 'hangup', RecordingUrl: `https://api.twilio.com/x/${rec}`, RecordingDuration: '32' })
@@ -3963,6 +3967,14 @@ test('contact center v25: buzón de voz, «te devolvemos la llamada» y WhatsApp
   await twHook(`ivr/${e.id}`, { CallSid: e.s })
   assert.match(await twHook(`ivr/${e.id}`, { CallSid: e.s, RecordingUrl: 'x', RecordingDuration: '0' }), /Hasta luego/)
   assert.equal((await agenda()).length, 2)
+  // Marca 1 después del tono: también cuenta; si antes habló, es un mensaje
+  const late = await ring('+525540000006')
+  await twHook(`ivr/${late.id}`, { CallSid: late.s })
+  assert.match(await twHook(`ivr/${late.id}`, { CallSid: late.s, Digits: '1', RecordingUrl: 'x', RecordingDuration: '1' }), /Le devolvemos la llamada/)
+  const spoke = await ring('+525540000007')
+  await twHook(`ivr/${spoke.id}`, { CallSid: spoke.s })
+  assert.match(await twHook(`ivr/${spoke.id}`, { CallSid: spoke.s, Digits: '1', RecordingUrl: 'x', RecordingDuration: '9' }), /Recibimos su mensaje/)
+  assert.deepEqual((await agenda()).filter((x) => /000[67]$/.test(x.person.phone)).map((x) => x.source).sort(), ['callback', 'voicemail'])
   const priv = await ring('anonymous')
   assert.match(priv.xml, /Deje su mensaje después del tono\.<\/Say><Record/)
 

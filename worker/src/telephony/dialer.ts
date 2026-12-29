@@ -479,9 +479,14 @@ export class Dialer {
     }
   }
 
-  /** Asesores conectados a la campaña en este momento (libres o no) */
+  /** Asesores conectados a la campaña en este momento, libres o no. Con estado «Desconectado» no cuenta aunque siga en el Marcador */
   async connected(campaignId: string): Promise<number> {
-    return (await this.q('SELECT COUNT(*) AS n FROM cc_dialer_agents WHERE tenant_id = ? AND campaign_id = ? AND seen_at > ?', this.tenantId, campaignId, Date.now() - AGENT_STALE_MS).first<{ n: number }>())?.n ?? 0
+    const r = await this.q(
+      `SELECT COUNT(*) AS n FROM cc_dialer_agents a JOIN agent_presence p ON p.tenant_id = a.tenant_id AND p.user_id = a.user_id
+       WHERE a.tenant_id = ? AND a.campaign_id = ? AND a.seen_at > ? AND p.status <> 'offline'`,
+      this.tenantId, campaignId, Date.now() - AGENT_STALE_MS,
+    ).first<{ n: number }>()
+    return r?.n ?? 0
   }
 
   /** Se cumplió la espera. Una entrante pasa al buzón, si la campaña lo tiene encendido */
