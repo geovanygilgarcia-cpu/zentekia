@@ -516,7 +516,7 @@ function LostCalls({ api, me, cfg, up, ro }) {
             {m.mode !== 'callback' && <Field label="Duración máxima del mensaje (segundos)"><input type="number" min="10" max="300" value={m.max_sec} disabled={ro} onInput={(e) => setM({ max_sec: Number(e.target.value) })} /></Field>}
           </div>
           <Field label="Qué se oye (opcional)" hint="Vacío = el texto incluido."><textarea rows="2" maxLength={500} value={m.text} disabled={ro} placeholder={{ both: 'Deje su mensaje después del tono, o marque 1 y le devolvemos la llamada.', voicemail: 'Deje su mensaje después del tono.', callback: 'Marque 1 y le devolvemos la llamada.' }[m.mode]} onInput={(e) => setM({ text: e.target.value })} /></Field>
-          <p class="small muted">Queda como pendiente en la <a href="#/agenda">Agenda</a> del equipo, con el audio, para cuando la campaña esté abierta.</p>
+          <p class="small muted">Queda como pendiente en la <a href="#/agenda">Agenda</a> del equipo, con el audio, para cuando la campaña esté abierta. Quien cuelga sin dejar nada queda como «Llamada perdida», y esa nunca se marca sola.</p>
         </div>
       )}
       <hr class="cc-hr" />

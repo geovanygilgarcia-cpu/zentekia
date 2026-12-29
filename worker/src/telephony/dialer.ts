@@ -17,7 +17,7 @@
 */
 import type { Env } from '../env'
 import { CALLS_TODAY, CcOpsRepo, phoneKey, type CampaignRow, type ContactRow } from '../db/cc-ops-repo'
-import { campaignConfig, findDisposition, inSchedule, type CampaignConfig } from '../lib/cc-campaign'
+import { campaignConfig, findDisposition, inSchedule, nextOpening, type CampaignConfig } from '../lib/cc-campaign'
 import { AgendaRepo, type AgendaItem } from '../db/agenda-repo'
 import { NumbersRepo } from '../db/numbers-repo'
 import { PeopleRepo, type PersonRow } from '../db/people-repo'
@@ -406,7 +406,7 @@ export class Dialer {
     const repo = new AgendaRepo(this.env.DB, this.tenantId, ccId)
     for (const a of await repo.pending({ before: Date.now(), limit: 20 })) {
       const cfg = campaignConfig(a)
-      if (cfg.agenda.action === 'dial' && a.due_at > Date.now() - AGENDA_DIAL_MS) {
+      if (autoDials(a) && a.due_at > Date.now() - AGENDA_DIAL_MS) {
         const user = a.user_id ? ((await this.userFree(a.user_id)) ? a.user_id : null) : (await this.freeAgents(a.campaign_id))[0]
         if (user) {
           const call = await this.callAgenda(a, user).catch((e) => (e instanceof DialerError ? null : Promise.reject(e)))
@@ -509,11 +509,22 @@ export class Dialer {
     if (now && !now.voicemail && campaign) await this.missed(now, campaign)
   }
 
-  /** WhatsApp a quien llamó y nadie le contestó, si la campaña lo tiene encendido. Nunca detiene la llamada */
+  /** A quien llamó y nadie le contestó: pendiente en la Agenda y WhatsApp, si la campaña los tiene. Nunca detiene la llamada */
   async missed(call: CallRow, campaign: CampaignRow) {
+    await this.missedAgenda(call, campaign).catch((e) => console.error('missed_agenda', e))
     const p = missedCallWhatsApp(this.env, this.tenantId, call, campaign).catch((e) => console.error('missed_wa', e))
     if (this.defer) this.defer(p)
     else await p
+  }
+
+  /** Con el buzón encendido, quien colgó sin dejar nada también queda en la Agenda. Un pendiente por número; no se marca solo */
+  private async missedAgenda(call: CallRow, campaign: CampaignRow) {
+    const cfg = campaignConfig(campaign)
+    const phone = normPhone(call.to_num)
+    if (!(cfg.mailbox.busy || cfg.mailbox.closed) || campaign.status !== 'active' || call.kind !== 'inbound' || call.provider === 'simulated' || !phone) return
+    if ((await this.ops.exclusionSet(call.cc_id)).has(phoneKey(phone))) return
+    const person = await new PeopleRepo(this.env.DB, this.tenantId, call.cc_id).upsert(phone, { keep: true })
+    await new AgendaRepo(this.env.DB, this.tenantId, call.cc_id).fromCall({ campaign_id: campaign.id, person_id: person.id, due_at: nextOpening(cfg.schedule), tz: cfg.schedule.tz, note: 'Llamó y no dejó mensaje', source: 'missed', call_id: call.id })
   }
 
   /** Abandono: nadie libre a tiempo. Mensaje, colgar y tipificar (vuelve antes a la lista) */
@@ -692,6 +703,9 @@ export class Dialer {
     }
   }
 }
+
+/** ¿Se marca sola a su hora? Una llamada perdida no: esa persona no pidió que le llamaran */
+export const autoDials = (a: AgendaItem) => a.source !== 'missed' && campaignConfig(a).agenda.action === 'dial'
 
 /** Números de salida elegidos en la campaña */
 const outPool = (cfg: CampaignConfig) => (cfg.dialer.out_numbers.length ? cfg.dialer.out_numbers : cfg.dialer.caller_id ? [cfg.dialer.caller_id] : [])

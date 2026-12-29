@@ -19,8 +19,8 @@ export interface AgendaRow {
   created_by: string
   created_at: number
   closed_at: number | null
-  /** De dónde salió, si no la creó una persona: dejó un mensaje de voz o pidió que le devolvieran la llamada */
-  source: 'voicemail' | 'callback' | null
+  /** De dónde salió, si no la creó una persona: dejó un mensaje de voz, pidió que le devolvieran la llamada o colgó sin dejar nada */
+  source: 'voicemail' | 'callback' | 'missed' | null
   voice_call_id: string | null
 }
 export interface AgendaItem extends AgendaRow {
@@ -67,6 +67,8 @@ export class AgendaRepo {
    * se le suma la nota y se adelanta si hace falta.
    */
   async fromCall(a: Pick<AgendaRow, 'campaign_id' | 'person_id' | 'due_at' | 'tz' | 'note' | 'source'> & { call_id: string }) {
+    // Colgó sin decir nada: si ya hay un pendiente con esa persona, no lo cambia ni lo adelanta
+    if (a.source === 'missed' && (await this.q("SELECT 1 FROM cc_agenda WHERE tenant_id = ? AND campaign_id = ? AND person_id = ? AND status = 'pending'", this.tenantId, a.campaign_id, a.person_id).first())) return
     const r = await this.q(
       `UPDATE cc_agenda SET note = substr(? || CASE WHEN note IS NULL THEN '' ELSE ' · ' || note END, 1, 500), due_at = MIN(due_at, ?), notified_at = NULL, source = CASE WHEN source = 'voicemail' THEN source ELSE ? END, voice_call_id = CASE WHEN ? = 'voicemail' OR voice_call_id IS NULL THEN ? ELSE voice_call_id END
        WHERE tenant_id = ? AND campaign_id = ? AND person_id = ? AND status = 'pending'`,

@@ -3962,11 +3962,21 @@ test('contact center v25: buzón de voz, «te devolvemos la llamada» y WhatsApp
   assert.equal((await ag1.cc('GET', 'agenda')).json.items.length, 2)
   assert.equal((await ag2.cc('GET', 'agenda')).json.items.length, 0)
 
-  // Mensaje vacío: no deja pendiente · número privado: solo mensaje
+  // Mensaje vacío: llamada perdida, una por número, que no se marca sola · número privado: solo mensaje
   const e = await ring('+525540000003')
   await twHook(`ivr/${e.id}`, { CallSid: e.s })
   assert.match(await twHook(`ivr/${e.id}`, { CallSid: e.s, RecordingUrl: 'x', RecordingDuration: '0' }), /Hasta luego/)
-  assert.equal((await agenda()).length, 2)
+  const lostOf = async (from) => (await agenda()).filter((x) => x.person.phone === from)
+  assert.deepEqual((await lostOf('+525540000003')).map((x) => [x.source, x.auto]), [['missed', false]])
+  // Vuelve a colgar, ahora sin esperar el tono: no se duplica
+  const e2 = await ring('+525540000003')
+  await twHook('inbound-status', { CallSid: e2.s, CallStatus: 'completed' })
+  assert.equal((await lostOf('+525540000003')).length, 1)
+  // Si después deja mensaje, el pendiente pasa a ser ese mensaje
+  const e3 = await ring('+525540000003')
+  await twHook(`ivr/${e3.id}`, { CallSid: e3.s })
+  await twHook(`ivr/${e3.id}`, { CallSid: e3.s, RecordingUrl: 'x', RecordingDuration: '6' })
+  assert.deepEqual((await lostOf('+525540000003')).map((x) => x.source), ['voicemail'])
   // Marca 1 después del tono: también cuenta; si antes habló, es un mensaje
   const late = await ring('+525540000006')
   await twHook(`ivr/${late.id}`, { CallSid: late.s })
@@ -4050,6 +4060,9 @@ test('contact center v25: buzón de voz, «te devolvemos la llamada» y WhatsApp
   assert.ok(await bspWait((s) => JSON.stringify(s).includes('5540000014')), 'colgó en el buzón sin dejar nada')
   await sleep(500)
   assert.deepEqual([sentTo('5540000011').length, sentTo('5540000012').length, sentTo('5540000013').length], [1, 0, 0])
+  // En la Agenda: la que colgó en el buzón. Sin buzón encendido, o en la lista de exclusión, no
+  await lost('+525540000012')
+  assert.deepEqual((await agenda()).filter((x) => /001[1-4]$/.test(x.person.phone)).map((x) => [x.person.phone, x.source]).sort(), [['+525540000013', 'callback'], ['+525540000014', 'missed']])
   await own.del(`${pd}/v1/whatsapp/${ch}`)
 })
 
