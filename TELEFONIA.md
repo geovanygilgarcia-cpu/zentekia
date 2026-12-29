@@ -226,8 +226,9 @@ Siempre existen `{telefono}` (10 dígitos), `{telefono_internacional}` y `{numer
 
 *Campaña → Canales → Si nadie contesta*:
 
-- **Buzón de voz**: desde una tecla del IVR, al agotarse la espera o fuera de horario. El mensaje se escucha en Llamadas y deja un pendiente en la Agenda de la campaña.
-- **Te devolvemos la llamada**: sin grabar, crea el pendiente con el número de quien llamó.
+- **Buzón de voz**: desde una tecla del IVR, al agotarse la espera o fuera de horario. Un asesor con estado «Desconectado» no cuenta como conectado. El mensaje se escucha en Llamadas y deja un pendiente en la Agenda de la campaña.
+- **Te devolvemos la llamada**: marcando 1, durante el aviso o después del tono, crea el pendiente con el número de quien llamó.
+- **Llamada perdida**: con el buzón encendido, quien cuelga sin dejar nada también queda en la Agenda. Un pendiente por número; nunca se marca solo y no aplica a la lista de exclusión.
 - **WhatsApp automático**: manda una plantilla a quien colgó sin ser atendido, como máximo una vez al día por número. Necesita WhatsApp conectado y una plantilla **aprobada por Meta**. La respuesta llega a la Bandeja.
 
 Un número privado puede dejar mensaje, pero no crea pendiente ni recibe WhatsApp: no hay a dónde regresarle la llamada.

@@ -321,8 +321,8 @@ export type VoiceStep =
   | { do: 'gather'; prompt: Array<{ do: 'say'; text: string } | { do: 'play'; url: string }>; timeout_sec: number; hash: boolean; /** Más de un dígito: termina al llegar al máximo o con «#» */ digits?: number }
   /** Vuelve a preguntar qué sigue (después de decir «un momento») */
   | { do: 'next' }
-  /** Graba el mensaje de quien llama, después del tono */
-  | { do: 'record'; max_sec: number }
+  /** Graba el mensaje de quien llama, después del tono. back: marcar 1 ahí también pide que le devuelvan la llamada */
+  | { do: 'record'; max_sec: number; back?: boolean }
   /** Entra a la sala de espera de la llamada; lo que se oye ahí lo da hold() */
   | { do: 'queue' }
   | { do: 'hangup' }
@@ -341,6 +341,8 @@ export interface IvrResult {
 const MAX_MOVES = 80
 /** Consultas a la API del cliente por llamada */
 const MAX_API = 15
+/** Grabación tan corta que, si la terminó con el 1, no es un mensaje */
+const SHORT_MSG_SEC = 3
 
 /** Tiempo para que el softphone del asesor entre a la llamada antes de devolver al cliente a la cola */
 const AGENT_JOIN_MS = 20_000
@@ -408,7 +410,7 @@ export class IvrEngine {
   async key(call: CallRow, digit: string | null, rec: { duration_sec: number | null } | null = null): Promise<IvrResult> {
     const fresh = await this.d.call(call.id)
     // Si colgó al grabar, el aviso de «terminó la llamada» puede llegar antes que el del mensaje: no se pierde
-    if (fresh && fresh.ivr_menu === 'mb:rec' && rec && !fresh.voicemail) return this.mailboxKey(fresh, null, rec)
+    if (fresh && fresh.ivr_menu === 'mb:rec' && rec && !fresh.voicemail) return this.mailboxKey(fresh, digit, rec)
     if (!fresh || fresh.ended_at) return { steps: [{ do: 'hangup' }], queued: null }
     if (fresh.status === 'mailbox') return this.mailboxKey(fresh, digit, rec)
     // Reintento del proveedor: ya había pasado a la cola
@@ -646,7 +648,8 @@ export class IvrEngine {
     const place = back ? `mb:${mode}` : 'mb:rec'
     await this.at(call, place)
     if (!back) return { steps: [...lead, ...sayStep(say), { do: 'record', max_sec }], queued: null }
-    return { steps: [...lead, { do: 'gather', prompt: sayStep(say), timeout_sec: mode === 'callback' ? 6 : 2, hash: false }], queued: null }
+    // El aviso va dentro de la captura: así el 1 cuenta desde la primera palabra
+    return { steps: [{ do: 'gather', prompt: [...lead, ...sayStep(say)], timeout_sec: mode === 'callback' ? 6 : 2, hash: false }], queued: null }
   }
   private async mailboxKey(call: CallRow, digit: string | null, rec: { duration_sec: number | null } | null): Promise<IvrResult> {
     const camp = call.campaign_id ? await this.d.ops.campaign(null, call.campaign_id) : null
@@ -656,15 +659,17 @@ export class IvrEngine {
     }
     if (!camp) return end('')
     const place = call.ivr_menu ?? ''
+    const { mode, max_sec } = campaignConfig(camp).mailbox
     // Recién sacado de la cola: el proveedor todavía no pide el buzón
     if (['mb:closed', 'mb:busy', 'mb:menu'].includes(place)) return this.offer(call)
-    if (place !== 'mb:rec' && digit === '1') {
+    // Después del tono, el 1 pide la llamada; si antes habló, se queda el mensaje (que también deja pendiente)
+    if (digit === '1' && (place !== 'mb:rec' || (mode === 'both' && (rec?.duration_sec ?? 0) < SHORT_MSG_SEC))) {
       await this.leave(call, camp, 'callback', null)
       return end('Listo. Le devolvemos la llamada a este número lo antes posible. Hasta luego.')
     }
     if (place === 'mb:both') {
       await this.at(call, 'mb:rec')
-      return { steps: [{ do: 'record', max_sec: campaignConfig(camp).mailbox.max_sec }], queued: null }
+      return { steps: [{ do: 'record', max_sec, back: true }], queued: null }
     }
     // Un tono suelto o silencio (Twilio lo recorta a 0 s) no es un mensaje
     if (place === 'mb:rec' && rec && (rec.duration_sec == null || rec.duration_sec >= 1)) {

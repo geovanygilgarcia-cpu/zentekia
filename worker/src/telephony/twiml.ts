@@ -54,7 +54,7 @@ export function renderSteps(steps: VoiceStep[], o: { room: string; key: string; 
         return `<Redirect method="POST">${esc(o.key)}</Redirect>`
       case 'record':
         // Al terminar (o si cuelga) Twilio avisa a key con la duración; el audio llega aparte, a recording
-        return `<Record maxLength="${s.max_sec}" timeout="5" finishOnKey="#" playBeep="true" trim="trim-silence" action="${esc(o.key)}" method="POST"${o.voicemail ? ` recordingStatusCallback="${esc(o.voicemail)}" recordingStatusCallbackMethod="POST"` : ''}/>`
+        return `<Record maxLength="${s.max_sec}" timeout="5" finishOnKey="${s.back ? '1#' : '#'}" playBeep="true" trim="trim-silence" action="${esc(o.key)}" method="POST"${o.voicemail ? ` recordingStatusCallback="${esc(o.voicemail)}" recordingStatusCallbackMethod="POST"` : ''}/>`
       case 'hangup':
         return '<Hangup/>'
     }

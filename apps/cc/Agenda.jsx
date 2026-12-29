@@ -12,6 +12,8 @@ import { Recording } from './Llamadas.jsx'
 import { Modal, can, useTick } from './lib.jsx'
 
 const POLL_MS = 20_000
+/** De dónde salió, si no la agendó una persona */
+const SOURCE = { voicemail: 'Buzón de voz', callback: 'Pidió la llamada', missed: 'Llamada perdida' }
 const SOON_MS = 3 * 60_000
 const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Mexico_City'
 const ZONES = [['America/Mexico_City', 'Centro de México'], ['America/Cancun', 'Quintana Roo'], ['America/Hermosillo', 'Sonora'], ['America/Mazatlan', 'Pacífico'], ['America/Tijuana', 'Baja California']]
@@ -163,7 +165,7 @@ export default function Agenda({ api, me, agenda, callNow, readOnly }) {
   const cancel = (a) => confirm(`¿Cancelar la llamada agendada con ${a.person.name || a.person.phone}?`) && run(() => api.del(`cc/agenda/${a.id}`), 'Agenda cancelada').then(agenda.load)
   return (
     <>
-      <PageHead title="Agenda" sub="Llamadas que quedaste de hacer y las de quienes dejaron mensaje. A la hora te avisamos, o se marca sola si la campaña así lo tiene." />
+      <PageHead title="Agenda" sub="Llamadas que quedaste de hacer y las de quienes no fueron atendidos. A la hora te avisamos, o se marca sola si la campaña así lo tiene." />
       {lead && (
         <div class="tabs" role="tablist">
           <button role="tab" aria-selected={view === 'mine'} class={view === 'mine' ? 'on' : ''} onClick={() => setView('mine')}>Mías y de la cola</button>
@@ -186,7 +188,7 @@ export default function Agenda({ api, me, agenda, callNow, readOnly }) {
                       <td>{a.campaign}{a.auto && <div class="small muted">Se marca sola</div>}</td>
                       <td>{a.user || <span class="muted">Quien esté libre</span>}</td>
                       <td class="small">
-                        {a.source && <span class="cc-pill st-info cc-src">{a.source === 'voicemail' ? 'Buzón de voz' : 'Pidió la llamada'}</span>}
+                        {a.source && <span class={'cc-pill cc-src ' + (a.source === 'missed' ? 'st-warn' : 'st-info')}>{SOURCE[a.source]}</span>}
                         <div>{a.note || '—'}</div>
                         {a.message && <Recording api={api} rec={{ id: a.message.id, duration_sec: a.message.sec, can_listen: true }} readOnly={readOnly} />}
                       </td>

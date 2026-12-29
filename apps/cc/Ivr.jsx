@@ -579,6 +579,7 @@ function Tester({ api, id, cfg, dirty, ro, onTrail }) {
             </form>
           )}
           {ask?.do === 'record' && <button type="button" class="b b-primary b-sm" disabled={busy} onClick={() => key(null, 8)}>Dejar un mensaje de prueba</button>}
+          {ask?.do === 'record' && ask.back && <button type="button" class="b b-outline b-sm" style="margin-left:8px" disabled={busy} onClick={() => key('1', 0)}>Marcar 1</button>}
           {ask?.do === 'next' && <p class="small muted">Consultando…</p>}
           {ask?.do === 'gather' && !many && <div class="cc-ivr-pad">{['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'].map((k) => <button key={k} type="button" class="b b-outline" disabled={busy} onClick={() => key(k)}>{k}</button>)}</div>}
           <div style="display:flex;gap:8px;margin-top:10px">

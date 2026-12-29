@@ -17,7 +17,7 @@ import { normPhone } from '../lib/phone'
 import { campaignConfig } from '../lib/cc-campaign'
 import { AgendaRepo, OVERDUE_MS, type AgendaItem } from '../db/agenda-repo'
 import { PeopleRepo } from '../db/people-repo'
-import { Dialer, DialerError } from '../telephony/dialer'
+import { autoDials, Dialer, DialerError } from '../telephony/dialer'
 import { publicCall, type TelCtx } from './cc-tel'
 
 export const agendaWhen = { at: z.string().max(20), tz: z.string().max(60).optional(), user_id: z.string().max(64).nullable().default(null) }
@@ -33,7 +33,7 @@ export function agendaTime(b: { at: string; tz?: string }, defaultTz: string) {
 }
 export const publicAgenda = (a: AgendaItem) => ({
   id: a.id, campaign_id: a.campaign_id, campaign: a.campaign, person: { id: a.person_id, name: a.person_name, phone: a.phone }, user_id: a.user_id, user: a.user_name,
-  due_at: a.due_at, tz: a.tz, note: a.note, due: a.due_at <= Date.now(), overdue: a.due_at < Date.now() - OVERDUE_MS, auto: campaignConfig(a).agenda.action === 'dial',
+  due_at: a.due_at, tz: a.tz, note: a.note, due: a.due_at <= Date.now(), overdue: a.due_at < Date.now() - OVERDUE_MS, auto: autoDials(a),
   source: a.source, message: a.recording_id ? { id: a.recording_id, sec: a.recording_sec } : null,
 })
 

@@ -70,7 +70,7 @@ export async function telephonyWebhook(env: Env, request: Request, url: URL, ctx
     case 'ivr': {
       // <Record> avisa aquí al terminar, también si colgó (Digits = hangup)
       const rec = params.RecordingUrl || params.RecordingSid ? { duration_sec: params.RecordingDuration ? Number(params.RecordingDuration) : null } : null
-      const r = await new IvrEngine(d).key(call, rec ? null : params.Digits || null, rec)
+      const r = await new IvrEngine(d).key(call, params.Digits === 'hangup' ? null : params.Digits || null, rec)
       if (r.queued) later(() => d.matchWaiting(r.queued!, campaignConfig(r.queued)))
       return xml(renderSteps(r.steps, await ivrTargets(d, call.id)))
     }
